@@ -144,7 +144,10 @@ func (m *ContainerManager) containerUndeploy(writer http.ResponseWriter, request
 
 	log.Println(requestStruct)
 
-	m.Env.DetachContainer(requestStruct.Servicename, requestStruct.Instancenumber)
-
+	if err := m.Env.DetachContainer(requestStruct.Servicename, requestStruct.Instancenumber); err != nil {
+		logger.ErrorLogger().Printf("Unable to detach container: %v", err)
+		writer.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	writer.WriteHeader(http.StatusOK)
 }
