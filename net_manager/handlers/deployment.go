@@ -5,6 +5,7 @@ import (
 	"NetManager/logger"
 	"NetManager/model"
 	"NetManager/mqtt"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -59,22 +60,19 @@ func (t *deployTaskQueue) NewTask(request *ContainerDeployTask) {
 }
 
 func (t *deployTaskQueue) taskExecutor() {
-	for {
-		select {
-		case task := <-t.newTask:
-			// deploy the network stack in the container
-			addr, addrv6, err := deploymentHandler(task)
-			if err != nil {
-				logger.ErrorLogger().Println("[ERROR]: ", err)
-			}
-			task.Finish <- TaskReady{
-				IP:   addr,
-				IPv6: addrv6,
-				Err:  err,
-			}
-			// asynchronously update proxy tables
-			updateInternalProxyDataStructures(task)
+	for task := range t.newTask {
+		// deploy the network stack in the container
+		addr, addrv6, err := deploymentHandler(task)
+		if err != nil {
+			logger.ErrorLogger().Println("[ERROR]: ", err)
 		}
+		task.Finish <- TaskReady{
+			IP:   addr,
+			IPv6: addrv6,
+			Err:  err,
+		}
+		// asynchronously update proxy tables
+		updateInternalProxyDataStructures(task)
 	}
 }
 
@@ -85,12 +83,23 @@ func deploymentHandler(requestStruct *ContainerDeployTask) (net.IP, net.IP, erro
 		return nil, nil, fmt.Errorf("invalid app name: %s", appCompleteName)
 	}
 
-	// attach network to the container
-	netHandler := env.GetNetDeployment(requestStruct.Runtime)
-	logger.DebugLogger().Printf("Got netHandler: %v", netHandler)
-	addr, addrv6, err := netHandler.DeployNetwork(requestStruct.Pid, requestStruct.ServiceName, requestStruct.Instancenumber, requestStruct.PortMappings)
+	var addr, addrv6 net.IP
+	var err error
+	switch requestStruct.Runtime {
+	case env.CONTAINER_RUNTIME:
+		addr, addrv6, err = requestStruct.Env.AttachLegacy(
+			requestStruct.Pid, requestStruct.ServiceName,
+			requestStruct.Instancenumber, requestStruct.PortMappings,
+		)
+	case env.UNIKERNEL_RUNTIME:
+		addr, addrv6, err = env.GetUnikernelNetDeployment().DeployNetwork(
+			requestStruct.Pid, requestStruct.ServiceName,
+			requestStruct.Instancenumber, requestStruct.PortMappings,
+		)
+	default:
+		return nil, nil, fmt.Errorf("unknown networking runtime %q", requestStruct.Runtime)
+	}
 	if err != nil {
-		logger.ErrorLogger().Println("[ERROR]:", err)
 		return nil, nil, err
 	}
 
@@ -105,7 +114,9 @@ func deploymentHandler(requestStruct *ContainerDeployTask) (net.IP, net.IP, erro
 		model.NetConfig.NodePublicPort,
 	)
 	if err != nil {
-		logger.ErrorLogger().Println("[ERROR]:", err)
+		if requestStruct.Runtime == env.CONTAINER_RUNTIME {
+			err = errors.Join(err, requestStruct.Env.DetachLegacy(requestStruct.ServiceName, requestStruct.Instancenumber))
+		}
 		return nil, nil, err
 	}
 

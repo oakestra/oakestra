@@ -1,19 +1,18 @@
 package env
 
 import (
-	"NetManager/network"
-	"NetManager/resolver"
+	"NetManager/model"
 	"errors"
-	"net"
+	"fmt"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
+	"golang.org/x/sys/unix"
 )
 
 // Run in a disposable network namespace, never against the host firewall:
@@ -22,18 +21,10 @@ func TestLinuxContainerAttachment(t *testing.T) {
 	if os.Getenv("OAKESTRA_NETNS_TEST") != "1" {
 		t.Skip("requires an isolated Linux network namespace; see test command")
 	}
-	env := &Environment{
-		config: Configuration{
-			HostBridgeName:       "oak-test-br",
-			HostBridgeIP:         "10.19.1.1",
-			HostBridgeMask:       "/26",
-			HostBridgeIPv6:       "fc00::1",
-			HostBridgeIPv6Prefix: "/120",
-		},
-		mtusize:          1450,
-		deployedServices: make(map[string]service),
-	}
-	env.resolver = resolver.New(env)
+	env := testContainerEnvironment(nil)
+	env.config.HostBridgeName = "oak-test-br"
+	env.mtusize = 1450
+	env.containerNetwork = linuxContainerNetwork{env: env}
 	if err := env.CreateHostBridge(); err != nil {
 		t.Fatal(err)
 	}
@@ -43,70 +34,58 @@ func TestLinuxContainerAttachment(t *testing.T) {
 		t.Cleanup(func() { runFirewall(t, bin, "-t", "nat", "-X", "OAKESTRA") })
 	}
 
-	// Build the resources tracked by a legacy assignment, then destroy the
-	// container namespace before calling DEL.
+	// Keep the namespace alive with an FD, then close it before DEL to
+	// exercise the real kernel's cleanup of the namespace and veth pair.
 	ns := newTestNamespace(t)
 	t.Cleanup(func() {
 		if ns.IsOpen() {
 			_ = ns.Close()
 		}
 	})
-	const name = "tenant.app.group.service"
-	const ports = "80:8080/tcp;90:9090/udp"
-	veth, err := env.createVethsPairAndAttachToBridge(name, env.mtusize)
+	req := testAttachRequest()
+	req.Key.IfName = "eth7"
+	req.NetNSPath = fmt.Sprintf("/proc/self/fd/%d", ns)
+	result, err := env.Attach(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	peer, err := netlink.LinkByName(veth.PeerName)
+	t.Cleanup(func() { _ = env.Detach(model.DetachRequest{Key: req.Key}) })
+	host, err := netlink.LinkByName(result.HostInterface.Name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := netlink.LinkSetNsFd(peer, int(ns)); err != nil {
-		t.Fatal(err)
+	bridge, err := netlink.LinkByName(env.config.HostBridgeName)
+	if err != nil || host.Attrs().MasterIndex != bridge.Attrs().Index {
+		t.Fatalf("host veth is not attached to the overlay bridge: %v", err)
 	}
-	if err := env.setVethFirewallRules(veth.Name); err != nil {
-		t.Fatal(err)
-	}
-	addr, addr6 := net.ParseIP("10.19.1.2"), net.ParseIP("fc00::2")
-	for _, ip := range []net.IP{addr, addr6} {
-		if err := network.ManageContainerPorts(ip, ports, network.OpenPorts); err != nil {
-			t.Fatal(err)
+	assertNamespaceNetwork(t, ns, result)
+	for _, bin := range []string{"iptables", "ip6tables"} {
+		if rules := runFirewall(t, bin, "-t", "nat", "-S", "OAKESTRA"); !strings.Contains(rules, "--dport 80") || !strings.Contains(rules, "--dport 90") {
+			t.Fatalf("%s missing port mappings: %s", bin, rules)
 		}
 	}
-	env.deployedServices[name+".1"] = service{ip: addr, ipv6: addr6, sname: name, portmapping: ports, veth: veth}
-	t.Cleanup(func() { _ = env.DetachContainer(name, 1) })
 
 	if err := ns.Close(); err != nil {
 		t.Fatal(err)
 	}
-	var notFound netlink.LinkNotFoundError
-	deadline := time.Now().Add(time.Second)
-	for {
-		_, err := netlink.LinkByName(veth.Name)
-		if errors.As(err, &notFound) {
-			break
-		}
-		if err != nil || time.Now().After(deadline) {
-			t.Fatalf("expected the veth to be gone before DEL, got %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 	for range 2 {
-		if err := env.DetachContainer(name, 1); err != nil {
+		if err := env.Detach(model.DetachRequest{Key: req.Key}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	var notFound netlink.LinkNotFoundError
+	if _, err := netlink.LinkByName(result.HostInterface.Name); !errors.As(err, &notFound) {
+		t.Fatalf("expected host veth to be gone, got %v", err)
 	}
 	for _, bin := range []string{"iptables", "ip6tables"} {
 		if rules := runFirewall(t, bin, "-t", "nat", "-S", "OAKESTRA"); strings.Contains(rules, "-A OAKESTRA") {
 			t.Fatalf("%s left stale port mappings: %s", bin, rules)
 		}
 	}
-	if rules := runFirewall(t, "iptables", "-S", "FORWARD"); strings.Contains(rules, veth.Name) {
+	if rules := runFirewall(t, "iptables", "-S", "FORWARD"); strings.Contains(rules, result.HostInterface.Name) {
 		t.Fatalf("detached veth left stale forwarding rules: %s", rules)
 	}
-	if env.IsServiceDeployed(name) || len(env.addrCache) != 1 || len(env.addrCachev6) != 1 {
-		t.Fatal("detach did not clear the assignment and recycle both addresses exactly once")
-	}
+	assertCleanAttachment(t, env, req)
 }
 
 func newTestNamespace(t *testing.T) netns.NsHandle {
@@ -134,6 +113,53 @@ func newTestNamespace(t *testing.T) netns.NsHandle {
 	}
 	runtime.UnlockOSThread()
 	return ns
+}
+
+func assertNamespaceNetwork(t *testing.T, ns netns.NsHandle, result model.AttachResult) {
+	t.Helper()
+	handle, err := netlink.NewHandleAt(ns, unix.NETLINK_ROUTE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handle.Close()
+	link, err := handle.LinkByName("eth7")
+	if err != nil || link.Attrs().HardwareAddr.String() != result.ContainerInterface.MAC {
+		t.Fatalf("expected requested interface with reported MAC: %v", err)
+	}
+	addresses, err := handle.AddrList(link, netlink.FAMILY_ALL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, assigned := range result.Addresses {
+		found := false
+		for _, actual := range addresses {
+			if actual.IPNet.String() == assigned.Address.String() && actual.Flags&unix.IFA_F_TENTATIVE == 0 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing usable address %s: %v", assigned.Address, addresses)
+		}
+	}
+	for _, route := range result.Routes {
+		family := netlink.FAMILY_V4
+		if route.Gateway.Is6() {
+			family = netlink.FAMILY_V6
+		}
+		routes, err := handle.RouteList(link, family)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, actual := range routes {
+			if (actual.Dst == nil || actual.Dst.String() == route.Destination.String()) && actual.Gw.String() == route.Gateway.String() {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing default route via %s: %v", route.Gateway, routes)
+		}
+	}
 }
 
 func runFirewall(t *testing.T, name string, args ...string) string {
