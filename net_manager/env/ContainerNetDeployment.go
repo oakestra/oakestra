@@ -23,6 +23,9 @@ import (
 	"path/filepath"
 )
 
+// ErrAttachmentExists indicates that the key is in use or still needs cleanup.
+var ErrAttachmentExists = errors.New("attachment already exists or needs cleanup")
+
 // Container host operations are separated from the attachment lifecycle so
 // rollback can be tested without creating interfaces or changing firewall rules.
 type containerNetwork interface {
@@ -92,7 +95,7 @@ func (env *Environment) attach(request model.AttachRequest, keepPeerName bool) (
 	defer env.containerLock.Unlock()
 	key := request.Key
 	if _, exists := env.containerAttachments[key]; exists {
-		return model.AttachResult{}, fmt.Errorf("attachment %+v already exists or needs cleanup", key)
+		return model.AttachResult{}, fmt.Errorf("%w: %+v", ErrAttachmentExists, key)
 	}
 	record := &containerAttachment{service: request.Service}
 	env.containerAttachments[key] = record
@@ -244,7 +247,7 @@ func (env *Environment) detachLocked(key model.AttachmentKey, record *containerA
 // in this key are lookup labels, not the actual network or interface names.
 func legacyAttachmentKey(service model.ServiceRef) model.AttachmentKey {
 	return model.AttachmentKey{
-		NetworkName: "oakestra-legacy",
+		NetworkName: model.LegacyAttachmentNetwork,
 		ContainerID: fmt.Sprintf("%s.%d", service.Name, service.InstanceNumber),
 		IfName:      "legacy", // The legacy API lets NetManager choose the real name.
 	}

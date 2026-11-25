@@ -48,7 +48,7 @@ func InitNetMqttClient(clientid string, brokerurl string, brokerport string, mqt
 			log.Printf("DEBUG - Received message: %s from topic: %s\n", msg.Payload(), msg.Topic())
 		}
 
-		var subscribeHandlerDispatcher = func(client mqtt.Client, msg mqtt.Message) {
+		subscribeHandlerDispatcher := func(client mqtt.Client, msg mqtt.Message) {
 			handlerlist := make([]mqtt.MessageHandler, 0)
 			netMqttClient.mqttTopicsMutex.RLock()
 			for key, handler := range netMqttClient.topics {
@@ -66,15 +66,14 @@ func InitNetMqttClient(clientid string, brokerurl string, brokerport string, mqt
 			log.Println("Connected to the MQTT broker")
 
 			topicsQosMap := make(map[string]byte)
-			for key, _ := range netMqttClient.topics {
+			for key := range netMqttClient.topics {
 				topicsQosMap[key] = 1
 			}
 
-			//subscribe to all the topics
+			// subscribe to all the topics
 			tqtoken := client.SubscribeMultiple(topicsQosMap, subscribeHandlerDispatcher)
 			tqtoken.Wait()
 			log.Printf("Subscribed to topics \n")
-
 		}
 
 		var connectLostHandler mqtt.ConnectionLostHandler = func(client mqtt.Client, err error) {
@@ -124,13 +123,32 @@ func (netmqtt *NetMqttClient) runMqttClient(opts *mqtt.ClientOptions) {
 	}
 }
 
-func (netmqtt *NetMqttClient) PublishToBroker(topic string, payload string) error {
+const publishTimeout = 5 * time.Second
+
+func (netmqtt *NetMqttClient) publish(topic, payload string) mqtt.Token {
 	netmqtt.mqttWriteMutex.Lock()
+	defer netmqtt.mqttWriteMutex.Unlock()
 	logger.DebugLogger().Printf("MQTT - publish to - %s - the payload - %s", topic, payload)
-	token := netmqtt.mainMqttClient.Publish(fmt.Sprintf("nodes/%s/net/%s", netmqtt.clientID, topic), 1, false, payload)
-	netmqtt.mqttWriteMutex.Unlock()
-	if token.WaitTimeout(time.Second*5) && token.Error() != nil {
+	return netmqtt.mainMqttClient.Publish(fmt.Sprintf("nodes/%s/net/%s", netmqtt.clientID, topic), 1, false, payload)
+}
+
+func (netmqtt *NetMqttClient) PublishToBroker(topic string, payload string) error {
+	token := netmqtt.publish(topic, payload)
+	if token.WaitTimeout(publishTimeout) && token.Error() != nil {
 		log.Printf("ERROR: MQTT PUBLISH: %s", token.Error())
+	}
+	return nil
+}
+
+// publishWithAck lets the attachment API fail rather than report an
+// unpublished deployment as successful. Legacy publishers keep their behavior.
+func (netmqtt *NetMqttClient) publishWithAck(topic, payload string) error {
+	token := netmqtt.publish(topic, payload)
+	if !token.WaitTimeout(publishTimeout) {
+		return fmt.Errorf("MQTT publish to %s: timed out waiting for acknowledgement", topic)
+	}
+	if err := token.Error(); err != nil {
+		return fmt.Errorf("MQTT publish to %s: %w", topic, err)
 	}
 	return nil
 }
@@ -138,14 +156,14 @@ func (netmqtt *NetMqttClient) PublishToBroker(topic string, payload string) erro
 func (netmqtt *NetMqttClient) RegisterTopic(topic string, handler mqtt.MessageHandler) {
 	netmqtt.mqttTopicsMutex.Lock()
 	defer netmqtt.mqttTopicsMutex.Unlock()
-	netmqtt.topics[topic] = handler //adding the topic to the global topic list to be handled in case of disconnection
+	netmqtt.topics[topic] = handler // adding the topic to the global topic list to be handled in case of disconnection
 	tqtoken := netmqtt.mainMqttClient.Subscribe(topic, 1, handler)
-	tqtoken.WaitTimeout(time.Second * 5)
+	tqtoken.WaitTimeout(publishTimeout)
 }
 
 func (netmqtt *NetMqttClient) DeRegisterTopic(topic string) {
 	netmqtt.mqttTopicsMutex.Lock()
 	defer netmqtt.mqttTopicsMutex.Unlock()
 	netmqtt.mainMqttClient.Unsubscribe(topic)
-	delete(netmqtt.topics, topic) //removing topic from the topic list in case of disconnection
+	delete(netmqtt.topics, topic) // removing topic from the topic list in case of disconnection
 }

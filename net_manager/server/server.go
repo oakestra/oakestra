@@ -43,7 +43,7 @@ func update() {
 		if model.NetConfig.NodePublicAddress != defaultLink.String() {
 			logger.InfoLogger().Printf("Updating NodePublicAddress from %s to %s", model.NetConfig.NodePublicAddress, defaultLink.String())
 			// update service in the cluster
-			//for each service instance in the worker, update the public address
+			// for each service instance in the worker, update the public address
 			// this timer can fire before /register has created Env
 			if Env != nil {
 				for _, si := range Env.GetTableEntriesOnNode() {
@@ -60,9 +60,9 @@ func update() {
 
 func createListener(port int) net.Listener {
 	if port <= 0 {
-		logger.InfoLogger().Println("Starting NetManager on unix socket /etc/netmanager/netmanager.sock")
-		_ = os.Remove("/etc/netmanager/netmanager.sock")
-		listener, err := net.Listen("unix", "/etc/netmanager/netmanager.sock")
+		logger.InfoLogger().Println("Starting NetManager on unix socket", model.LocalSocketPath)
+		_ = os.Remove(model.LocalSocketPath)
+		listener, err := net.Listen("unix", model.LocalSocketPath)
 		if err != nil {
 			log.Fatalf("Could not create listener: %s", err)
 		}
@@ -87,13 +87,19 @@ func HandleRequests(port int) {
 		log.Fatalf("Registration server failed: %s", err)
 	}
 
-	// main server with all registered routes
-	mainRouter := mux.NewRouter().StrictSlash(true)
-	mainRouter.HandleFunc("/register", register).Methods("POST")
-	handlers.RegisterAllManagers(&model.WorkerID, model.NetConfig.NodePublicAddress, model.NetConfig.NodePublicPort, mainRouter)
-
 	mainListener := createListener(port)
-	log.Fatal(http.Serve(mainListener, mainRouter))
+	log.Fatal(http.Serve(mainListener, newMainRouter(port)))
+}
+
+func newMainRouter(port int) *mux.Router {
+	router := mux.NewRouter().StrictSlash(true)
+	router.HandleFunc("/register", register).Methods("POST")
+	handlers.RegisterAllManagers(&model.WorkerID, model.NetConfig.NodePublicAddress, model.NetConfig.NodePublicPort, router)
+	// Only expose CNI attachment API on unix socket
+	if port <= 0 {
+		handlers.RegisterContainerAttachmentRoutes(router, Env)
+	}
+	return router
 }
 
 var (
@@ -153,12 +159,12 @@ func register(writer http.ResponseWriter, request *http.Request) {
 
 	model.WorkerID = requestStruct.ClientID
 
-	//Use default cluster address given by NodeEngine version >= v0.4.302
+	// Use default cluster address given by NodeEngine version >= v0.4.302
 	if requestStruct.ClusterAddress != "" {
 		model.NetConfig.ClusterUrl = requestStruct.ClusterAddress
 	}
 
-	//log registration startup
+	// log registration startup
 	logger.InfoLogger().Printf(
 		"STARTUP_CONFIG: Node=%s:%s | Cluster=%s:%s",
 		model.NetConfig.NodePublicAddress,

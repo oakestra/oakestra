@@ -2,6 +2,12 @@ package model
 
 import "net/netip"
 
+// LocalSocketPath is the default path for the NetManager Unix socket.
+const LocalSocketPath = "/etc/netmanager/netmanager.sock"
+
+// LegacyAttachmentNetwork is reserved for keys derived from legacy HTTP requests.
+const LegacyAttachmentNetwork = "oakestra-legacy"
+
 // AttachmentKey identifies one container interface on a network, independently
 // of the container's PID or Oakestra service name.
 type AttachmentKey struct {
