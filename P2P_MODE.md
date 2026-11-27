@@ -784,6 +784,17 @@ Three mechanisms keep addresses apart ([addressing.go](node_engine/p2p/addressin
    break, and a client that had the old address configured now reaches whoever kept it, if that
    service is within its visibility.
 
+A deployment is refused before anything is created when it could only work by taking a running
+service's address away:
+
+- Its `shared` rules would put two existing services that hold the same address into one group.
+  The error names both services and the address. Redeploy one of them, so it gets another
+  address, and deploy again.
+- It requests an `rr_ip` that a service it could not be told apart from already holds.
+
+In cluster mode neither can happen: the root hands out every address from one pool, and already
+refuses an `rr_ip` another service holds.
+
 A block claim is not waited on before the first address is taken from the block. The registry
 spreads by periodic full-state exchange, so a short wait would not tell a node whether anyone
 objected; the repair step is what the guarantee rests on.

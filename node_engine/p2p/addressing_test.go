@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -269,5 +270,54 @@ func TestIPAMReadsTheOldAllocationFile(t *testing.T) {
 	}
 	if filepath.Base(ipam.path) != "ipam.json" {
 		t.Errorf("unexpected allocation file %s", ipam.path)
+	}
+}
+
+// A deployment that would put two running services holding one address into the same
+// group is refused as a whole: nothing in it is created, and nothing running is touched.
+func TestDeploymentLinkingClashingGroupsIsRefused(t *testing.T) {
+	c, _, running := newSingleNodeMesh(t)
+	one := deployed(t, c, appSLA("one", `{}`))
+	two := deployed(t, c, appSLA("two", `{}`))
+	if one.RRIP != two.RRIP {
+		t.Fatalf("setup: unrelated apps should share an address, got %s and %s", one.RRIP, two.RRIP)
+	}
+	before := len(*running)
+
+	// "three" shares with both, which would make "one" and "two" one group.
+	res := c.DeploySLA(appSLA("three", `{"outbound":{"scope":"shared","apps":["one.test","two.test"]}}`), false)[0]
+	if res.Status != "ERROR" || !strings.Contains(res.Detail, one.RRIP) ||
+		!strings.Contains(res.Detail, "one.test.web.prod") || !strings.Contains(res.Detail, "two.test.web.prod") {
+		t.Fatalf("got %+v; want an error naming both services and the address", res)
+	}
+	if len(*running) != before {
+		t.Error("a refused deployment started something")
+	}
+	if got := localRecord(t, "one.test.web.prod").RRip; got != one.RRIP {
+		t.Errorf("a running service was given a new address: %s", got)
+	}
+
+	// Sharing with only one of them links nothing that clashes.
+	deployed(t, c, appSLA("four", `{"outbound":{"scope":"shared","apps":["one.test"]}}`))
+}
+
+// An address requested in the SLA is refused when a service the new one could not be
+// told apart from already holds it, and accepted when the holder is out of sight.
+func TestRequestedAddressInUseInTheGroupIsRefused(t *testing.T) {
+	c, _, _ := newSingleNodeMesh(t)
+	one := deployed(t, c, appSLA("one", `{}`))
+	requesting := func(app, visibility string) DeployResult {
+		return c.DeploySLA([]byte(`{"applications":[{"application_name":"`+app+`","application_namespace":"test","microservices":[{
+			"microservice_name":"db","microservice_namespace":"prod","virtualization":"container","code":"nginx",
+			"visibility":`+visibility+`,"addresses":{"rr_ip":"`+one.RRIP+`"}}]}]}`), false)[0]
+	}
+	if res := requesting("one", `{}`); res.Status != "ERROR" {
+		t.Errorf("a second service of the app took the first one's address: %+v", res)
+	}
+	if res := requesting("two", `{"inbound":{"scope":"shared","apps":["one.test"]}}`); res.Status != "ERROR" {
+		t.Errorf("a service sharing with the app took its address: %+v", res)
+	}
+	if res := requesting("far", `{}`); res.Status != "SCHEDULED" || res.RRIP != one.RRIP {
+		t.Errorf("an unrelated app was refused an address it cannot clash on: %+v", res)
 	}
 }

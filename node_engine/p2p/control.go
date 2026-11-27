@@ -209,6 +209,14 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 	results := make([]DeployResult, 0, len(services))
 	entries, _ := c.nm.Services()
 	view := c.addressView(entries, services)
+	if a, b, address, clash := view.linkClash(c.addressView(entries, nil)); clash {
+		detail := fmt.Sprintf("this deployment would let %s and %s see each other, and both are reached at %s; "+
+			"redeploy one of them first so it gets another address", a, b, address)
+		for _, job := range services {
+			results = append(results, DeployResult{JobName: job.JobName, Status: "ERROR", Detail: detail})
+		}
+		return results
+	}
 	now := time.Now().Unix()
 	for _, job := range services {
 		job.CreatedAt = now
@@ -220,7 +228,11 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 		var err error
 		switch {
 		case job.RRIP != "":
-			if err = c.ipam.CheckServiceAddress(job.RRIP, platformWide); err == nil {
+			err = c.ipam.CheckServiceAddress(job.RRIP, platformWide)
+			if holder, inUse := view.holderOf(job, platformWide); err == nil && inUse {
+				err = fmt.Errorf("rr_ip %s is already the address of %s, which %s could not be told apart from", job.RRIP, holder, job.JobName)
+			}
+			if err == nil {
 				allocated = job.RRIP
 				if platformWide {
 					c.ipam.ReserveGlobal(job.RRIP)

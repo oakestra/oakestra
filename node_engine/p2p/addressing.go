@@ -217,6 +217,39 @@ func (c *Controller) addressView(entries []RegistryEntry, extra []DeployableServ
 	return view
 }
 
+// linkClash looks for two services holding the same service address that v puts in one
+// group although before, the view without the services about to be created, kept
+// them apart. Creating those services would make one address mean two things to
+// whoever can now see both, and there is no way to fix that without taking a running
+// service's address away.
+func (v *addressView) linkClash(before *addressView) (first, second, address string, found bool) {
+	byAddress := map[string][]string{}
+	for job, service := range v.services {
+		byAddress[service.address] = append(byAddress[service.address], job)
+	}
+	for addr, jobs := range byAddress {
+		sort.Strings(jobs)
+		for i, a := range jobs {
+			for _, b := range jobs[i+1:] {
+				appA, appB := appOf(a), appOf(b)
+				if v.groups.same(appA, appB) && !before.groups.same(appA, appB) {
+					return a, b, addr, true
+				}
+			}
+		}
+	}
+	return "", "", "", false
+}
+
+// holderOf returns the other service or instance already holding the address a
+// service asks for, in the scope where that address has to be unique.
+func (v *addressView) holderOf(job DeployableService, global bool) (string, bool) {
+	for _, rival := range v.rivals(holder{job: job.JobName, instance: -1, address: job.RRIP}, global) {
+		return rival.job, true
+	}
+	return "", false
+}
+
 // serviceTaken reports which service addresses are in use by the group of app.
 func (v *addressView) serviceTaken(app string) func(address string) bool {
 	return func(address string) bool {
