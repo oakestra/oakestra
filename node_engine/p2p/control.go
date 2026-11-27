@@ -67,7 +67,7 @@ type instanceKey struct {
 
 // NewController wires the p2p controller. deploy/undeploy wrap the runtime manager.
 func NewController(conf config.ConfFile, deploy func(model.Service) error, undeploy func(string, int) error) (*Controller, error) {
-	ipam, err := NewIPAM(conf.NodeUUID, conf.P2P.ServiceIPBlock)
+	ipam, err := NewIPAM(conf.NodeUUID, conf.P2P.ServiceIPBlock, GlobalIPRange())
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +418,7 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 		return AssignResponse{Ok: false, Reason: "resources no longer available"}
 	}
 
-	instanceIP, err := c.ipam.Alloc()
+	instanceIP, err := c.ipam.AllocInstance()
 	if err != nil {
 		return AssignResponse{Ok: false, Reason: err.Error()}
 	}

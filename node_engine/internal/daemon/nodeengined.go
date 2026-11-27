@@ -92,7 +92,7 @@ func main() {
 		// starts, so the gossip PSK is available for the NetManager registration.
 		if configs.P2P.HasPendingEnroll() {
 			if configs.P2P.Pending.Init {
-				if _, err := p2pnode.Genesis(configs.NodeUUID); err != nil {
+				if _, err := p2pnode.Genesis(configs.NodeUUID, configs.P2P.GlobalIPRange); err != nil {
 					logger.ErrorLogger().Fatalf("P2P genesis failed: %v", err)
 				}
 			} else {
@@ -109,7 +109,7 @@ func main() {
 		if _, ok := p2pnode.LoadCreds(); !ok {
 			// Bare --p2p on a fresh node: bootstrap a new network (same as --init).
 			logger.InfoLogger().Printf("P2P: no credentials found — bootstrapping a new network")
-			if _, err := p2pnode.Genesis(configs.NodeUUID); err != nil {
+			if _, err := p2pnode.Genesis(configs.NodeUUID, configs.P2P.GlobalIPRange); err != nil {
 				logger.ErrorLogger().Fatalf("P2P genesis failed: %v", err)
 			}
 		}

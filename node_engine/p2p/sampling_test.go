@@ -199,7 +199,7 @@ func TestLivePlacementMatchesOneInstance(t *testing.T) {
 func TestResolveDuplicatesStopsOnlyTheLoser(t *testing.T) {
 	setTestNode(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	ipam, err := NewIPAM("self", "")
+	ipam, err := NewIPAM("self", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

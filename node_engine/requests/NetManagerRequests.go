@@ -19,12 +19,15 @@ type registerRequest struct {
 	ClusterAddress    string `json:"cluster_address"`
 	NodePublicAddress string `json:"node_public_address"`
 	// P2P mode fields. Mode "" or "cluster" => cluster mode.
-	Mode        string   `json:"mode,omitempty"`
-	GossipKey   string   `json:"gossip_key,omitempty"`
-	Seeds       []string `json:"seeds,omitempty"`
-	GossipPort  int      `json:"gossip_port,omitempty"`
-	Discovery   string   `json:"discovery,omitempty"`
-	ControlPort int      `json:"control_port,omitempty"`
+	Mode       string   `json:"mode,omitempty"`
+	GossipKey  string   `json:"gossip_key,omitempty"`
+	Seeds      []string `json:"seeds,omitempty"`
+	GossipPort int      `json:"gossip_port,omitempty"`
+	Discovery  string   `json:"discovery,omitempty"`
+	// GlobalIPRange is the p2p network's range of network-wide unique addresses, which
+	// the NetManager has to translate like Service IPs.
+	GlobalIPRange string `json:"global_ip_range,omitempty"`
+	ControlPort   int    `json:"control_port,omitempty"`
 }
 
 type connectNetworkRequest struct {
@@ -132,6 +135,7 @@ func RegisterSelfToNetworkComponent(configs config.ConfFile) error {
 		}
 		request.Seeds = seeds
 		request.Discovery = configs.P2P.Discovery
+		request.GlobalIPRange = p2p.GlobalIPRange()
 	}
 
 	jsonReq, err := json.Marshal(request)

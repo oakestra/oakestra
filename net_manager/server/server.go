@@ -40,6 +40,9 @@ type registerRequest struct {
 	GossipPort  int      `json:"gossip_port"`
 	Discovery   string   `json:"discovery"`    // "static" turns mDNS off; anything else leaves it on
 	ControlPort int      `json:"control_port"` // NodeEngine control API port (default 50105)
+	// GlobalIPRange overrides the configured range of system-wide unique
+	// addresses; in p2p mode the network, not the node, decides it.
+	GlobalIPRange string `json:"global_ip_range"`
 }
 
 type DeployResponse struct {
@@ -279,6 +282,12 @@ func registerP2P(req registerRequest) {
 		mtuOverhead = proxy.DataEncryptionOverhead
 	} else {
 		Proxy = proxy.New(localIP())
+	}
+
+	if req.GlobalIPRange != "" {
+		if err := Proxy.SetGlobalSubnetwork(req.GlobalIPRange); err != nil {
+			logger.ErrorLogger().Printf("p2p: %v", err)
+		}
 	}
 
 	// fixed shared subnet, resolution via the p2p registry

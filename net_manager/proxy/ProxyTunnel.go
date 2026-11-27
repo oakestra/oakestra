@@ -63,6 +63,10 @@ type Configuration struct {
 	TunNetIPv6                string `json:"TunNetIPv6"`
 	ProxySubnetworkIPv6       string `json:"ProxySubnetworkIPv6"`
 	ProxySubnetworkIPv6Prefix int    `json:"ProxySubnetworkIPv6Prefix"`
+	// GlobalSubnetwork is the IPv4 range, in CIDR form, of the addresses that
+	// are unique system-wide: instance addresses, which every packet a service
+	// sends is sourced from. It has to be the same on every node.
+	GlobalSubnetwork string `json:"GlobalSubnetwork"`
 }
 
 // batchWriter is the common surface of *ipv4.PacketConn and *ipv6.PacketConn.

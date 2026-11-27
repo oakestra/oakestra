@@ -16,7 +16,7 @@ func useTempCreds(t *testing.T) {
 func TestGenesisCreatesIdentityAndPSK(t *testing.T) {
 	useTempCreds(t)
 
-	creds, err := Genesis("node-genesis")
+	creds, err := Genesis("node-genesis", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestGenesisCreatesIdentityAndPSK(t *testing.T) {
 	}
 
 	// Idempotent: a second genesis must not rotate the PSK or identity.
-	again, err := Genesis("node-genesis")
+	again, err := Genesis("node-genesis", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestTokenSingleUseAndExpiry(t *testing.T) {
 
 func TestRevokeRemovesFromRoster(t *testing.T) {
 	useTempCreds(t)
-	if _, err := Genesis("node-a"); err != nil {
+	if _, err := Genesis("node-a", ""); err != nil {
 		t.Fatal(err)
 	}
 	creds, _ := LoadCreds()
@@ -101,5 +101,23 @@ func TestRevokeRemovesFromRoster(t *testing.T) {
 	}
 	if err := Revoke("node-b"); err == nil {
 		t.Fatal("revoking an absent node must error")
+	}
+}
+
+// The range of network-wide unique addresses is fixed when the network is created and
+// is what every later lookup returns, whatever the node's own configuration says.
+func TestGenesisFixesTheGlobalIPRange(t *testing.T) {
+	useTempCreds(t)
+	if got := GlobalIPRange(); got != DefaultGlobalIPRange {
+		t.Fatalf("an unenrolled node reports %s; want the default", got)
+	}
+	if _, err := Genesis("node-a", "not a range"); err == nil {
+		t.Fatal("genesis accepted an invalid global IP range")
+	}
+	if _, err := Genesis("node-a", "172.20.0.0/16"); err != nil {
+		t.Fatal(err)
+	}
+	if got := GlobalIPRange(); got != "172.20.0.0/16" {
+		t.Errorf("global IP range = %s; want the one the network was created with", got)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"math/big"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,18 @@ type Creds struct {
 	GossipKey string            `json:"gossip_key"`      // PSK passphrase (keyed via DeriveGossipKey)
 	Roster    map[string]string `json:"roster"`          // node UUID -> cert fingerprint (sha256:...)
 	Seeds     []string          `json:"seeds,omitempty"` // known gossip endpoints
+	// GlobalIPRange is the network's range of network-wide unique addresses. Every member
+	// must route the same one, so it is fixed at genesis and handed to each joiner.
+	GlobalIPRange string `json:"global_ip_range,omitempty"`
+}
+
+// GlobalIPRange returns the range of network-wide unique addresses of the network this
+// node belongs to.
+func GlobalIPRange() string {
+	if creds, ok := LoadCreds(); ok && creds.GlobalIPRange != "" {
+		return creds.GlobalIPRange
+	}
+	return DefaultGlobalIPRange
 }
 
 type issuedToken struct {
@@ -149,8 +162,10 @@ func Fingerprint(der []byte) string {
 }
 
 // Genesis creates a brand-new p2p network on this node (`--init`):
-// mints the gossip PSK, generates the self-signed identity, rosters self.
-func Genesis(nodeUUID string) (Creds, error) {
+// mints the gossip PSK, generates the self-signed identity, rosters self. globalRange
+// is the range of network-wide unique addresses the network will use, empty for the
+// default.
+func Genesis(nodeUUID string, globalRange string) (Creds, error) {
 	if creds, ok := LoadCreds(); ok {
 		return creds, nil // already initialised — idempotent
 	}
@@ -158,13 +173,20 @@ func Genesis(nodeUUID string) (Creds, error) {
 	if err != nil {
 		return Creds{}, err
 	}
+	if globalRange == "" {
+		globalRange = DefaultGlobalIPRange
+	}
+	if prefix, err := netip.ParsePrefix(globalRange); err != nil || !prefix.Addr().Is4() {
+		return Creds{}, fmt.Errorf("global IP range %q is not an IPv4 range in CIDR form", globalRange)
+	}
 	pskBytes := make([]byte, 32)
 	if _, err := rand.Read(pskBytes); err != nil {
 		return Creds{}, err
 	}
 	creds := Creds{
-		GossipKey: hex.EncodeToString(pskBytes),
-		Roster:    map[string]string{nodeUUID: fp},
+		GossipKey:     hex.EncodeToString(pskBytes),
+		Roster:        map[string]string{nodeUUID: fp},
+		GlobalIPRange: globalRange,
 	}
 	if err := SaveCreds(creds); err != nil {
 		return Creds{}, err
@@ -250,6 +272,8 @@ type enrollResponse struct {
 	GossipKey string            `json:"gossip_key"`
 	Roster    map[string]string `json:"roster"`
 	Seeds     []string          `json:"seeds"`
+	// GlobalIPRange is the network's range of network-wide unique addresses.
+	GlobalIPRange string `json:"global_ip_range,omitempty"`
 }
 
 // ServeEnrollment runs the members-only onboarding endpoint on :<enrollPort> over TLS
@@ -287,7 +311,7 @@ func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
 		_ = SaveCreds(creds)
 
 		seeds := []string{fmt.Sprintf("%s:%d", requestHostIP(r), gossipPort)}
-		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds})
+		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange})
 		logger.InfoLogger().Printf("p2p enroll: admitted %s (%s)", req.NodeUUID, req.Fingerprint[:23])
 	})
 
@@ -353,7 +377,7 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&er); err != nil {
 		return Creds{}, err
 	}
-	creds := Creds{GossipKey: er.GossipKey, Roster: er.Roster, Seeds: er.Seeds}
+	creds := Creds{GossipKey: er.GossipKey, Roster: er.Roster, Seeds: er.Seeds, GlobalIPRange: er.GlobalIPRange}
 	if creds.Roster == nil {
 		creds.Roster = map[string]string{}
 	}

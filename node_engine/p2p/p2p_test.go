@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"net/netip"
 	"testing"
 )
 
@@ -124,7 +125,7 @@ func TestPrimaryLiveCustodianExcludesDead(t *testing.T) {
 
 func TestIPAMBlockOwnershipAndAllocation(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	ipam, err := NewIPAM("node-uuid-1", "")
+	ipam, err := NewIPAM("node-uuid-1", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,12 +152,61 @@ func TestIPAMBlockOwnershipAndAllocation(t *testing.T) {
 
 func TestIPAMConfiguredBlock(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	ipam, err := NewIPAM("whatever", "10.30.42.0/24")
+	ipam, err := NewIPAM("whatever", "10.30.42.0/24", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ip, _ := ipam.Alloc()
 	if ip != "10.30.42.1" {
 		t.Errorf("configured block ignored: got %s; want 10.30.42.1", ip)
+	}
+}
+
+// Instance addresses come from the node's block of the global range, service addresses
+// from its block of the service range; the two never overlap.
+func TestIPAMKeepsInstanceAddressesInTheGlobalRange(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	ipam, err := NewIPAM("node-uuid-1", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	global := netip.MustParsePrefix(DefaultGlobalIPRange)
+	block := netip.MustParsePrefix(ipam.GlobalBlock())
+	if block.Bits() != 24 || !global.Contains(block.Addr()) {
+		t.Fatalf("global block %s is not a /24 inside %s", block, global)
+	}
+	instance, err := ipam.AllocInstance()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !block.Contains(netip.MustParseAddr(instance)) {
+		t.Errorf("instance address %s outside the node's global block %s", instance, block)
+	}
+	service, _ := ipam.Alloc()
+	if !netip.MustParsePrefix(ServiceIPRange).Contains(netip.MustParseAddr(service)) {
+		t.Errorf("service address %s outside %s", service, ServiceIPRange)
+	}
+
+	custom, err := NewIPAM("node-uuid-1", "", "172.20.0.0/22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !netip.MustParsePrefix("172.20.0.0/22").Contains(netip.MustParsePrefix(custom.GlobalBlock()).Addr()) {
+		t.Errorf("global block %s ignores the configured range", custom.GlobalBlock())
+	}
+	if _, err := NewIPAM("node-uuid-1", "", "nonsense"); err == nil {
+		t.Error("an invalid global range was accepted")
+	}
+}
+
+func TestBlockInCoversTheRangeAndWraps(t *testing.T) {
+	r := netip.MustParsePrefix("10.20.0.0/14")
+	for index, want := range map[uint32]string{0: "10.20.0.0/24", 255: "10.20.255.0/24", 256: "10.21.0.0/24", 1023: "10.23.255.0/24", 1024: "10.20.0.0/24"} {
+		if got := blockIn(r, index).String(); got != want {
+			t.Errorf("block %d = %s; want %s", index, got, want)
+		}
+	}
+	if got := blockIn(netip.MustParsePrefix("10.9.9.128/25"), 7).String(); got != "10.9.9.128/25" {
+		t.Errorf("a range smaller than a /24 must be one block; got %s", got)
 	}
 }

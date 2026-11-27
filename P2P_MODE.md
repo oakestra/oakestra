@@ -641,11 +641,23 @@ registry has converged and their next route refresh runs ([§9.4](#94-keeping-ro
 |---|---|---|---|
 | **Namespace IP** (container's real IP) | Fixed `10.18.0.0` (v6 `fc00::`), the same on every node | Only within a node | Hosting NetManager |
 | **RR ServiceIP** (the service's address) | `10.30.<block>.x`, one `/24` per node | Network-wide | The coordinator, once, when the service is created. Kept across failover and scaling, released when the service is deleted. |
-| **Instance ServiceIP** | `10.30.<block>.x` | Network-wide | The host of that instance. Released when the instance stops there. |
+| **Instance IP** | One `/24` per node inside the global range, `10.20.0.0/14` by default | Network-wide | The host of that instance. Released when the instance stops there. |
 
-Each node's `/24` block octet is `fnv32a(node_uuid) mod 256`, or `p2p.service_ip_block` if set
-([ipam.go](node_engine/p2p/ipam.go)). A node only allocates from its own block, so two
-nodes never mint the same ServiceIP unless their blocks collide (see [§15](#15-known-limitations)).
+An instance IP is the source address of every packet the instance sends through the overlay, so
+it is what identifies a caller to the service it calls and where the answers go. That is why it
+has a range of its own, separate from the addresses services are reached at.
+
+A node's block in the service range is `10.30.<fnv32a(node_uuid) mod 256>.0/24`, or
+`p2p.service_ip_block` if set; its block in the global range is the `/24` numbered
+`fnv32a(node_uuid) mod <number of /24s in the range>` ([ipam.go](node_engine/p2p/ipam.go)). A
+node only allocates from its own blocks, so two nodes never mint the same address unless their
+blocks collide (see [§15](#15-known-limitations)).
+
+The global range is a property of the network, not of a node: every member has to route the same
+one. It is fixed by the node that creates the network (`p2p.global_ip_range`, default
+`10.20.0.0/14`), stored with the network credentials, handed to each joiner at enrollment, and
+passed to the NetManager at registration. Choose it so that it does not overlap a network any
+node sits on.
 
 ### 9.2 Why a shared namespace subnet works
 
@@ -982,6 +994,7 @@ AssignResponse { ok, reason }
 | `gossip_port` | `50104` | memberlist port |
 | `enroll_port` | `50106` | Enrollment endpoint port |
 | `service_ip_block` | derived | Override this node's `/24`: `10.30.<B>.0/24` or `<B>` |
+| `global_ip_range` | `10.20.0.0/14` | Range of network-wide unique addresses. Read only by the node that creates a network; a joining node takes the network's |
 | `sched_sample` | `3` | Random shortlisted members asked for room per placement |
 | `sched_probe_timeout_sec` | `5` | How long a probe waits for its members' answers |
 | `sched_retry_max_sec` | `300` | PENDING backstop retry interval |
@@ -1040,10 +1053,13 @@ The shared-subnet work applies to **both** modes:
 
 ## 15. Known limitations
 
-- **IP block collisions are not detected.** A node's `/24` is `fnv32a(node_uuid) mod 256`, and
-  nothing checks the gossip for another node holding the same block. By the birthday bound, a
-  collision becomes likely at around 20 nodes. Two colliding nodes can mint the same ServiceIP.
-  Until claim-time detection exists, set `p2p.service_ip_block` explicitly on larger networks.
+- **IP block collisions are not detected.** A node's blocks are derived by hashing its UUID, and
+  nothing checks the gossip for another node holding the same one. In the service range (256
+  blocks) a collision becomes likely at around 20 nodes, in the default global range (1024
+  blocks) at around 40. Two colliding nodes can mint the same address. Until claim-time
+  detection exists, set `p2p.service_ip_block` explicitly on larger networks.
+- **Instances deployed before the global range existed keep their `10.30.x.y` instance IP**
+  until they are redeployed. Both ranges are translated, so they keep working.
 - **Visibility is enforced by the calling node only.** The receiving node delivers whatever
   arrives through the tunnel, so the rules hold as long as every member runs an unmodified
   NetManager. A TCP segment that is not an opening SYN is routed to an instance address without a

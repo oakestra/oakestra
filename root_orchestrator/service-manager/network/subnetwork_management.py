@@ -1,4 +1,5 @@
 import ipaddress
+import os
 import threading
 
 from interfaces import mongodb_requests
@@ -6,6 +7,16 @@ from interfaces import mongodb_requests
 instance_ip_lock = threading.Lock()
 subnetip_ip_lock = threading.Lock()
 rr_ip_lock = threading.Lock()
+
+# Instance addresses identify one replica and are the source address of everything it
+# sends, so they are unique system-wide and come from a range of their own. The
+# NetManagers route this range through the proxy: it must be the same on every worker
+# (GlobalSubnetwork in their tuncfg.json) and must not overlap a network the nodes sit on.
+DEFAULT_INSTANCE_IP_RANGE = "10.20.0.0/14"
+
+
+def instance_ip_range():
+    return ipaddress.ip_network(os.environ.get("INSTANCE_IP_RANGE", DEFAULT_INSTANCE_IP_RANGE))
 
 
 def new_job_rr_address(job_data):
@@ -38,7 +49,7 @@ def new_job_rr_address(job_data):
             return address
         else:
             raise Exception("Invalid RR_ip address length")
-    return new_instance_ip()
+    return new_service_ip()
 
 
 def get_next_available_ip(x=1):
@@ -69,10 +80,10 @@ def get_next_available_ip(x=1):
     return ips
 
 
-def new_instance_ip():
+def new_service_ip():
     """
-    Function used to assign a new instance IP address for a Service that is going to be deployed.
-    An instance address is a static address bounded with a single replica of a service
+    Function used to assign a new address from the Service IP pool 10.30.0.0/16. These are
+    the addresses a service is reached at as a whole, such as its round robin address.
     @return: string,
         A new address from the address pool. This address is now removed from the pool of available addresses
     """
@@ -90,9 +101,43 @@ def new_instance_ip():
         return _addr_stringify(addr)
 
 
+def new_instance_ip():
+    """
+    Function used to assign a new instance IP address for a Service that is going to be deployed.
+    An instance address is a static address bounded with a single replica of a service
+    @return: string,
+        A new address from the instance range. This address is now removed from the pool of available addresses
+    """
+    network = instance_ip_range()
+    with instance_ip_lock:
+        addr = mongodb_requests.mongo_get_instance_address_from_cache()
+        while addr is None:
+            index = mongodb_requests.mongo_take_next_instance_ip_index()
+            if index >= network.num_addresses:
+                raise RuntimeError("Exhausted Instance IP address space")
+            candidate = network.network_address + index
+            # .0 and .255 are valid here but confuse people and some tools
+            if candidate.packed[-1] in (0, 255):
+                continue
+            if mongodb_requests.mongo_find_job_by_ip(str(candidate)) is None:
+                addr = str(candidate)
+        return addr
+
+
 def clear_instance_ip(addr):
     """
     Function used to give back an Instance address to the pool of available addresses
+    @param addr: string,
+        the address that is going to be added back to the pool
+    """
+    assert ipaddress.ip_address(addr) in instance_ip_range()
+    with instance_ip_lock:
+        mongodb_requests.mongo_free_instance_address_to_cache(addr)
+
+
+def clear_service_ip(addr):
+    """
+    Function used to give back a Service IP to the pool of available addresses
     @param addr: string,
         the address that is going to be added back to the pool
     """

@@ -58,7 +58,7 @@ func newSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *[]model
 	srv := httptest.NewServer(router)
 	t.Cleanup(srv.Close)
 
-	ipam, err := NewIPAM("self", "7")
+	ipam, err := NewIPAM("self", "7", "")
 	if err != nil {
 		t.Fatal(err)
 	}

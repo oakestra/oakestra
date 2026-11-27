@@ -38,7 +38,7 @@ func newForeignIdentity(t *testing.T) tls.Certificate {
 // a rostered member completes the mTLS handshake; an un-rostered cert is rejected.
 func TestControlAPIMutualTLSRosterPinned(t *testing.T) {
 	useTempCreds(t)
-	if _, err := Genesis("node-a"); err != nil {
+	if _, err := Genesis("node-a", ""); err != nil {
 		t.Fatal(err)
 	}
 

@@ -1,54 +1,89 @@
 package p2p
 
 import (
+	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"go_node_engine/util/iotools"
 	"hash/fnv"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sync"
 )
 
-// IPAM allocates instance and RR ServiceIPs from this node's exclusively-owned /24
-// block inside 10.30.0.0/16. Because every node draws only from a block it
-// owns, two nodes can never mint the same IP — uniqueness by construction.
+// ServiceIPRange is where the addresses a service is reached at as a whole come from.
+const ServiceIPRange = "10.30.0.0/16"
+
+// DefaultGlobalIPRange is where the addresses that must be unique across the whole
+// network come from, unless the network was created with another range. It sits inside
+// 10.16.0.0/12, which Oakestra already claims.
+const DefaultGlobalIPRange = "10.20.0.0/14"
+
+// IPAM allocates this node's addresses. A node draws only from /24 blocks it owns: one
+// inside the service range for the addresses services are reached at, one inside the
+// global range for instance addresses, which every packet an instance sends is sourced
+// from and which therefore identify it network-wide.
 type IPAM struct {
 	mu        sync.Mutex
-	block     byte // 10.30.<block>.x
+	service   netip.Prefix
+	global    netip.Prefix
 	path      string
 	allocated map[string]bool
 }
 
 // BlockFor derives the default /24 block octet from the node UUID.
-// Collisions between two nodes' derived blocks are resolved at claim time via gossip
-// (the block is embedded in every advertised instance IP, so a claimer can detect and
-// move to the next free block).
 func BlockFor(nodeUUID string) byte {
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(nodeUUID))
-	return byte(h.Sum32() % 256)
+	return byte(blockIndex(nodeUUID) % 256)
 }
 
-// NewIPAM opens (or creates) the persisted allocation set for the given block.
-func NewIPAM(nodeUUID string, configuredBlock string) (*IPAM, error) {
+func blockIndex(nodeUUID string) uint32 {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(nodeUUID))
+	return h.Sum32()
+}
+
+// blockIn returns the index-th /24 of an IPv4 range, wrapping around at its end. A
+// range smaller than a /24 is one block.
+func blockIn(ipRange netip.Prefix, index uint32) netip.Prefix {
+	if ipRange.Bits() >= 24 {
+		return ipRange.Masked()
+	}
+	blocks := uint32(1) << (24 - ipRange.Bits())
+	base := binary.BigEndian.Uint32(ipRange.Masked().Addr().AsSlice())
+	var addr [4]byte
+	binary.BigEndian.PutUint32(addr[:], base+(index%blocks)<<8)
+	return netip.PrefixFrom(netip.AddrFrom4(addr), 24)
+}
+
+// NewIPAM opens (or creates) the persisted allocation set. configuredBlock overrides
+// the node's block in the service range; globalRange is the network's range of
+// network-wide unique addresses, empty for the default.
+func NewIPAM(nodeUUID string, configuredBlock string, globalRange string) (*IPAM, error) {
 	dir, err := iotools.CreateOakestraStateDir()
 	if err != nil {
 		return nil, err
 	}
-	block := BlockFor(nodeUUID)
+	block := uint32(BlockFor(nodeUUID))
 	if configuredBlock != "" {
 		// configured as "10.30.<B>.0/24" or plain "<B>"
 		var b int
 		if _, err := fmt.Sscanf(configuredBlock, "10.30.%d.0/24", &b); err == nil {
-			block = byte(b)
+			block = uint32(byte(b))
 		} else if _, err := fmt.Sscanf(configuredBlock, "%d", &b); err == nil {
-			block = byte(b)
+			block = uint32(byte(b))
 		}
 	}
+	if globalRange == "" {
+		globalRange = DefaultGlobalIPRange
+	}
+	global, err := netip.ParsePrefix(globalRange)
+	if err != nil || !global.Addr().Is4() {
+		return nil, fmt.Errorf("global IP range %q is not an IPv4 range in CIDR form", globalRange)
+	}
 	ip := &IPAM{
-		block:     block,
+		service:   blockIn(netip.MustParsePrefix(ServiceIPRange), block),
+		global:    blockIn(global, blockIndex(nodeUUID)),
 		path:      filepath.Join(dir, "ipam.json"),
 		allocated: map[string]bool{},
 	}
@@ -64,21 +99,37 @@ func NewIPAM(nodeUUID string, configuredBlock string) (*IPAM, error) {
 	return ip, nil
 }
 
-// Block returns this node's claimed block in CIDR form, gossiped as the claim.
-func (i *IPAM) Block() string { return fmt.Sprintf("10.30.%d.0/24", i.block) }
+// Block returns this node's block in the service range, in CIDR form.
+func (i *IPAM) Block() string { return i.service.String() }
 
-// Alloc returns the next free IP in the node's block and persists the allocation.
+// GlobalBlock returns this node's block in the global range, in CIDR form.
+func (i *IPAM) GlobalBlock() string { return i.global.String() }
+
+// Alloc returns the next free address of the node's service block and persists the
+// allocation.
 func (i *IPAM) Alloc() (string, error) {
+	return i.allocIn(i.service)
+}
+
+// AllocInstance returns the next free address of the node's global block and persists
+// the allocation.
+func (i *IPAM) AllocInstance() (string, error) {
+	return i.allocIn(i.global)
+}
+
+func (i *IPAM) allocIn(block netip.Prefix) (string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	for x := 1; x < 255; x++ {
-		candidate := fmt.Sprintf("10.30.%d.%d", i.block, x)
-		if !i.allocated[candidate] {
-			i.allocated[candidate] = true
-			return candidate, i.saveLocked()
+	// the block's first and last address are left out: valid, but .0 and .255 confuse
+	// people and some tools
+	candidate := block.Addr().Next()
+	for ; block.Contains(candidate.Next()); candidate = candidate.Next() {
+		if !i.allocated[candidate.String()] {
+			i.allocated[candidate.String()] = true
+			return candidate.String(), i.saveLocked()
 		}
 	}
-	return "", errors.New("instance IP block exhausted (widen to /23)")
+	return "", fmt.Errorf("address block %s exhausted", block)
 }
 
 // Free releases an IP back to the block.

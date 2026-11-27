@@ -3,6 +3,7 @@ package proxy
 import (
 	"NetManager/TableEntryCache"
 	"NetManager/scope"
+	"net/netip"
 	"testing"
 
 	"github.com/google/gopacket/layers"
@@ -128,5 +129,24 @@ func TestOnlyLocalServicesReachServiceIPs(t *testing.T) {
 	}
 	if action := nodeA.Handle(Outgoing, tcpSegment(t, clientNsIP, serverVIP, 4000, 80, true, false)); action.Kind != ActionForward {
 		t.Fatal("a platform-wide service was not reachable from another app")
+	}
+}
+
+// Instance addresses live in a range of their own; the proxy translates
+// packets addressed there exactly like the ones addressed to a service.
+func TestGlobalRangeIsTranslated(t *testing.T) {
+	const serverGlobalInst = "10.20.4.7"
+	client := tableEntry("clientapp", nodeAIP, clientNsIP, clientNsIPv6, clientVIP, clientVIPv6, clientInstIP, clientInstIPv6)
+	server := tableEntry("serverapp", nodeBIP, serverNsIP, serverNsIPv6, serverVIP, serverVIPv6, serverGlobalInst, serverInstIPv6)
+	nodeA := fakeDatapathOn(nodeAIP, newFakeEnv(client, server))
+
+	packet := func() []byte { return tcpSegment(t, clientNsIP, serverGlobalInst, 4000, 80, true, false) }
+	if action := nodeA.Handle(Outgoing, packet()); action.Kind != ActionDrop {
+		t.Fatal("an address outside every proxy range was translated")
+	}
+	nodeA.GlobalIPv4Prefix = netip.MustParsePrefix(DefaultGlobalSubnetwork)
+	action := nodeA.Handle(Outgoing, packet())
+	if action.Kind != ActionForward || action.Dst.Addr() != mustAddr(nodeBIP) {
+		t.Fatalf("a packet to an instance address in the global range was not forwarded to its node: %+v", action)
 	}
 }

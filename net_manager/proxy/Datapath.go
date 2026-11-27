@@ -54,7 +54,11 @@ type Datapath struct {
 	// no conversion of the parsed address.
 	ProxyIPv4Prefix netip.Prefix
 	ProxyIPv6Prefix netip.Prefix
-	proxycache      *ProxyCache
+	// GlobalIPv4Prefix is the range of the addresses that are unique
+	// system-wide, translated exactly like the ones in ProxyIPv4Prefix. The
+	// zero value matches nothing.
+	GlobalIPv4Prefix netip.Prefix
+	proxycache       *ProxyCache
 	// out is where the replay goroutine (the only asynchronous producer of
 	// Actions) sends what it decides. The synchronous path never uses it;
 	// Handle returns its Action directly to the caller instead.
@@ -383,7 +387,7 @@ func (d *Datapath) outgoingProxy(pkt *iputils.Packet) (dstHost netip.Addr, dstPo
 
 	var inProxySubnet bool
 	if version == 4 {
-		inProxySubnet = d.ProxyIPv4Prefix.Contains(dstIP)
+		inProxySubnet = d.ProxyIPv4Prefix.Contains(dstIP) || d.GlobalIPv4Prefix.Contains(dstIP)
 	} else {
 		inProxySubnet = d.ProxyIPv6Prefix.Contains(dstIP)
 	}

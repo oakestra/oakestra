@@ -167,9 +167,15 @@ It creates a semantic addressing space: an IP address not only names the destina
 
 | Range | Purpose |
 |---|---|
-| `10.16.0.0/12` | Container network (all instance IPs) |
-| `10.30.0.0/16` | Service Virtual IPs (require proxy translation) |
+| `10.16.0.0/12` | Claimed by Oakestra as a whole and routed to the proxy TUN device |
+| `10.30.0.0/16` | Service IPs: the addresses a service is reached at as a whole (require proxy translation) |
+| `10.20.0.0/14` | Instance IPs: one per replica, unique system-wide, the source address of everything the replica sends (require proxy translation). Configurable, see below |
 | `10.18.0.0/26` | Bridge subnetwork, the same on every node (namespace IPs are unique per node only) |
+
+The instance range has to be the same everywhere and must not overlap a network the nodes sit on.
+To change it, set `INSTANCE_IP_RANGE` on the root service manager and `GlobalSubnetwork` in every
+worker's `/etc/netmanager/tuncfg.json` (cluster mode), or `p2p.global_ip_range` on the node that
+creates a P2P network (joining nodes receive it at enrollment).
 
 Port `50103` is reserved and cannot be used by deployed services.
 
@@ -282,6 +288,7 @@ Set `"Debug": true` to enable verbose logging to `/var/log/oakestra/netmanager.l
 |---|---|---|
 | `ROOT_MONGO_URL` | — | MongoDB host |
 | `ROOT_MONGO_PORT` | — | MongoDB port (typically `10008`) |
+| `INSTANCE_IP_RANGE` | `10.20.0.0/14` | IPv4 range instance IPs are allocated from |
 | `JWT_GENERATOR_URL` | `localhost` | jwt_generator host (for RS256 public key) |
 | `JWT_GENERATOR_PORT` | `10011` | jwt_generator port |
 | `MY_PORT` | `10100` | Port this service listens on |
