@@ -166,26 +166,36 @@ func TestPlacementWins(t *testing.T) {
 	}
 }
 
-func TestLivePlacementSkipsWithdrawalsAndIgnoredNode(t *testing.T) {
-	inst := []InstanceEntry{{Status: "RUNNING"}}
+func TestLivePlacementMatchesOneInstance(t *testing.T) {
+	at := func(instance, generation int) []InstanceEntry {
+		return []InstanceEntry{{InstanceNumber: instance, Generation: generation, Status: "RUNNING"}}
+	}
 	entries := []RegistryEntry{
-		{JobName: "a.b.c.d", NodeUUID: "self", Generation: 9, Instances: inst},
-		{JobName: "a.b.c.d", NodeUUID: "withdrawn", Generation: 8},
-		{JobName: "a.b.c.d", NodeUUID: "b", Generation: 4, Instances: inst},
-		{JobName: "a.b.c.d", NodeUUID: "a", Generation: 4, Instances: inst},
-		{JobName: "other", NodeUUID: "c", Generation: 7, Instances: inst},
+		{JobName: "a.b.c.d", NodeUUID: "self", Instances: at(0, 9)},
+		{JobName: "a.b.c.d", NodeUUID: "withdrawn"},
+		{JobName: "a.b.c.d", NodeUUID: "b", Instances: at(0, 4)},
+		{JobName: "a.b.c.d", NodeUUID: "a", Instances: at(0, 4)},
+		{JobName: "a.b.c.d", NodeUUID: "replica", Instances: at(1, 8)},
+		{JobName: "other", NodeUUID: "c", Instances: at(0, 7)},
 	}
-	host, gen, ok := livePlacement(entries, "a.b.c.d", "self")
+	host, gen, ok := livePlacement(entries, "a.b.c.d", 0, "self")
 	if !ok || host != "a" || gen != 4 {
-		t.Errorf("livePlacement = %s, %d, %v; want a, 4, true", host, gen, ok)
+		t.Errorf("livePlacement(instance 0) = %s, %d, %v; want a, 4, true", host, gen, ok)
 	}
-	if _, _, ok := livePlacement(entries, "missing", "self"); ok {
+	if host, gen, ok := livePlacement(entries, "a.b.c.d", 1, "self"); !ok || host != "replica" || gen != 8 {
+		t.Errorf("livePlacement(instance 1) = %s, %d, %v; want replica, 8, true", host, gen, ok)
+	}
+	if _, _, ok := livePlacement(entries, "a.b.c.d", 2, "self"); ok {
+		t.Error("found a placement for an instance nobody hosts")
+	}
+	if _, _, ok := livePlacement(entries, "missing", 0, "self"); ok {
 		t.Error("found a placement for a job with no entries")
 	}
 }
 
-// The losing copy of a duplicated job stops itself and repoints its custody at the
-// survivor; the winning copy keeps running.
+// The losing copy of a duplicated instance stops itself and repoints its custody at the
+// survivor; the winning copy keeps running, and so does a replica: another node running
+// a different instance of the same service is not a duplicate.
 func TestResolveDuplicatesStopsOnlyTheLoser(t *testing.T) {
 	setTestNode(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -193,10 +203,13 @@ func TestResolveDuplicatesStopsOnlyTheLoser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	inst := []InstanceEntry{{Status: "RUNNING"}}
+	at := func(instance, generation int) []InstanceEntry {
+		return []InstanceEntry{{InstanceNumber: instance, Generation: generation, Status: "RUNNING"}}
+	}
 	for _, rec := range []store.Record{
 		{JobName: "lose.b.c.d", Service: model.Service{Sname: "lose.b.c.d"}, Generation: 1, DesiredState: store.DesiredRunning},
 		{JobName: "keep.b.c.d", Service: model.Service{Sname: "keep.b.c.d"}, Generation: 2, DesiredState: store.DesiredRunning},
+		{JobName: "replica.b.c.d", Service: model.Service{Sname: "replica.b.c.d"}, Generation: 0, DesiredState: store.DesiredRunning},
 	} {
 		if err := store.Upsert(rec); err != nil {
 			t.Fatal(err)
@@ -213,10 +226,12 @@ func TestResolveDuplicatesStopsOnlyTheLoser(t *testing.T) {
 			return nil
 		},
 		nm: fakeNetManager(t, nil, []RegistryEntry{
-			{JobName: "lose.b.c.d", NodeUUID: "self", Generation: 1, Instances: inst},
-			{JobName: "lose.b.c.d", NodeUUID: "other", Generation: 2, Instances: inst},
-			{JobName: "keep.b.c.d", NodeUUID: "self", Generation: 2, Instances: inst},
-			{JobName: "keep.b.c.d", NodeUUID: "other", Generation: 1, Instances: inst},
+			{JobName: "lose.b.c.d", NodeUUID: "self", Instances: at(0, 1)},
+			{JobName: "lose.b.c.d", NodeUUID: "other", Instances: at(0, 2)},
+			{JobName: "keep.b.c.d", NodeUUID: "self", Instances: at(0, 2)},
+			{JobName: "keep.b.c.d", NodeUUID: "other", Instances: at(0, 1)},
+			{JobName: "replica.b.c.d", NodeUUID: "self", Instances: at(0, 0)},
+			{JobName: "replica.b.c.d", NodeUUID: "other", Instances: at(1, 5)},
 		}),
 	}
 	c.resolveDuplicates()
@@ -225,7 +240,7 @@ func TestResolveDuplicatesStopsOnlyTheLoser(t *testing.T) {
 		t.Fatalf("stopped %v; want only the losing copy", stopped)
 	}
 	records, _ := store.Load()
-	if len(records) != 1 || records[0].JobName != "keep.b.c.d" {
+	if len(records) != 2 || records[0].JobName != "keep.b.c.d" || records[1].JobName != "replica.b.c.d" {
 		t.Errorf("store after resolution: %+v", records)
 	}
 	for _, cust := range LoadCustody() {

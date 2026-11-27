@@ -13,7 +13,9 @@ import (
 )
 
 // CustodyRecord is the SLA copy held by a job's custodians so the job survives its host
-// dying. Pending=true parks an unschedulable job for retry.
+// dying. There is one record per instance of a job (Job.Service.Instance), since
+// instances are placed, failed over and removed independently. Pending=true parks an
+// unschedulable instance for retry.
 type CustodyRecord struct {
 	Job        DeployableService `json:"job"`
 	HostUUID   string            `json:"host_uuid"`  // "" while pending (no host yet)
@@ -35,20 +37,20 @@ func custodyDir() (string, error) {
 	return sub, nil
 }
 
-func custodyPath(jobName string) (string, error) {
+func custodyPath(jobName string, instance int) (string, error) {
 	dir, err := custodyDir()
 	if err != nil {
 		return "", err
 	}
 	// job names are dot-separated alnum segments; safe as a filename
-	return filepath.Join(dir, jobName+".json"), nil
+	return filepath.Join(dir, fmt.Sprintf("%s.%d.json", jobName, instance)), nil
 }
 
-// SaveCustody persists (or updates) a custody record for a job.
+// SaveCustody persists (or updates) the custody record for one instance of a job.
 func SaveCustody(rec CustodyRecord) error {
 	custodyMu.Lock()
 	defer custodyMu.Unlock()
-	path, err := custodyPath(rec.Job.JobName)
+	path, err := custodyPath(rec.Job.JobName, rec.Job.Service.Instance)
 	if err != nil {
 		return err
 	}
@@ -59,11 +61,11 @@ func SaveCustody(rec CustodyRecord) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// DeleteCustody removes the custody copy (on undeploy).
-func DeleteCustody(jobName string) {
+// DeleteCustody removes the custody copy of one instance (on undeploy).
+func DeleteCustody(jobName string, instance int) {
 	custodyMu.Lock()
 	defer custodyMu.Unlock()
-	if path, err := custodyPath(jobName); err == nil {
+	if path, err := custodyPath(jobName, instance); err == nil {
 		_ = os.Remove(path)
 	}
 }
@@ -153,5 +155,5 @@ func (r CustodyRecord) String() string {
 	if r.Pending {
 		state = "PENDING"
 	}
-	return fmt.Sprintf("%s gen=%d %s", r.Job.JobName, r.Generation, state)
+	return fmt.Sprintf("%s.%d gen=%d %s", r.Job.JobName, r.Job.Service.Instance, r.Generation, state)
 }

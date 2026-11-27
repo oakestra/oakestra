@@ -118,7 +118,8 @@ orchestrator. How it works, end to end: [`P2P_MODE.md`](P2P_MODE.md).
   the members whose gossiped capabilities match, asks 3 random ones how much room they have
   (escalating to the rest of the shortlist only if none has room), and places each service
   via `bestrandomfit`. Tune with `NodeEngine config sched --sample N --probe-timeout S`.
-  `--local` skips placement. Lifecycle: `services ls|logs|inspect`, `members`, `undeploy`, `drain`.
+  `--local` skips placement. Lifecycle: `services ls|logs|inspect`, `members`, `scale <job> <n>`,
+  `undeploy <job> [instance]`, `drain`. Services scale as numbered instances behind one RR ServiceIP.
 - **Networking**: every node uses the same fixed local subnet (10.18.0.0/26) — the per-node
   subnet request to root/cluster is **deprecated** (endpoints now return the fixed subnet).
   Instance IPs come from a per-node /24 block in 10.30.0.0/16. Membership + service registry

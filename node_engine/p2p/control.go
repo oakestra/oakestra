@@ -12,8 +12,10 @@ import (
 	"go_node_engine/util/taskid"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +48,21 @@ type Controller struct {
 	// its maintenance window, its death does NOT trigger failover — it reclaims on return.
 	maintMu     sync.Mutex
 	maintenance map[string]int64
+
+	// stateMu guards statuses and createdAwaitingDeploy.
+	stateMu sync.Mutex
+	// statuses holds the last reported status of each locally hosted instance, so an
+	// advertisement can carry every instance of a job this node hosts.
+	statuses map[instanceKey]string
+	// createdAwaitingDeploy marks services just created through the root-compatible
+	// API, whose first instance is already running; see apiInstanceDeployHandler.
+	createdAwaitingDeploy map[string]bool
+}
+
+// instanceKey identifies one instance of a job.
+type instanceKey struct {
+	job      string
+	instance int
 }
 
 // NewController wires the p2p controller. deploy/undeploy wrap the runtime manager.
@@ -68,6 +85,9 @@ func NewController(conf config.ConfFile, deploy func(model.Service) error, undep
 		scheme:      scheme,
 		roster:      newRosterVerifier(nm),
 		maintenance: map[string]int64{},
+		statuses:    map[instanceKey]string{},
+
+		createdAwaitingDeploy: map[string]bool{},
 	}, nil
 }
 
@@ -98,7 +118,9 @@ func (c *Controller) Serve() error {
 	router.HandleFunc("/ctrl/bid", c.bidHandler).Methods("POST")
 	router.HandleFunc("/ctrl/assign", c.assignHandler).Methods("POST")
 	router.HandleFunc("/ctrl/custody", c.custodyHandler).Methods("POST")
-	router.HandleFunc("/ctrl/custody/{job}", c.custodyDeleteHandler).Methods("DELETE")
+	router.HandleFunc("/ctrl/custody/{job}", c.custodyGetHandler).Methods("GET")
+	router.HandleFunc("/ctrl/custody/{job}/{instance}", c.custodyDeleteHandler).Methods("DELETE")
+	router.HandleFunc("/ctrl/scale", c.scaleHandler).Methods("POST")
 	router.HandleFunc("/ctrl/nodeleave", c.nodeLeaveHandler).Methods("POST")
 	router.HandleFunc("/ctrl/nodejoin", c.nodeJoinHandler).Methods("POST")
 	router.HandleFunc("/ctrl/maintenance", c.maintenanceHandler).Methods("POST")
@@ -154,10 +176,12 @@ type DeployRequest struct {
 
 type DeployResult struct {
 	JobName string `json:"job_name"`
-	Host    string `json:"host,omitempty"`
-	RRIP    string `json:"rr_ip,omitempty"`
-	Status  string `json:"status"` // SCHEDULED | PENDING | ERROR
-	Detail  string `json:"detail,omitempty"`
+	// Instance is the instance number that was placed (0 for a new service).
+	Instance int    `json:"instance"`
+	Host     string `json:"host,omitempty"`
+	RRIP     string `json:"rr_ip,omitempty"`
+	Status   string `json:"status"` // SCHEDULED | PENDING | ERROR
+	Detail   string `json:"detail,omitempty"`
 }
 
 func (c *Controller) deployHandler(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +195,9 @@ func (c *Controller) deployHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, results)
 }
 
-// DeploySLA expands the SLA and schedules every service.
+// DeploySLA expands the SLA and schedules the first instance of every service. The
+// service's RR ServiceIP is fixed here, for as long as the service exists: every later
+// instance, and every failover, keeps it.
 func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 	services, err := ExpandSLA(sla)
 	if err != nil {
@@ -180,26 +206,185 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 	results := make([]DeployResult, 0, len(services))
 	for _, job := range services {
 		// RR ServiceIP: honour the SLA's rr_ip, else allocate from our block.
+		allocated := ""
 		if job.RRIP == "" {
 			if ip, err := c.ipam.Alloc(); err == nil {
-				job.RRIP = ip
+				job.RRIP, allocated = ip, ip
 			}
 		}
-		host, err := c.ScheduleJob(job, localOnly, 0)
-		switch {
-		case err == nil:
-			c.replicateCustody(CustodyRecord{Job: job, HostUUID: host, Generation: 0})
-			results = append(results, DeployResult{JobName: job.JobName, Host: host, RRIP: job.RRIP, Status: "SCHEDULED"})
-		case errors.Is(err, ErrUnschedulable):
-			// Park as PENDING on the HRW custodians instead of dropping.
-			c.parkPending(job, 0)
-			results = append(results, DeployResult{JobName: job.JobName, RRIP: job.RRIP, Status: "PENDING",
-				Detail: err.Error() + " — parked, retried when capacity appears"})
-		default:
-			results = append(results, DeployResult{JobName: job.JobName, Status: "ERROR", Detail: err.Error()})
+		res := c.place(job, localOnly)
+		if res.Status == "ERROR" && allocated != "" {
+			c.ipam.Free(allocated) // the service was never created
 		}
+		results = append(results, res)
 	}
 	return results
+}
+
+// place schedules one instance of a job and records the outcome with its custodians:
+// hosted, or parked as PENDING when no node can take it right now.
+func (c *Controller) place(job DeployableService, localOnly bool) DeployResult {
+	res := DeployResult{JobName: job.JobName, Instance: job.Service.Instance, RRIP: job.RRIP}
+	host, err := c.ScheduleJob(job, localOnly, 0)
+	switch {
+	case err == nil:
+		c.replicateCustody(CustodyRecord{Job: job, HostUUID: host, Generation: 0})
+		res.Host, res.Status = host, "SCHEDULED"
+	case errors.Is(err, ErrUnschedulable):
+		// Park as PENDING on the HRW custodians instead of dropping.
+		c.parkPending(job, 0)
+		res.Status, res.Detail = "PENDING", err.Error()+" — parked, retried when capacity appears"
+	default:
+		res.Status, res.Detail, res.RRIP = "ERROR", err.Error(), ""
+	}
+	return res
+}
+
+// ---------- scaling ----------
+//
+// A service runs as numbered instances behind one RR ServiceIP. Each instance is placed
+// on its own, so replicas spread over the nodes that have room, and each has its own
+// custody record, so they fail over independently.
+
+type ScaleRequest struct {
+	JobName  string `json:"job_name"`
+	Replicas int    `json:"replicas"`
+}
+
+type ScaleResult struct {
+	JobName  string         `json:"job_name"`
+	Replicas int            `json:"replicas"` // instances after scaling
+	Added    []DeployResult `json:"added,omitempty"`
+	Removed  []int          `json:"removed,omitempty"`
+	Error    string         `json:"error,omitempty"`
+}
+
+func (c *Controller) scaleHandler(w http.ResponseWriter, r *http.Request) {
+	var req ScaleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.JobName == "" || req.Replicas < 0 {
+		http.Error(w, "expected {job_name, replicas >= 0}", http.StatusBadRequest)
+		return
+	}
+	// A scale that could not be completed still reports what it did, in res.Error.
+	writeJSON(w, c.Scale(req.JobName, req.Replicas))
+}
+
+// Scale brings a service to the requested number of instances: it places new ones, or
+// removes the highest-numbered ones. Scaling to zero deletes the service.
+func (c *Controller) Scale(jobName string, replicas int) ScaleResult {
+	res := ScaleResult{JobName: jobName}
+	current := c.instancesOf(jobName)
+	if len(current) == 0 {
+		res.Error = "unknown service " + jobName + ": deploy it first"
+		return res
+	}
+	for n := len(current); n < replicas; n++ {
+		added := c.ScaleUp(jobName)
+		res.Added = append(res.Added, added)
+		if added.Status == "ERROR" {
+			res.Error = added.Detail
+			break
+		}
+	}
+	for n := len(current); n > replicas; n-- {
+		instance := current[n-1]
+		if err := c.Undeploy(jobName, instance); err != nil {
+			res.Error = err.Error()
+			break
+		}
+		res.Removed = append(res.Removed, instance)
+	}
+	res.Replicas = len(current) + len(res.Added) - len(res.Removed)
+	return res
+}
+
+// ScaleUp places one more instance of an existing service, with the next free instance
+// number and the service's own RR ServiceIP. Two nodes scaling the same service at the
+// same moment can pick the same number; the duplicate check then keeps one of the two.
+func (c *Controller) ScaleUp(jobName string) DeployResult {
+	job, ok := c.findSpec(jobName)
+	if !ok {
+		return DeployResult{JobName: jobName, Status: "ERROR", Detail: "unknown service " + jobName + ": deploy it first"}
+	}
+	job.Service.Instance = 0
+	if instances := c.instancesOf(jobName); len(instances) > 0 {
+		job.Service.Instance = instances[len(instances)-1] + 1
+	}
+	return c.place(job, false)
+}
+
+// instancesOf returns, in ascending order, the instance numbers of a service known to
+// this node: those advertised in the registry by any node, plus those it holds custody
+// for (which covers instances parked as PENDING).
+func (c *Controller) instancesOf(jobName string) []int {
+	seen := map[int]bool{}
+	if entries, err := c.nm.Services(); err == nil {
+		for _, e := range entries {
+			if e.JobName != jobName {
+				continue
+			}
+			for _, inst := range e.Instances {
+				seen[inst.InstanceNumber] = true
+			}
+		}
+	}
+	for _, rec := range LoadCustody() {
+		if rec.Job.JobName == jobName {
+			seen[rec.Job.Service.Instance] = true
+		}
+	}
+	instances := make([]int, 0, len(seen))
+	for n := range seen {
+		instances = append(instances, n)
+	}
+	sort.Ints(instances)
+	return instances
+}
+
+// localSpec returns a custody record this node holds for the job, if any. Every record
+// of a job carries the same service definition.
+func localSpec(jobName string) (CustodyRecord, bool) {
+	for _, rec := range LoadCustody() {
+		if rec.Job.JobName == jobName {
+			return rec, true
+		}
+	}
+	return CustodyRecord{}, false
+}
+
+// findSpec returns the definition of a service: from this node's own custody records,
+// or else from a node that hosts one of its instances (a host is always a custodian of
+// what it runs).
+func (c *Controller) findSpec(jobName string) (DeployableService, bool) {
+	if rec, ok := localSpec(jobName); ok {
+		return rec.Job, true
+	}
+	entries, err := c.nm.Services()
+	if err != nil {
+		return DeployableService{}, false
+	}
+	members, _ := c.nm.Members()
+	for _, e := range entries {
+		if e.JobName != jobName || len(e.Instances) == 0 {
+			continue
+		}
+		for _, m := range members {
+			if m.UUID != e.NodeUUID || m.UUID == c.NodeUUID {
+				continue
+			}
+			resp, err := c.peers.Get(fmt.Sprintf("%s://%s:%d/ctrl/custody/%s", c.scheme, m.IP(), c.ControlPort, jobName))
+			if err != nil {
+				continue
+			}
+			var rec CustodyRecord
+			err = json.NewDecoder(resp.Body).Decode(&rec)
+			_ = resp.Body.Close()
+			if err == nil && resp.StatusCode == http.StatusOK && rec.Job.JobName == jobName {
+				return rec.Job, true
+			}
+		}
+	}
+	return DeployableService{}, false
 }
 
 // ---------- bid + assign (host role) ----------
@@ -254,33 +439,61 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 	})
 
 	// Advertise into the gossip registry; the NetManager fills the namespace IP.
-	c.advertise(job, instanceIP, req.Generation, "RUNNING")
+	c.setStatus(job.JobName, job.Service.Instance, "RUNNING")
+	c.advertiseJob(job.JobName)
 
 	// The host is always one of its own custodians.
 	_ = SaveCustody(CustodyRecord{Job: job, HostUUID: c.NodeUUID, Generation: req.Generation})
 
-	logger.InfoLogger().Printf("p2p: deployed %s (gen %d, instance IP %s)", job.JobName, req.Generation, instanceIP)
+	logger.InfoLogger().Printf("p2p: deployed %s.%d (gen %d, instance IP %s)", job.JobName, job.Service.Instance, req.Generation, instanceIP)
 	return AssignResponse{Ok: true}
 }
 
-func (c *Controller) advertise(job DeployableService, instanceIP string, generation int, status string) {
-	entry := RegistryEntry{
-		JobName:    job.JobName,
-		NodeUUID:   c.NodeUUID,
-		Generation: generation,
-		Instances: []InstanceEntry{{
-			InstanceNumber: job.Service.Instance,
+// setStatus records the status of a locally hosted instance for the next advertisement.
+func (c *Controller) setStatus(job string, instance int, status string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.statuses == nil {
+		c.statuses = map[instanceKey]string{}
+	}
+	c.statuses[instanceKey{job, instance}] = status
+}
+
+// advertiseJob publishes every instance of a job this node hosts as its registry entry
+// for that job. The entry is rebuilt from the deployment store each time, because the
+// registry keeps one entry per (job, node): publishing a single instance would drop the
+// node's other instances of the same job.
+func (c *Controller) advertiseJob(jobName string) {
+	records, _ := store.Load()
+	entry := RegistryEntry{JobName: jobName, NodeUUID: c.NodeUUID}
+	c.stateMu.Lock()
+	for _, rec := range records {
+		if rec.JobName != jobName {
+			continue
+		}
+		status := c.statuses[instanceKey{jobName, rec.Service.Instance}]
+		if status == "" {
+			status = "RUNNING"
+		}
+		entry.Instances = append(entry.Instances, InstanceEntry{
+			InstanceNumber: rec.Service.Instance,
 			Status:         status,
+			Generation:     rec.Generation,
 			HostIP:         model.GetNodeInfo().Ip,
 			HostPort:       50103,
 			ServiceIP: []ServiceIPEntry{
-				{Type: "RR", Address: job.RRIP},
-				{Type: "InstanceNumber", Address: instanceIP},
+				{Type: "RR", Address: rec.RRip},
+				{Type: "InstanceNumber", Address: rec.InstanceIP},
 			},
-		}},
+		})
+		entry.Generation = max(entry.Generation, rec.Generation)
+	}
+	c.stateMu.Unlock()
+	if len(entry.Instances) == 0 {
+		return
 	}
 	if err := c.nm.Advertise(entry); err != nil {
-		logger.ErrorLogger().Printf("p2p: advertise %s failed: %v", job.JobName, err)
+		logger.ErrorLogger().Printf("p2p: advertise %s failed: %v", jobName, err)
 	}
 }
 
@@ -299,8 +512,8 @@ func (c *Controller) ReportStatus(svc model.Service) {
 	records, _ := store.Load()
 	for _, rec := range records {
 		if rec.Service.Sname == svc.Sname && rec.Service.Instance == svc.Instance {
-			c.advertise(DeployableService{JobName: rec.JobName, RRIP: rec.RRip, Service: rec.Service},
-				rec.InstanceIP, rec.Generation, status)
+			c.setStatus(rec.JobName, rec.Service.Instance, status)
+			c.advertiseJob(rec.JobName)
 			return
 		}
 	}
@@ -318,9 +531,28 @@ func (c *Controller) custodyHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// custodyDeleteHandler drops the custody record of one instance. When the caller removed
+// the service's last instance it also passes the service's RR ServiceIP in free_rr, so
+// the node that allocated the address returns it to its block.
 func (c *Controller) custodyDeleteHandler(w http.ResponseWriter, r *http.Request) {
-	DeleteCustody(mux.Vars(r)["job"])
+	vars := mux.Vars(r)
+	instance, _ := strconv.Atoi(vars["instance"])
+	DeleteCustody(vars["job"], instance)
+	if rrIP := r.URL.Query().Get("free_rr"); rrIP != "" {
+		c.ipam.Free(rrIP)
+	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// custodyGetHandler returns a custody record this node holds for the job, which carries
+// the service's definition. A coordinator scaling a service it has no copy of asks a
+// node that hosts it.
+func (c *Controller) custodyGetHandler(w http.ResponseWriter, r *http.Request) {
+	if rec, ok := localSpec(mux.Vars(r)["job"]); ok {
+		writeJSON(w, rec)
+		return
+	}
+	http.Error(w, "no custody record for this job", http.StatusNotFound)
 }
 
 // replicateCustody copies the SLA to the job's custodian set: host + k−1 HRW backups.
@@ -411,7 +643,7 @@ func (c *Controller) handleNodeLeave(deadUUID string) {
 		// The record may be stale: the job can already run elsewhere (a duplicate that
 		// was resolved, or a placement this custodian never heard of). Follow it instead
 		// of creating another copy.
-		if host, gen, ok := livePlacement(entries, rec.Job.JobName, deadUUID); ok {
+		if host, gen, ok := livePlacement(entries, rec.Job.JobName, rec.Job.Service.Instance, deadUUID); ok {
 			logger.InfoLogger().Printf("p2p failover: %s already runs on %s (gen %d) — not rescheduling", rec.Job.JobName, host, gen)
 			rec.HostUUID, rec.Generation = host, gen
 			_ = SaveCustody(rec)
@@ -669,17 +901,11 @@ func (c *Controller) ReconcileP2P() {
 		if rec.DesiredState != store.DesiredRunning {
 			continue
 		}
-		yield := false
-		for _, e := range entries {
-			// A live instance on another host with >= generation means the job was failed
-			// over (or re-placed) while we were down — the newer decision wins and the
-			// returning host yields.
-			if e.JobName == rec.JobName && e.NodeUUID != c.NodeUUID && e.Generation >= rec.Generation {
-				yield = true
-				break
-			}
-		}
-		if yield {
+		// The same instance live on another host with >= generation means it was failed
+		// over (or re-placed) while we were down — the newer decision wins and the
+		// returning host yields.
+		_, gen, placed := livePlacement(entries, rec.JobName, rec.Service.Instance, c.NodeUUID)
+		if placed && gen >= rec.Generation {
 			logger.InfoLogger().Printf("p2p reconcile: %s was re-placed while we were down — yielding", rec.JobName)
 			_ = store.Remove(rec.Service.Sname, rec.Service.Instance)
 			c.ipam.Free(rec.InstanceIP)
@@ -690,9 +916,9 @@ func (c *Controller) ReconcileP2P() {
 			logger.ErrorLogger().Printf("p2p reconcile: restore %s failed: %v", rec.JobName, err)
 			continue
 		}
-		c.advertise(DeployableService{JobName: rec.JobName, RRIP: rec.RRip, Service: rec.Service},
-			rec.InstanceIP, rec.Generation, "RUNNING")
-		logger.InfoLogger().Printf("p2p reconcile: restored %s (gen %d)", rec.JobName, rec.Generation)
+		c.setStatus(rec.JobName, rec.Service.Instance, "RUNNING")
+		c.advertiseJob(rec.JobName)
+		logger.InfoLogger().Printf("p2p reconcile: restored %s.%d (gen %d)", rec.JobName, rec.Service.Instance, rec.Generation)
 	}
 }
 
@@ -723,7 +949,7 @@ func (c *Controller) servicesHandler(w http.ResponseWriter, r *http.Request) {
 			for _, inst := range e.Instances {
 				v := ServiceView{
 					JobName: e.JobName, Host: e.NodeUUID, Local: e.NodeUUID == c.NodeUUID,
-					Generation: e.Generation, Instance: inst.InstanceNumber, Status: inst.Status,
+					Generation: inst.Generation, Instance: inst.InstanceNumber, Status: inst.Status,
 				}
 				for _, sip := range inst.ServiceIP {
 					if sip.Type == "RR" {
@@ -738,7 +964,7 @@ func (c *Controller) servicesHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, rec := range LoadCustody() {
 		if rec.Pending {
-			views = append(views, ServiceView{JobName: rec.Job.JobName, Status: "PENDING (unschedulable, retrying)",
+			views = append(views, ServiceView{JobName: rec.Job.JobName, Instance: rec.Job.Service.Instance, Status: "PENDING (unschedulable, retrying)",
 				Generation: rec.Generation, RRIP: rec.Job.RRIP, Pending: true})
 		}
 	}
@@ -747,49 +973,82 @@ func (c *Controller) servicesHandler(w http.ResponseWriter, r *http.Request) {
 
 func (c *Controller) undeployHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
-	job := vars["job"]
 	instance, _ := strconv.Atoi(vars["instance"])
+	if err := c.Undeploy(vars["job"], instance); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
 
+// Undeploy removes one instance of a service from the network: it is stopped on its
+// host, withdrawn from the registry, and its custody dropped everywhere.
+func (c *Controller) Undeploy(job string, instance int) error {
 	records, _ := store.Load()
 	for _, rec := range records {
 		if rec.JobName == job && rec.Service.Instance == instance {
 			// hosted here: stop, deregister everywhere
 			if err := c.stopLocal(rec); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
+				return err
 			}
-			DeleteCustody(job)
-			c.dropCustodyEverywhere(job)
-			w.WriteHeader(http.StatusOK)
-			return
+			c.forget(job, instance, rec.RRip)
+			return nil
 		}
 	}
 
 	// Not hosted here: forward to the host from the registry.
-	entries, err := c.nm.Services()
-	if err == nil {
+	if entries, err := c.nm.Services(); err == nil {
 		members, _ := c.nm.Members()
 		for _, e := range entries {
-			if e.JobName != job {
+			if e.JobName != job || e.NodeUUID == c.NodeUUID || !hostsInstance(e, instance) {
 				continue
 			}
 			for _, m := range members {
 				if m.UUID == e.NodeUUID {
 					url := fmt.Sprintf("%s://%s:%d/ctrl/services/%s/%d", c.scheme, m.IP(), c.ControlPort, job, instance)
 					req, _ := http.NewRequest(http.MethodDelete, url, nil)
-					if resp, err := c.peers.Do(req); err == nil && resp.StatusCode == http.StatusOK {
+					if resp, err := c.peers.Do(req); err == nil {
 						_ = resp.Body.Close()
-						w.WriteHeader(http.StatusOK)
-						return
+						if resp.StatusCode == http.StatusOK {
+							return nil
+						}
 					}
 				}
 			}
 		}
 	}
+
 	// Maybe it is only PENDING custody: drop it.
-	DeleteCustody(job)
-	c.dropCustodyEverywhere(job)
-	w.WriteHeader(http.StatusOK)
+	rrIP := ""
+	for _, rec := range LoadCustody() {
+		if rec.Job.JobName == job && rec.Job.Service.Instance == instance {
+			rrIP = rec.Job.RRIP
+		}
+	}
+	c.forget(job, instance, rrIP)
+	return nil
+}
+
+func hostsInstance(e RegistryEntry, instance int) bool {
+	for _, inst := range e.Instances {
+		if inst.InstanceNumber == instance {
+			return true
+		}
+	}
+	return false
+}
+
+// forget drops an instance's custody on every node. When no other instance of the
+// service is left, the service itself is gone, and only then is its RR ServiceIP
+// released: the address belongs to the service, not to an instance or a node.
+func (c *Controller) forget(job string, instance int, rrIP string) {
+	DeleteCustody(job, instance)
+	freeRR := ""
+	if rrIP != "" && len(c.instancesOf(job)) == 0 {
+		freeRR = rrIP
+		c.ipam.Free(rrIP)
+	}
+	c.dropCustodyEverywhere(job, instance, freeRR)
 }
 
 // stopLocal stops a locally hosted instance and releases everything it held here: the
@@ -801,10 +1060,15 @@ func (c *Controller) stopLocal(rec store.Record) error {
 	_ = store.Remove(rec.Service.Sname, rec.Service.Instance)
 	_ = c.nm.Withdraw(rec.JobName, rec.Service.Instance)
 	c.ipam.Free(rec.InstanceIP)
+	c.stateMu.Lock()
+	delete(c.statuses, instanceKey{rec.JobName, rec.Service.Instance})
+	c.stateMu.Unlock()
 	return nil
 }
 
-func (c *Controller) dropCustodyEverywhere(job string) {
+// dropCustodyEverywhere tells every other member to drop its custody record of one
+// instance and, if freeRR is set, to release that RR ServiceIP if it allocated it.
+func (c *Controller) dropCustodyEverywhere(job string, instance int, freeRR string) {
 	members, err := c.nm.Members()
 	if err != nil {
 		return
@@ -813,8 +1077,11 @@ func (c *Controller) dropCustodyEverywhere(job string) {
 		if m.UUID == c.NodeUUID {
 			continue
 		}
-		url := fmt.Sprintf("%s://%s:%d/ctrl/custody/%s", c.scheme, m.IP(), c.ControlPort, job)
-		req, _ := http.NewRequest(http.MethodDelete, url, nil)
+		target := fmt.Sprintf("%s://%s:%d/ctrl/custody/%s/%d", c.scheme, m.IP(), c.ControlPort, job, instance)
+		if freeRR != "" {
+			target += "?free_rr=" + url.QueryEscape(freeRR)
+		}
+		req, _ := http.NewRequest(http.MethodDelete, target, nil)
 		if resp, err := c.peers.Do(req); err == nil {
 			_ = resp.Body.Close()
 		}
@@ -1026,6 +1293,11 @@ func (c *Controller) apiDeployHandler(w http.ResponseWriter, r *http.Request) {
 			order = append(order, appID)
 		}
 		app.Microservices = append(app.Microservices, res.JobName)
+		// the service's first instance is placed already: the deploy call that
+		// follows a create asks for that same instance, not for a second one
+		c.stateMu.Lock()
+		c.createdAwaitingDeploy[res.JobName] = true
+		c.stateMu.Unlock()
 	}
 	if len(order) == 0 && anyError != "" {
 		http.Error(w, anyError, http.StatusBadRequest)
@@ -1055,12 +1327,32 @@ func (c *Controller) apiGetServiceHandler(w http.ResponseWriter, r *http.Request
 	http.Error(w, fmt.Sprintf("service %s not found", id), http.StatusNotFound)
 }
 
-// apiInstanceDeployHandler (POST /api/service/{id}/instance): no-op in p2p — the service
-// was already scheduled onto a host at create time. Returns 200 so `oak app create -d`
-// and `oak service deploy` succeed without a redundant placement.
+// apiInstanceDeployHandler (POST /api/service/{id}/instance) deploys one more instance
+// of a service, as it does on the root orchestrator.
+//
+// One difference is absorbed here. On the root, creating an application registers its
+// services with no instances and the first deploy starts instance 0. A p2p network has
+// nowhere to keep a service that runs nowhere, so creating it already places instance 0.
+// The first deploy after a create is therefore that instance, and only later ones add
+// instances; `oak app create -d` and `oak service deploy` end up with the same number
+// of instances as on a root orchestrator. The marker is kept in memory on the node
+// that received the create.
 func (c *Controller) apiInstanceDeployHandler(w http.ResponseWriter, r *http.Request) {
-	w.WriteHeader(http.StatusOK)
-	writeJSON(w, map[string]string{"status": "already scheduled (p2p)"})
+	jobName := mux.Vars(r)["id"]
+	c.stateMu.Lock()
+	first := c.createdAwaitingDeploy[jobName]
+	delete(c.createdAwaitingDeploy, jobName)
+	c.stateMu.Unlock()
+	if first {
+		writeJSON(w, map[string]string{"status": "already scheduled (p2p)"})
+		return
+	}
+	res := c.ScaleUp(jobName)
+	if res.Status == "ERROR" {
+		http.Error(w, res.Detail, http.StatusNotFound)
+		return
+	}
+	writeJSON(w, res)
 }
 
 // apiInstanceUndeployHandler (DELETE /api/service/{id}/instance/{n}) maps onto the p2p

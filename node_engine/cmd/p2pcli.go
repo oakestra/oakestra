@@ -69,7 +69,7 @@ var (
 
 	undeployCmd = &cobra.Command{
 		Use:   "undeploy [job-name] [instance]",
-		Short: "Stop a service and deregister it from the p2p network",
+		Short: "Stop one instance of a service (default: instance 0) and deregister it from the p2p network",
 		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := requireP2PMode(); err != nil {
@@ -82,7 +82,43 @@ var (
 			if err := ctrlDelete(fmt.Sprintf("/ctrl/services/%s/%d", args[0], instance)); err != nil {
 				return err
 			}
-			fmt.Printf("%s undeployed 🟢\n", args[0])
+			fmt.Printf("%s.%d undeployed 🟢\n", args[0], instance)
+			return nil
+		},
+	}
+
+	scaleCmd = &cobra.Command{
+		Use:   "scale [job-name] [replicas]",
+		Short: "Set how many instances of a deployed service run in the p2p network (0 deletes it)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireP2PMode(); err != nil {
+				return err
+			}
+			replicas, err := strconv.Atoi(args[1])
+			if err != nil || replicas < 0 {
+				return fmt.Errorf("replicas must be a number >= 0, got %q", args[1])
+			}
+			payload, _ := json.Marshal(p2pnode.ScaleRequest{JobName: args[0], Replicas: replicas})
+			var res p2pnode.ScaleResult
+			if err := ctrlPost("/ctrl/scale", payload, &res); err != nil {
+				return err
+			}
+			for _, added := range res.Added {
+				switch added.Status {
+				case "SCHEDULED":
+					fmt.Printf("  + instance %d on %s\n", added.Instance, added.Host)
+				case "PENDING":
+					fmt.Printf("  + instance %d PENDING: %s\n", added.Instance, added.Detail)
+				}
+			}
+			for _, removed := range res.Removed {
+				fmt.Printf("  - instance %d\n", removed)
+			}
+			if res.Error != "" {
+				return fmt.Errorf("%s", res.Error)
+			}
+			fmt.Printf("%s now has %d instance(s) 🟢\n", args[0], res.Replicas)
 			return nil
 		},
 	}
@@ -107,14 +143,14 @@ var (
 				fmt.Println("No services in the network.")
 				return nil
 			}
-			fmt.Printf("%-40s %-14s %-10s %-16s %-6s %s\n", "JOB", "HOST", "STATUS", "SERVICE-IP", "GEN", "LOCAL")
+			fmt.Printf("%-40s %-5s %-14s %-10s %-16s %-6s %s\n", "JOB", "INST", "HOST", "STATUS", "SERVICE-IP", "GEN", "LOCAL")
 			for _, v := range views {
 				local := ""
 				if l, ok := v["local"].(bool); ok && l {
 					local = "*"
 				}
-				fmt.Printf("%-40v %-14.14v %-10v %-16v %-6v %s\n",
-					v["job_name"], v["host"], v["status"], v["rr_ip"], v["generation"], local)
+				fmt.Printf("%-40v %-5v %-14.14v %-10v %-16v %-6v %s\n",
+					v["job_name"], v["instance"], v["host"], v["status"], v["rr_ip"], v["generation"], local)
 			}
 			return nil
 		},
@@ -371,6 +407,7 @@ func init() {
 
 	rootCmd.AddCommand(deployCmd)
 	rootCmd.AddCommand(undeployCmd)
+	rootCmd.AddCommand(scaleCmd)
 	rootCmd.AddCommand(servicesCmd)
 	rootCmd.AddCommand(membersCmd)
 	rootCmd.AddCommand(addp2pCmd)

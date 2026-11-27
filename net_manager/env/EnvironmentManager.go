@@ -127,7 +127,10 @@ const (
 
 // NewEnvironmentFixedSubnet creates an environment on a fixed local subnet shared by all
 // nodes. Used by both cluster and p2p mode. Empty args fall back to defaults.
-func NewEnvironmentFixedSubnet(proxyname, ipv4Subnet, ipv6Subnet string) *Environment {
+// mtuOverhead is subtracted from the MTU of the bridge and the container interfaces;
+// pass what the proxy tunnel adds to each packet beyond its usual encapsulation
+// (proxy.DataEncryptionOverhead when the tunnel encrypts, otherwise 0).
+func NewEnvironmentFixedSubnet(proxyname, ipv4Subnet, ipv6Subnet string, mtuOverhead int) *Environment {
 	if ipv4Subnet == "" {
 		ipv4Subnet = DefaultFixedSubnetV4
 	}
@@ -141,6 +144,7 @@ func NewEnvironmentFixedSubnet(proxyname, ipv4Subnet, ipv6Subnet string) *Enviro
 		logger.InfoLogger().Printf("Default to mtusize 1450")
 		mtusize = 1450
 	}
+	mtusize -= mtuOverhead
 	config := Configuration{
 		HostBridgeName:             "goProxyBridge",
 		HostBridgeIP:               network.NextIPv4(net.ParseIP(ipv4Subnet), 1).String(),
@@ -161,7 +165,7 @@ func NewEnvironmentFixedSubnet(proxyname, ipv4Subnet, ipv6Subnet string) *Enviro
 // Deprecated: use NewEnvironmentFixedSubnet.
 func NewEnvironmentClusterConfigured(proxyname string) *Environment {
 	logger.InfoLogger().Println("[DEPRECATED] subnet request skipped; using fixed shared subnet")
-	return NewEnvironmentFixedSubnet(proxyname, DefaultFixedSubnetV4, DefaultFixedSubnetV6)
+	return NewEnvironmentFixedSubnet(proxyname, DefaultFixedSubnetV4, DefaultFixedSubnetV6, 0)
 }
 
 func (env *Environment) Destroy() {

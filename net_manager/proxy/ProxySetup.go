@@ -17,6 +17,11 @@ import (
 // create a new Tunnel with the configuration from the custom local file. localIP is the
 // host address to source tunnel traffic from; discovering it is host-specific and left to the caller.
 func New(localIP netip.Addr) *Tunnel {
+	return NewCustom(loadConfiguration(), localIP)
+}
+
+// loadConfiguration reads the tunnel configuration from the local file, over the defaults.
+func loadConfiguration() Configuration {
 	// load netcfg.json
 	cfg, err := os.Open("/etc/netmanager/tuncfg.json")
 	if err != nil {
@@ -47,7 +52,7 @@ func New(localIP netip.Addr) *Tunnel {
 	}
 
 	logger.InfoLogger().Printf("Utilizing config: %v", defaultconfig)
-	return NewCustom(defaultconfig, localIP)
+	return defaultconfig
 }
 
 // create a new Tunnel with a custom configuration

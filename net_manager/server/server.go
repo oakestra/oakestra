@@ -38,6 +38,7 @@ type registerRequest struct {
 	GossipKey   string   `json:"gossip_key"` // gossip PSK (derived from token/enrollment)
 	Seeds       []string `json:"seeds"`      // static bootstrap peers
 	GossipPort  int      `json:"gossip_port"`
+	Discovery   string   `json:"discovery"`    // "static" turns mDNS off; anything else leaves it on
 	ControlPort int      `json:"control_port"` // NodeEngine control API port (default 50105)
 }
 
@@ -209,9 +210,9 @@ func registerCluster(req registerRequest) {
 	// initialize mqtt connection to the broker
 	mqtt.InitNetMqttClient(req.ClientID, model.NetConfig.ClusterUrl, model.NetConfig.ClusterMqttPort, model.NetConfig.MqttCert, model.NetConfig.MqttKey)
 
-	Proxy = newProxy()
+	Proxy = proxy.New(localIP())
 	// initialize the Env Manager on the fixed shared subnet
-	Env = env.NewEnvironmentFixedSubnet(Proxy.HostTUNDeviceName, "", "")
+	Env = env.NewEnvironmentFixedSubnet(Proxy.HostTUNDeviceName, "", "", 0)
 	startDatapath()
 }
 
@@ -256,38 +257,46 @@ func registerP2P(req registerRequest) {
 
 	// mDNS discovery: advertise our gossip endpoint on the LAN and, whenever
 	// this node finds itself alone (stale seeds after DHCP churn / reboots), browse for
-	// peers and re-join. Trust is unaffected — the PSK still gates admission.
+	// peers and re-join. Trust is unaffected — the PSK still gates admission. With
+	// discovery "static" the node is silent on the LAN and relies on its seeds alone.
 	gossipPort := req.GossipPort
 	if gossipPort == 0 {
 		gossipPort = 50104
 	}
-	go runMDNSDiscovery(req.ClientID, gossipPort, membership)
+	if req.Discovery != "static" {
+		go runMDNSDiscovery(req.ClientID, gossipPort, membership)
+	}
 
 	// data-plane encryption: the AEAD key is derived from the same network
-	// secret as the gossip PSK
-	Proxy = newProxy()
+	// secret as the gossip PSK. The tunnel and the container interfaces get a
+	// smaller MTU to make room for what sealing adds to each packet.
+	mtuOverhead := 0
 	if req.GossipKey != "" {
-		if err := Proxy.EnableDataEncryption(proxy.DeriveDataKey(req.GossipKey)); err != nil {
+		Proxy, err = proxy.NewEncrypted(localIP(), proxy.DeriveDataKey(req.GossipKey))
+		if err != nil {
 			logger.ErrorLogger().Printf("p2p: data-plane encryption setup failed: %v", err)
 		}
+		mtuOverhead = proxy.DataEncryptionOverhead
+	} else {
+		Proxy = proxy.New(localIP())
 	}
 
 	// fixed shared subnet, resolution via the p2p registry
-	Env = env.NewEnvironmentFixedSubnet(Proxy.HostTUNDeviceName, "", "")
+	Env = env.NewEnvironmentFixedSubnet(Proxy.HostTUNDeviceName, "", "", mtuOverhead)
 	Env.Resolver().UseBackend(P2PResolver)
 	startDatapath()
 
 	go p2pRouteRefreshLoop()
 }
 
-// newProxy creates the proxy tunnel bound to this host's local IP.
-func newProxy() *proxy.Tunnel {
+// localIP returns the host address the proxy tunnel sources its traffic from.
+func localIP() netip.Addr {
 	ipstring, _ := network.GetLocalIPandIface()
-	localIP, err := netip.ParseAddr(ipstring)
+	addr, err := netip.ParseAddr(ipstring)
 	if err != nil {
 		log.Fatalf("Unable to parse the local IP %q: %s", ipstring, err)
 	}
-	return proxy.New(localIP)
+	return addr
 }
 
 // startDatapath connects the proxy to Env's resolver and starts it. Shared by

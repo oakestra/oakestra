@@ -21,13 +21,15 @@ type ServiceIPEntry struct {
 
 // InstanceEntry is one running instance of a service.
 type InstanceEntry struct {
-	InstanceNumber int              `json:"instance_number"`
-	Status         string           `json:"status"` // RUNNING|DEAD|FAILED|COMPLETED
-	NamespaceIP    string           `json:"namespace_ip"`
-	NamespaceIPv6  string           `json:"namespace_ip_v6"`
-	HostIP         string           `json:"host_ip"`
-	HostPort       int              `json:"host_port"`
-	ServiceIP      []ServiceIPEntry `json:"service_ip"`
+	InstanceNumber int    `json:"instance_number"`
+	Status         string `json:"status"` // RUNNING|DEAD|FAILED|COMPLETED
+	// Generation is set by the NodeEngine each time it (re)schedules this instance.
+	Generation    int              `json:"generation"`
+	NamespaceIP   string           `json:"namespace_ip"`
+	NamespaceIPv6 string           `json:"namespace_ip_v6"`
+	HostIP        string           `json:"host_ip"`
+	HostPort      int              `json:"host_port"`
+	ServiceIP     []ServiceIPEntry `json:"service_ip"`
 }
 
 // RegistryEntry is the gossiped record for a (job, hosting node). Keyed by JobName+NodeUUID.

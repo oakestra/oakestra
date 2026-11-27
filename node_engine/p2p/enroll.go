@@ -365,9 +365,9 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 	return creds, nil
 }
 
-// Revoke drops a node from the local roster. NOTE: full lock-out also
-// requires gossip-PSK + data-key rotation across the mesh, which is not yet automated —
-// documented limitation; rotate by re-running genesis + re-enrolling members.
+// Revoke drops a node from the local roster only. Locking the node out also needs the
+// gossip PSK and data key rotated on every member, which Controller.RevokeAndRotate
+// does; this is the fallback the CLI uses when the daemon is not running.
 func Revoke(nodeUUID string) error {
 	creds, ok := LoadCreds()
 	if !ok {

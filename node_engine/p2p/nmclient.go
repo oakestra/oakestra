@@ -21,13 +21,16 @@ type ServiceIPEntry struct {
 }
 
 type InstanceEntry struct {
-	InstanceNumber int              `json:"instance_number"`
-	Status         string           `json:"status"`
-	NamespaceIP    string           `json:"namespace_ip"`
-	NamespaceIPv6  string           `json:"namespace_ip_v6"`
-	HostIP         string           `json:"host_ip"`
-	HostPort       int              `json:"host_port"`
-	ServiceIP      []ServiceIPEntry `json:"service_ip"`
+	InstanceNumber int    `json:"instance_number"`
+	Status         string `json:"status"`
+	// Generation is bumped every time this instance is (re)scheduled; when two nodes
+	// run the same instance, the higher generation is the more recent decision.
+	Generation    int              `json:"generation"`
+	NamespaceIP   string           `json:"namespace_ip"`
+	NamespaceIPv6 string           `json:"namespace_ip_v6"`
+	HostIP        string           `json:"host_ip"`
+	HostPort      int              `json:"host_port"`
+	ServiceIP     []ServiceIPEntry `json:"service_ip"`
 }
 
 type RegistryEntry struct {

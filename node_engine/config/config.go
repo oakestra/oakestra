@@ -77,7 +77,7 @@ func ParseNodeMode(mode string) NodeMode {
 // and stored under /etc/oakestra/p2p/ — they are NOT kept in this JSON.
 type P2PConfig struct {
 	BootstrapPeers       []string      `json:"bootstrap_peers"`          // optional static seeds "ip:port"
-	Discovery            string        `json:"discovery"`                // "mdns" (default) | "static" | "both"
+	Discovery            string        `json:"discovery"`                // "mdns" (default): seeds plus mDNS on the LAN | "static": seeds only
 	NodeCert             string        `json:"node_cert"`                // this node's self-signed cert
 	NodeKey              string        `json:"node_key"`                 // this node's private key (never leaves node)
 	GossipPort           int           `json:"gossip_port"`              // default 50104

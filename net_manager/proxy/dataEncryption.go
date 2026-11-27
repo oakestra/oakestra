@@ -5,6 +5,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
+	"net/netip"
 	"sync/atomic"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -15,6 +16,20 @@ import (
 // network secret, and anything that fails to open on arrival is dropped. Packets
 // that stay on this node (Datapath.forwardResult's local shortcut) never touch the
 // socket and are not encrypted. Cluster mode leaves encryption off.
+
+// DataEncryptionOverhead is what sealing adds to every tunneled packet: the
+// nonce in front and the authentication tag behind.
+const DataEncryptionOverhead = chacha20poly1305.NonceSizeX + chacha20poly1305.Overhead
+
+// NewEncrypted is New with payload encryption on from the start. The TUN MTU is
+// lowered by DataEncryptionOverhead, so a sealed full-size packet is no larger on
+// the wire than a plain one and the host does not have to fragment it.
+func NewEncrypted(localIP netip.Addr, key []byte) (*Tunnel, error) {
+	configuration := loadConfiguration()
+	configuration.Mtusize -= DataEncryptionOverhead
+	tunnel := NewCustom(configuration, localIP)
+	return tunnel, tunnel.EnableDataEncryption(key)
+}
 
 // DeriveDataKey derives the 32-byte data-plane key from the shared network secret.
 func DeriveDataKey(secret string) []byte {

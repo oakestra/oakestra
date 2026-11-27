@@ -78,6 +78,10 @@ func TestDataPlaneEncryption(t *testing.T) {
 			if bytes.Contains(sealed[i], plain[i]) {
 				t.Fatalf("packet %d travels in the clear", i)
 			}
+			// the MTU is lowered by exactly this much when encryption is on
+			if grown := len(sealed[i]) - len(plain[i]); grown != DataEncryptionOverhead {
+				t.Fatalf("sealing added %d bytes; DataEncryptionOverhead says %d", grown, DataEncryptionOverhead)
+			}
 			got, ok := receiver.open(append([]byte(nil), sealed[i]...))
 			if !ok || !bytes.Equal(got, plain[i]) {
 				t.Fatalf("packet %d: open = %q, %v; want %q", i, got, ok, plain[i])

@@ -23,6 +23,7 @@ type registerRequest struct {
 	GossipKey   string   `json:"gossip_key,omitempty"`
 	Seeds       []string `json:"seeds,omitempty"`
 	GossipPort  int      `json:"gossip_port,omitempty"`
+	Discovery   string   `json:"discovery,omitempty"`
 	ControlPort int      `json:"control_port,omitempty"`
 }
 
@@ -130,6 +131,7 @@ func RegisterSelfToNetworkComponent(configs config.ConfFile) error {
 			seeds = append(seeds, creds.Seeds...)
 		}
 		request.Seeds = seeds
+		request.Discovery = configs.P2P.Discovery
 	}
 
 	jsonReq, err := json.Marshal(request)

@@ -343,6 +343,11 @@ datagram. Datagrams that fail authentication (tampered, or sealed with a differe
 dropped. Traffic between two services on the same node takes the local shortcut and is not
 encrypted.
 
+Sealing adds 40 bytes to every packet (the 24-byte nonce and a 16-byte tag). With encryption on,
+the tunnel device, the container bridge and the container interfaces are therefore created with
+an MTU 40 bytes smaller (1410 instead of the default 1450). A full-size packet is then no larger on
+the wire than an unencrypted one, and the host does not have to fragment it.
+
 ### 5.6 Revocation and key rotation
 
 `NodeEngine revoke <node-uuid>` calls `/ctrl/revoke` on the local daemon, which runs `RevokeAndRotate`:
@@ -386,6 +391,8 @@ who gets in:
 - **mDNS** (`_oakestra-p2p._udp`): each node advertises its gossip endpoint. Every 30 s, a node
   that sees itself as the **only** member browses for peers and joins any it finds. This recovers
   from stale seeds, for example after DHCP churn or when every node reboots at once.
+  Setting `p2p.discovery` to `static` turns this off: the node stays silent on the LAN and
+  relies on its seeds alone.
 
 ---
 
@@ -399,12 +406,13 @@ One entry per **(job, hosting node)**:
 {
   "job_name":   "myapp.prod.web.prod",   // app.appns.service.servicens
   "node_uuid":  "4c1e…",                 // hosting node
-  "generation": 3,                       // bumped on every (re)schedule; higher wins
+  "generation": 3,                       // highest generation among the instances below
   "version":    17,                      // per-entry LWW counter
   "ttl_deadline": 0,                     // unix seconds; 0 = no expiry (set on tombstones)
   "meta":       "",                      // payload of reserved entries (__roster__, __caps__)
   "instances": [{
     "instance_number": 0,
+    "generation":   3,                   // bumped each time this instance is (re)scheduled; higher wins
     "status":       "RUNNING",           // RUNNING | DEAD | FAILED | COMPLETED (transitions only)
     "namespace_ip": "10.18.0.5",         // filled in by the hosting NetManager
     "host_ip":      "192.168.1.11",
@@ -477,7 +485,8 @@ The same SLA JSON is accepted by the root orchestrator and by a p2p worker
 `ExpandSLA` turns every microservice into a `DeployableService` with the 4-part job name
 `app.appns.service.servicens`, the RR ServiceIP from `addresses.rr_ip` if given, the restart policy,
 and a fully formed `model.Service`. `virtualization: container` maps to the `docker` runtime, and other
-values pass through. Each microservice is a single instance (instance `0`).
+values pass through. Deploying a service places its first instance, instance `0`; more are added
+by scaling ([§8.6](#86-scaling-a-service)).
 
 ### 8.2 Coordinator flow
 
@@ -588,6 +597,36 @@ every member and print each node's decline reason without deploying anything.
 Runtime status changes afterwards (`DEAD`, `FAILED`, `COMPLETED`) are re-advertised by
 `ReportStatus`, which the daemon wires in as the runtime status callback.
 
+The registry holds one entry per (job, node), so a node always advertises **all** the instances
+of a job it hosts in one entry (`advertiseJob`), rebuilt from its deployment store.
+
+### 8.6 Scaling a service
+
+A service runs as numbered **instances** behind one RR ServiceIP, as in cluster mode. Each
+instance is placed on its own through the flow above, so replicas spread over the nodes that have
+room. Each has its own instance ServiceIP, its own custody record and its own generation, so
+instances fail over, get retried and get removed independently. Traffic to the RR ServiceIP is
+balanced over all of them; a new instance starts receiving traffic on other nodes once the
+registry has converged and their next route refresh runs ([§9.4](#94-keeping-routes-fresh)).
+
+| Operation | How |
+|---|---|
+| Set the number of instances | `NodeEngine scale <job> <replicas>` (`POST /ctrl/scale`) |
+| Add one instance | `oak service deploy` (`POST /api/service/{id}/instance`) |
+| Remove one instance | `NodeEngine undeploy <job> <instance>`, or `DELETE /api/service/{id}/instance/{n}` |
+
+- **Scaling up** (`ScaleUp`) takes the service's definition from a custody record, on this node
+  or else from a node hosting one of its instances, picks the next free instance number, and
+  places it. An instance that fits nowhere is parked as PENDING like any other.
+- **Scaling down** removes the highest-numbered instances.
+- **The service lives as long as it has an instance.** Removing the last one, or scaling to 0,
+  deletes the service. Only then is its RR ServiceIP released, on the node that allocated it:
+  the address belongs to the service, not to an instance or a node.
+- **Any node can scale any service.** If two nodes scale the same service up at the same moment,
+  both can pick the same instance number. The duplicate check
+  ([§10.6](#106-duplicate-placements-and-partitions)) then keeps one of the two, so that scale-up
+  adds one instance, not two.
+
 ---
 
 ## 9. Addressing and the data plane
@@ -597,7 +636,8 @@ Runtime status changes afterwards (`DEAD`, `FAILED`, `COMPLETED`) are re-adverti
 | Address | Range | Unique where | Allocated by |
 |---|---|---|---|
 | **Namespace IP** (container's real IP) | Fixed `10.18.0.0` (v6 `fc00::`), the same on every node | Only within a node | Hosting NetManager |
-| **ServiceIP** (RR and InstanceNumber) | `10.30.<block>.x`, one `/24` per node | Network-wide | RR: coordinator. Instance: host. |
+| **RR ServiceIP** (the service's address) | `10.30.<block>.x`, one `/24` per node | Network-wide | The coordinator, once, when the service is created. Kept across failover and scaling, released when the service is deleted. |
+| **Instance ServiceIP** | `10.30.<block>.x` | Network-wide | The host of that instance. Released when the instance stops there. |
 
 Each node's `/24` block octet is `fnv32a(node_uuid) mod 256`, or `p2p.service_ip_block` if set
 ([ipam.go](node_engine/p2p/ipam.go)). A node only allocates from its own block, so two
@@ -659,7 +699,7 @@ interval after the registry converges. The registry is an in-memory map, so the 
 
 ### 10.1 Custodianship
 
-Every job's SLA is stored on **k custodians** (`p2p.replica_factor`, default 3): the host plus
+Every instance's SLA is stored on **k custodians** (`p2p.replica_factor`, default 3): the host plus
 the top k−1 other live members by **Highest-Random-Weight (rendezvous) hashing** of `(job, node)`
 ([custody.go](node_engine/p2p/custody.go)). HRW is deterministic, so **every node computes
 the same custodian order with no coordination**.
@@ -667,7 +707,8 @@ the same custodian order with no coordination**.
 Custody is replicated by direct unicast (`POST /ctrl/custody`) after every successful
 (re)schedule. On every membership change, the **host** re-replicates its jobs' custody to the
 current HRW set (`reReplicateCustody`), which restores k live copies after churn. Exactly one node
-does this per job.
+does this per instance. There is one custody record per instance; all instances of a job share
+the same custodian order.
 
 Custody (full SLA, held by a few nodes) and the registry (small, held by every node) are
 intentionally separate. Resolution stays fast, and SLA copies don't have to be gossiped to every
@@ -796,8 +837,15 @@ existing typed clients parse the responses unchanged:
 | `GET /api/applications` | Applications synthesised from job names (`app.appns`) |
 | `GET /api/services[/{appID}]` | Services built from registry entries (`microserviceID` = full job name, `instance_list` from instances) |
 | `GET /api/service/{id}` | One service |
-| `POST /api/service/{id}/instance` | No-op success (p2p schedules at create time) |
-| `DELETE /api/service/{id}/instance/{n}` | p2p undeploy |
+| `POST /api/service/{id}/instance` | Adds one instance. The first call after a create is the instance the create already placed (see below). |
+| `DELETE /api/service/{id}/instance/{n}` | Removes that instance; removing the last one deletes the service |
+
+**Create and deploy.** On a root orchestrator, creating an application registers its services with
+no instances, and each `oak service deploy` starts one. A p2p network has nowhere to keep a service
+that runs nowhere, so creating it already places instance 0. The first deploy after a create is
+therefore counted as that instance, and each later deploy adds one. `oak app create -d`, and
+`oak app create` followed by `oak service deploy`, end with the same number of instances as on a
+root orchestrator; the only difference is that the first instance starts at create time.
 
 `oak worker …` passes through to the `NodeEngine` binary, so p2p lifecycle commands
 (`addp2p`, `deploy`, `drain`, `revoke`, …) are also available through `oak`.
@@ -817,7 +865,8 @@ existing typed clients parse the responses unchanged:
 | `NodeEngine members` | Authenticated members of the network |
 | `NodeEngine members capacity [node] [--runtime --memory --vcpus --vgpus --csi] [--json]` | Every member's schedulable capacity, and whether it would bid on the described job (with reasons) |
 | `NodeEngine deploy sla.json [--local]` | Schedule across the network, or pin to this node |
-| `NodeEngine undeploy <job> [instance]` | Stop and deregister. Forwarded to the host if it is remote, and custody is dropped everywhere. |
+| `NodeEngine undeploy <job> [instance]` | Stop and deregister one instance (default 0). Forwarded to the host if it is remote, and its custody is dropped everywhere. Removing the last instance deletes the service. |
+| `NodeEngine scale <job> <replicas>` | Set how many instances of a deployed service run. 0 deletes it. |
 | `NodeEngine services ls` | All services network-wide, read from the local registry replica, plus PENDING jobs |
 | `NodeEngine services logs <job> [instance] [--tail N]` | Logs, proxied to the hosting node if needed. Logs are never gossiped. |
 | `NodeEngine services inspect <job>` | Registry view of one service: host, IPs, status, generation |
@@ -864,7 +913,9 @@ p2p section under worker diagnostics.
 | `POST /ctrl/bid` | Coordinator's placement probe | Evaluate a `BidRequest` against live free resources |
 | `POST /ctrl/assign` | Peer coordinator | Host the job (TOCTOU, IP alloc, deploy, persist, advertise) |
 | `POST /ctrl/custody` | Peer | Store a custody record |
-| `DELETE /ctrl/custody/{job}` | Peer | Drop a custody record (on undeploy) |
+| `GET /ctrl/custody/{job}` | Peer | Return a custody record for the job (its service definition, for scaling) |
+| `DELETE /ctrl/custody/{job}/{instance}[?free_rr=<ip>]` | Peer | Drop one instance's custody record; with `free_rr`, also release the deleted service's RR ServiceIP |
+| `POST /ctrl/scale` | CLI | Set a service's number of instances |
 | `POST /ctrl/nodeleave` | Local NetManager | Failover trigger |
 | `POST /ctrl/nodejoin` | Local NetManager | PENDING retry + custody re-replication |
 | `POST /ctrl/maintenance` | CLI | Announce own maintenance window to all peers |
@@ -891,7 +942,7 @@ AssignResponse { ok, reason }
 | Key | Default | Meaning |
 |---|---|---|
 | `bootstrap_peers` | `[]` | Extra static gossip seeds `ip:port` |
-| `discovery` | `mdns` | `mdns` / `static` / `both`. Currently not passed to the NetManager, which always runs mDNS alongside the static seeds. |
+| `discovery` | `mdns` | `mdns`: static seeds plus mDNS on the LAN. `static`: seeds only; the node neither advertises itself nor browses over mDNS. |
 | `gossip_port` | `50104` | memberlist port |
 | `enroll_port` | `50106` | Enrollment endpoint port |
 | `service_ip_block` | derived | Override this node's `/24`: `10.30.<B>.0/24` or `<B>` |
@@ -953,10 +1004,12 @@ The shared-subnet work applies to **both** modes:
   nothing checks the gossip for another node holding the same block. By the birthday bound, a
   collision becomes likely at around 20 nodes. Two colliding nodes can mint the same ServiceIP.
   Until claim-time detection exists, set `p2p.service_ip_block` explicitly on larger networks.
-- **RR ServiceIPs come from the coordinator's block.** They are freed only when the coordinator
-  frees them, so a coordinator that never hosts the job keeps the address allocated after undeploy.
-- **One instance per microservice.** `ExpandSLA` schedules instance `0`, and `/api/service/{id}/instance`
-  is a no-op. Multiple replicas of the same job would need distinct instance numbers.
+- **A service cannot exist with zero instances.** Creating one places instance 0, and removing
+  the last instance deletes it. The marker that makes the first `oak service deploy` after a
+  create count as that instance is kept in memory on the node that received the create; if that
+  node restarts in between, the deploy adds a second instance.
+- **An RR ServiceIP is released only if its allocating node is up** when the service is deleted.
+  Otherwise the address stays marked as used on that node.
 - **Registry convergence follows memberlist push/pull.** The registry does not use gossip
   broadcasts, so a new advertisement reaches other nodes through periodic full-state exchanges and
   can take tens of seconds on a large mesh. The on-demand `Searcher` fallback is defined but not wired.
@@ -972,6 +1025,5 @@ The shared-subnet work applies to **both** modes:
   can therefore introduce an identity, so the PSK is the root of trust.
 - **Rotation reaches live members only.** A member that is offline during `revoke` has the old PSK
   and must re-enroll.
-- **`p2p.discovery` is not honoured yet.** mDNS always runs, and static seeds are always used.
 - **Planned restarts without `--maintenance` trigger failover**, because graceful leave and crash
   both raise `NotifyLeave`.
