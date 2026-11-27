@@ -238,6 +238,15 @@ instance address, so `resolver.Query.Established` lets a lookup through to that 
 TCP sets it for every segment but the opening SYN, UDP for a flow the ingoing path recorded a
 caller for (`proxy/inboundFlows.go`).
 
+The receiving node checks as well, so the rules do not depend on every node running an honest
+proxy. A packet that is not the answer to a flow this node started is another service calling a
+local one: `Datapath.admit` identifies the caller by the packet's source, its instance address
+(unique system-wide), and asks `resolver.AdmitCaller` whether the callee's rules let it in. Only the
+packet that opens an exchange is checked: a TCP SYN, or the first datagram of a UDP caller, which is
+then remembered. A caller the node has no table entry for is resolved in the background while the
+packet waits (`retainUntilAdmitted`); one that resolves to nothing is refused. The check is skipped
+for a namespace address no service on this node holds.
+
 The visibility reaches the NetManager with the table entry: in the table query response in cluster
 mode (the cluster service manager reads it from the job the root service manager stored), in the
 gossiped registry entry in P2P mode.

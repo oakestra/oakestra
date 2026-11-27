@@ -65,8 +65,12 @@ type Datapath struct {
 	out Sink
 	// replayLock guards replays and replayBytes. Both are only touched on a
 	// cold miss, never on the steady-state packet path.
-	replayLock  sync.Mutex
-	replays     map[netip.Addr]*pendingReplay
+	replayLock sync.Mutex
+	replays    map[netip.Addr]*pendingReplay
+	// admissions queues ingoing packets behind the lookup of the caller they
+	// came from, keyed by its instance address. It shares replayLock and the
+	// replayBytes budget with replays.
+	admissions  map[netip.Addr]*pendingReplay
 	replayBytes int
 }
 
@@ -95,7 +99,7 @@ func (d *Datapath) Handle(dir Direction, buf []byte) Action {
 	if dir == Outgoing {
 		return d.handleOutgoing(buf, true)
 	}
-	return d.handleIngoing(buf)
+	return d.handleIngoing(buf, true)
 }
 
 // handleOutgoing decides what to do with one packet read from the TUN device:
@@ -163,7 +167,7 @@ func (d *Datapath) forwardResult(dstHost netip.Addr, dstPort int, packetBytes []
 		if logger.IsDebug() {
 			logger.DebugLogger().Println("Packet forwarded locally")
 		}
-		return d.handleIngoing(packetBytes)
+		return d.handleIngoing(packetBytes, false)
 	}
 
 	return Action{
@@ -321,8 +325,9 @@ func (d *Datapath) replayWhenResolved(vip netip.Addr, resolving <-chan struct{})
 // handleIngoing processes one packet received on the tunnel UDP socket (or
 // forwarded locally, see forwardResult): reverse-translate it if it matches
 // an outstanding flow, then hand it back to be written to the TUN device.
-// buf is only used for the duration of this call.
-func (d *Datapath) handleIngoing(buf []byte) Action {
+// buf is only used for the duration of this call. mayRetain must be false
+// when called from a replay goroutine, for the reason given on handleOutgoing.
+func (d *Datapath) handleIngoing(buf []byte, mayRetain bool) Action {
 	pkt, ok := iputils.Parse(buf)
 	if !ok {
 		return Action{Kind: ActionDrop}
@@ -361,17 +366,84 @@ func (d *Datapath) handleIngoing(buf []byte) Action {
 					newDst: pkt.DstIP(),
 				})
 			}
-		} else if pkt.Protocol() == iputils.ProtoUDP {
-			d.proxycache.inbound.note(inboundFlow{
-				local:      pkt.DstIP(),
-				remote:     pkt.SrcIP(),
-				localPort:  pkt.DstPort(),
-				remotePort: pkt.SrcPort(),
-			})
+		} else if !d.admit(&pkt, buf, mayRetain) {
+			return Action{Kind: ActionDrop}
 		}
 	}
 
 	return Action{Kind: ActionDeliver, Packet: pkt.Bytes()}
+}
+
+// admit decides whether a packet that is not an answer to a flow this node
+// started may be delivered: another service is calling a local one, and the
+// callee's visibility has to allow that caller. The sending node already
+// checked; this is the check that does not rely on it.
+//
+// Only the packet that opens an exchange is checked against the rules. TCP
+// marks it; everything else in a TCP connection is let through, as it can only
+// belong to a connection whose opening SYN was admitted. A UDP caller is
+// remembered once admitted, which is also what lets the answers back out (see
+// established).
+func (d *Datapath) admit(pkt *iputils.Packet, buf []byte, mayRetain bool) bool {
+	udp := pkt.Protocol() == iputils.ProtoUDP
+	if !udp && !pkt.OpensConnection() {
+		return true
+	}
+	flow := inboundFlow{
+		local:      pkt.DstIP(),
+		remote:     pkt.SrcIP(),
+		localPort:  pkt.DstPort(),
+		remotePort: pkt.SrcPort(),
+	}
+	if udp && d.proxycache.inbound.renew(flow) {
+		return true
+	}
+	admission := d.environment.AdmitCaller(flow.remote, flow.local)
+	if admission.Allowed {
+		if udp {
+			d.proxycache.inbound.note(flow)
+		}
+		return true
+	}
+	if mayRetain && admission.Resolving != nil {
+		d.retainUntilAdmitted(buf, flow.remote, admission.Resolving)
+	}
+	return false
+}
+
+// retainUntilAdmitted holds a copy of an ingoing packet whose caller is still
+// being looked up and re-runs it once that finishes, so the first packet of a
+// caller this node has not seen before is delayed rather than lost. It is
+// retainForReplay for the other direction, and draws on the same budget.
+func (d *Datapath) retainUntilAdmitted(buf []byte, caller netip.Addr, resolving <-chan struct{}) {
+	d.replayLock.Lock()
+	if queue, waiting := d.admissions[caller]; waiting {
+		d.enqueueReplayLocked(queue, buf)
+		d.replayLock.Unlock()
+		return
+	}
+	queue := &pendingReplay{}
+	if !d.enqueueReplayLocked(queue, buf) {
+		d.replayLock.Unlock()
+		return
+	}
+	if d.admissions == nil {
+		d.admissions = make(map[netip.Addr]*pendingReplay)
+	}
+	d.admissions[caller] = queue
+	d.replayLock.Unlock()
+
+	go func() {
+		<-resolving
+		d.replayLock.Lock()
+		delete(d.admissions, caller)
+		d.replayBytes -= queue.bytes
+		packets := queue.packets
+		d.replayLock.Unlock()
+		for _, packet := range packets {
+			d.out.Emit(d.handleIngoing(packet, false))
+		}
+	}()
 }
 
 // outgoingProxy rewrites pkt in place if its destination falls in the

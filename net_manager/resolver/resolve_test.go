@@ -455,3 +455,65 @@ func TestEmptyResponseMeansNoInstances(t *testing.T) {
 		t.Errorf("got %d entries from an empty response", len(entries))
 	}
 }
+
+// localCallee is a service hosted on this node, and remoteCaller one hosted
+// elsewhere that sends from the instance address 10.20.0.9.
+func admissionFixture(t *testing.T, callerApp string, known bool) (*ServiceResolver, netip.Addr, netip.Addr) {
+	t.Helper()
+	callee := resolvableEntry("app.ns.svc.svcns", "10.30.1.1")
+	caller := resolvableEntry(callerApp+".ns.cli.svcns", "10.30.1.2")
+	caller.Appname, caller.Servicename = callerApp, "cli"
+	caller.Nodeip, caller.Nsip, caller.Nsipv6 = net.ParseIP("10.0.0.2"), net.ParseIP("10.19.1.7"), net.ParseIP("fc00::7")
+	caller.ServiceIP = append(caller.ServiceIP, TableEntryCache.ServiceIP{
+		IpType: TableEntryCache.InstanceNumber, Address: net.ParseIP("10.20.0.9"), Address_v6: net.ParseIP("fdff::9"),
+	})
+	r := &ServiceResolver{
+		translationTable: TableEntryCache.NewTableManager(),
+		tableQuery: func(netip.Addr) ([]TableEntryCache.TableEntry, error) {
+			return []TableEntryCache.TableEntry{caller}, nil
+		},
+		interestRegistrar: func(string) {},
+	}
+	r.SetLocalNode(net.ParseIP("10.0.0.1"))
+	if err := r.translationTable.Add(callee); err != nil {
+		t.Fatal(err)
+	}
+	if known {
+		if err := r.translationTable.Add(caller); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r, netip.MustParseAddr("10.20.0.9"), netip.MustParseAddr("10.19.1.1")
+}
+
+func TestAdmitCallerAppliesTheCalleesVisibility(t *testing.T) {
+	r, caller, local := admissionFixture(t, "app", true)
+	if admission := r.AdmitCaller(caller, local); !admission.Allowed {
+		t.Error("a caller of the same app was refused")
+	}
+	r, caller, local = admissionFixture(t, "other", true)
+	if admission := r.AdmitCaller(caller, local); admission.Allowed || admission.Resolving != nil {
+		t.Errorf("a caller of another app: %+v; want a plain refusal", admission)
+	}
+	// Nothing hosted here at that address: not a question of visibility.
+	if admission := r.AdmitCaller(caller, netip.MustParseAddr("10.19.1.200")); !admission.Allowed {
+		t.Error("a packet for an address no local service holds was refused")
+	}
+}
+
+// A caller this node has never routed to is looked up, not refused outright.
+func TestAdmitCallerResolvesAnUnknownCaller(t *testing.T) {
+	r, caller, local := admissionFixture(t, "app", false)
+	first := r.AdmitCaller(caller, local)
+	if first.Allowed || first.Resolving == nil {
+		t.Fatalf("unknown caller: %+v; want a lookup in flight", first)
+	}
+	select {
+	case <-first.Resolving:
+	case <-time.After(time.Second):
+		t.Fatal("the lookup never finished")
+	}
+	if admission := r.AdmitCaller(caller, local); !admission.Allowed {
+		t.Error("the caller was still refused after it resolved")
+	}
+}

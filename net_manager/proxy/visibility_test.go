@@ -2,9 +2,11 @@ package proxy
 
 import (
 	"NetManager/TableEntryCache"
+	"NetManager/resolver"
 	"NetManager/scope"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/google/gopacket/layers"
 )
@@ -149,4 +151,96 @@ func TestGlobalRangeIsTranslated(t *testing.T) {
 	if action.Kind != ActionForward || action.Dst.Addr() != mustAddr(nodeBIP) {
 		t.Fatalf("a packet to an instance address in the global range was not forwarded to its node: %+v", action)
 	}
+}
+
+// arriving builds what node A's proxy would send for a client packet: sourced
+// from the client's instance address, addressed to the server's namespace
+// address. Building it by hand stands in for a node whose proxy does not
+// enforce anything.
+func arriving(t *testing.T, udp, syn bool) []byte {
+	t.Helper()
+	if udp {
+		return buildUDPv4(t, clientInstIP, serverNsIP, 4000, 53, []byte("q"))
+	}
+	return tcpSegment(t, clientInstIP, serverNsIP, 4000, 80, syn, !syn)
+}
+
+// The receiving node checks the caller itself instead of trusting that the
+// sending node did.
+func TestReceivingNodeRefusesCallersTheCalleeDoesNotAdmit(t *testing.T) {
+	_, closed := visibilityFixture(scope.Visibility{}, scope.Visibility{})
+	if closed.Handle(Ingoing, arriving(t, false, true)).Kind != ActionDrop {
+		t.Error("a TCP connection from another app was delivered")
+	}
+	if closed.Handle(Ingoing, arriving(t, true, false)).Kind != ActionDrop {
+		t.Error("a UDP datagram from another app was delivered")
+	}
+	// A segment that opens nothing is not checked: it can only belong to a
+	// connection whose SYN was admitted.
+	if closed.Handle(Ingoing, arriving(t, false, false)).Kind != ActionDeliver {
+		t.Error("a non-opening TCP segment was held back")
+	}
+
+	_, open := visibilityFixture(scope.Visibility{Outbound: sharedWith("apptwo.ns")}, scope.Visibility{Inbound: sharedWith("appone.ns")})
+	if open.Handle(Ingoing, arriving(t, false, true)).Kind != ActionDeliver {
+		t.Error("a TCP connection the callee admits was refused")
+	}
+	if open.Handle(Ingoing, arriving(t, true, false)).Kind != ActionDeliver {
+		t.Error("a UDP datagram the callee admits was refused")
+	}
+}
+
+// A UDP caller is checked once; while it keeps sending, its datagrams are
+// delivered without asking again.
+func TestAdmittedUDPCallerIsRemembered(t *testing.T) {
+	_, nodeB := visibilityFixture(scope.Visibility{Outbound: sharedWith("apptwo.ns")}, scope.Visibility{Inbound: sharedWith("appone.ns")})
+	env := nodeB.environment.(*FakeEnv)
+	for range 3 {
+		if nodeB.Handle(Ingoing, arriving(t, true, false)).Kind != ActionDeliver {
+			t.Fatal("datagram refused")
+		}
+	}
+	if env.admissions != 1 {
+		t.Errorf("the caller was checked %d times for one exchange; want 1", env.admissions)
+	}
+}
+
+// admittingLater answers AdmitCaller with a lookup in flight until release is
+// closed, and admits the caller afterwards.
+type admittingLater struct {
+	*FakeEnv
+	release chan struct{}
+}
+
+func (e *admittingLater) AdmitCaller(caller, local netip.Addr) resolver.Admission {
+	select {
+	case <-e.release:
+		return resolver.Admission{Allowed: true}
+	default:
+		return resolver.Admission{Resolving: e.release}
+	}
+}
+
+// The first packet of a caller the node does not know yet waits for the lookup
+// instead of being dropped, which for TCP would cost a one second SYN retry.
+func TestPacketFromUnknownCallerWaitsForTheLookup(t *testing.T) {
+	env := &admittingLater{FakeEnv: newFakeEnv(), release: make(chan struct{})}
+	sink := &recordingSink{}
+	nodeB := NewDatapath(env, mustAddr(nodeBIP), fixtureIPv4Prefix, fixtureIPv6Prefix, sink)
+
+	if nodeB.Handle(Ingoing, arriving(t, false, true)).Kind != ActionDrop {
+		t.Fatal("a packet from a caller still being looked up was delivered")
+	}
+	close(env.release)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if actions := sink.drain(); len(actions) == 1 {
+			if actions[0].Kind != ActionDeliver {
+				t.Fatalf("replayed packet: %+v; want it delivered", actions[0])
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("the held packet was never replayed")
 }

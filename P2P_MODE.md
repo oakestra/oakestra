@@ -746,6 +746,12 @@ first routed: a Service IP resolves only to the instances the calling service ma
 to a caller are always let through to that caller's instance address, so a service that may be
 called by more services than it may call can still reply.
 
+The receiving node checks again before it delivers the packet that opens an exchange (a TCP SYN,
+or the first datagram of a UDP caller). It identifies the caller by the packet's source, the
+caller's instance IP, looks its rules up in the registry, and drops the packet if the callee does
+not admit that caller. A member with a modified NetManager therefore cannot reach a service that
+does not let it in.
+
 Only services can use Service IPs. A packet from the node itself has no service behind it and is
 not routed; expose a port on the host address for anything outside the overlay.
 
@@ -1120,10 +1126,11 @@ The shared-subnet work applies to **both** modes:
   address of a PENDING service when allocating; a clash is repaired once it is placed.
 - **Instances deployed before the global range existed keep their `10.30.x.y` instance IP**
   until they are redeployed. Both ranges are translated, so they keep working.
-- **Visibility is enforced by the calling node only.** The receiving node delivers whatever
-  arrives through the tunnel, so the rules hold as long as every member runs an unmodified
-  NetManager. A TCP segment that is not an opening SYN is routed to an instance address without a
-  visibility check, as it would be for an established connection; it cannot open one.
+- **Only the packet that opens an exchange is checked against visibility.** A TCP segment that is
+  not an opening SYN is routed and delivered without a check, as it would be for an established
+  connection. It cannot open one, but it can draw a reset from the target, which tells the sender
+  that the instance exists. A caller is identified by its source address, which a member holding
+  the gossip key could forge.
 - **A service cannot exist with zero instances.** Creating one places instance 0, and removing
   the last instance deletes it. The marker that makes the first `oak service deploy` after a
   create count as that instance is kept in memory on the node that received the create; if that

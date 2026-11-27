@@ -3,6 +3,7 @@ package proxy
 import (
 	"NetManager/TableEntryCache"
 	"NetManager/resolver"
+	"NetManager/scope"
 	"fmt"
 	"net"
 	"net/netip"
@@ -96,6 +97,8 @@ func tableEntry(job, nodeip, nsip, nsipv6, vip, vipv6, instip, instipv6 string) 
 type FakeEnv struct {
 	table        TableEntryCache.TableManager
 	tableLookups int
+	// admissions counts the callers checked on the ingoing path
+	admissions int
 }
 
 func newFakeEnv(entries ...TableEntryCache.TableEntry) *FakeEnv {
@@ -119,6 +122,22 @@ func (fakeenv *FakeEnv) GetTableEntryByServiceIP(q resolver.Query) resolver.Serv
 	}
 	entries, generation := fakeenv.table.SearchByServiceIP(q.Dst)
 	return resolver.ServiceLookup{Entries: resolver.Reachable(&src, entries, q), Generation: generation}
+}
+
+// AdmitCaller applies the rules to callers the table knows and refuses the rest.
+func (fakeenv *FakeEnv) AdmitCaller(caller, local netip.Addr) resolver.Admission {
+	fakeenv.admissions++
+	callee, hosted := fakeenv.table.SearchByNsIP(local)
+	if !hosted {
+		return resolver.Admission{Allowed: true}
+	}
+	entries, _ := fakeenv.table.SearchByServiceIP(caller)
+	for i := range entries {
+		if entries[i].HasInstanceAddr(caller) {
+			return resolver.Admission{Allowed: scope.Allowed(entries[i].Identity(), entries[i].Visibility, callee.Identity(), callee.Visibility)}
+		}
+	}
+	return resolver.Admission{}
 }
 
 func (fakeenv *FakeEnv) GetInstanceIP(addr netip.Addr, version uint8) (netip.Addr, bool) {

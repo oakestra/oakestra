@@ -44,18 +44,31 @@ func newInboundFlows() *inboundFlows {
 	return flows
 }
 
+// note records a datagram from an admitted caller.
 func (f *inboundFlows) note(flow inboundFlow) {
 	now := clock.Unix()
 	shard := &f.shards[flow.remotePort%inboundShards]
 	shard.Lock()
-	if seen, known := shard.lastSeen[flow]; known {
-		if seen != now {
-			shard.lastSeen[flow] = now
-		}
-	} else if len(shard.lastSeen) < maxInboundFlowsPerShard {
+	if _, known := shard.lastSeen[flow]; known || len(shard.lastSeen) < maxInboundFlowsPerShard {
 		shard.lastSeen[flow] = now
 	}
 	shard.Unlock()
+}
+
+// renew reports whether flow belongs to a caller admitted recently, and if so
+// records that it was just heard from again. This is the ingoing path's check
+// for every datagram after an exchange's first.
+func (f *inboundFlows) renew(flow inboundFlow) bool {
+	now := clock.Unix()
+	shard := &f.shards[flow.remotePort%inboundShards]
+	shard.Lock()
+	last, known := shard.lastSeen[flow]
+	fresh := known && now-last <= inboundFlowTimeout
+	if fresh && last != now {
+		shard.lastSeen[flow] = now
+	}
+	shard.Unlock()
+	return fresh
 }
 
 func (f *inboundFlows) seen(flow inboundFlow) bool {

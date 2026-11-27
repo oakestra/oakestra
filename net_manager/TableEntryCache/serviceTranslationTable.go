@@ -170,6 +170,14 @@ func (t *TableManager) SetLocalNode(ip net.IP) {
 	t.rebuildIndexesLocked()
 }
 
+// IsLocal reports whether entry is hosted on this node. It is false for every
+// entry until SetLocalNode has been called.
+func (t *TableManager) IsLocal(entry *TableEntry) bool {
+	t.rwlock.RLock()
+	defer t.rwlock.RUnlock()
+	return t.isLocalLocked(entry)
+}
+
 // isLocalLocked reports whether entry is hosted on this node. Caller must hold rwlock.
 func (t *TableManager) isLocalLocked(entry *TableEntry) bool {
 	node, ok := AddrFromIP(entry.Nodeip)

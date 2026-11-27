@@ -56,6 +56,10 @@ func (e *resolvingEnv) GetTableEntryByServiceIP(q resolver.Query) resolver.Servi
 	return resolver.ServiceLookup{Entries: entries, Generation: generation}
 }
 
+func (e *resolvingEnv) AdmitCaller(caller, local netip.Addr) resolver.Admission {
+	return resolver.Admission{Allowed: true}
+}
+
 func (e *resolvingEnv) GetInstanceIP(addr netip.Addr, version uint8) (netip.Addr, bool) {
 	return e.table.SearchInstanceIPByNsIP(addr, version)
 }

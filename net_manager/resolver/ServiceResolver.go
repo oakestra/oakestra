@@ -50,6 +50,19 @@ type Resolver interface {
 	// TableGeneration lets the datapath tell whether a cached route is still
 	// current without consulting the table itself.
 	TableGeneration() uint64
+	// AdmitCaller decides whether a packet that arrived through the tunnel
+	// from the instance address caller may open an exchange with the local
+	// service at namespace address local. Like GetTableEntryByServiceIP it
+	// never blocks: a caller it does not know yet is resolved in the background.
+	AdmitCaller(caller, local netip.Addr) Admission
+}
+
+// Admission is the answer to AdmitCaller. When Allowed is false and Resolving
+// is not nil, the caller is still being looked up: the channel closes when
+// that finishes, and asking again then gives the final answer.
+type Admission struct {
+	Allowed   bool
+	Resolving <-chan struct{}
 }
 
 // LocalDeployments decouples the MQTT interest bookkeeping below from the
@@ -132,6 +145,38 @@ func (r *ServiceResolver) GetTableEntryByServiceIP(q Query) ServiceLookup {
 	return ServiceLookup{Resolving: r.resolveServiceIPOnce(q.Dst, func() bool {
 		return len(r.reachable(&src, q).Entries) > 0
 	})}
+}
+
+// AdmitCaller is the receiving node's half of visibility. The calling node's
+// proxy already refuses to route what the rules forbid, but that only holds
+// while every node runs an honest proxy; this check does not depend on it.
+//
+// A packet for a namespace address no local service holds is not this check's
+// business and is let through. A caller that cannot be identified, because its
+// instance address resolves to nothing, is refused.
+func (r *ServiceResolver) AdmitCaller(caller, local netip.Addr) Admission {
+	callee, hosted := r.translationTable.SearchByNsIP(local)
+	if !hosted || !r.translationTable.IsLocal(&callee) {
+		return Admission{Allowed: true}
+	}
+	if from, known := r.callerAt(caller); known {
+		return Admission{Allowed: scope.Allowed(from.Identity(), from.Visibility, callee.Identity(), callee.Visibility)}
+	}
+	return Admission{Resolving: r.resolveServiceIPOnce(caller, func() bool {
+		_, known := r.callerAt(caller)
+		return known
+	})}
+}
+
+// callerAt returns the instance that sends from the given instance address.
+func (r *ServiceResolver) callerAt(instance netip.Addr) (TableEntryCache.TableEntry, bool) {
+	entries, _ := r.translationTable.SearchByServiceIP(instance)
+	for i := range entries {
+		if entries[i].HasInstanceAddr(instance) {
+			return entries[i], true
+		}
+	}
+	return TableEntryCache.TableEntry{}, false
 }
 
 func (r *ServiceResolver) reachable(src *TableEntryCache.TableEntry, q Query) ServiceLookup {
