@@ -52,7 +52,7 @@ func BenchmarkGetTableEntryByServiceIP(b *testing.B) {
 
 	b.ReportAllocs()
 	for b.Loop() {
-		if lookup := r.GetTableEntryByServiceIP(addr); len(lookup.Entries) != 1 {
+		if lookup := r.GetTableEntryByServiceIP(Query{Src: netip.MustParseAddr("10.19.1.1"), Dst: addr}); len(lookup.Entries) != 1 {
 			b.Fatal("expected the entry to resolve from the local table")
 		}
 	}

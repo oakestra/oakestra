@@ -6,6 +6,7 @@ package p2p
 
 import (
 	"NetManager/TableEntryCache"
+	"NetManager/scope"
 	"encoding/json"
 	"net"
 	"sync"
@@ -34,12 +35,14 @@ type InstanceEntry struct {
 
 // RegistryEntry is the gossiped record for a (job, hosting node). Keyed by JobName+NodeUUID.
 type RegistryEntry struct {
-	JobName     string          `json:"job_name"`
-	NodeUUID    string          `json:"node_uuid"`
-	Generation  int             `json:"generation"` // reboot/failover tie-break
-	Instances   []InstanceEntry `json:"instances"`
-	Version     uint64          `json:"version"`      // monotonic per node for LWW
-	TTLDeadline int64           `json:"ttl_deadline"` // unix seconds; 0 = no expiry
+	JobName    string          `json:"job_name"`
+	NodeUUID   string          `json:"node_uuid"`
+	Generation int             `json:"generation"` // reboot/failover tie-break
+	Instances  []InstanceEntry `json:"instances"`
+	// Visibility is the job's inbound and outbound scope; the zero value is the default.
+	Visibility  scope.Visibility `json:"visibility"`
+	Version     uint64           `json:"version"`      // monotonic per node for LWW
+	TTLDeadline int64            `json:"ttl_deadline"` // unix seconds; 0 = no expiry
 	// Meta carries non-service gossip payloads (e.g. "__roster__" cert fingerprints).
 	Meta string `json:"meta,omitempty"`
 }
@@ -212,6 +215,7 @@ func toTableEntries(entries []RegistryEntry) []TableEntryCache.TableEntry {
 				Nsip:             net.ParseIP(inst.NamespaceIP),
 				Nsipv6:           net.ParseIP(inst.NamespaceIPv6),
 				ServiceIP:        sips,
+				Visibility:       e.Visibility,
 			})
 		}
 	}

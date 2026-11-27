@@ -187,7 +187,7 @@ func BenchmarkOutgoingProxyRegeneration(b *testing.B) {
 				b.Fatal("expected packet to be proxied")
 			}
 
-			lookup := dp.environment.GetTableEntryByServiceIP(mustAddr(serverVIP))
+			lookup := dp.environment.GetTableEntryByServiceIP(resolver.Query{Src: mustAddr(clientNsIP), Dst: mustAddr(serverVIP)})
 			key := FlowKey{
 				Protocol:     iputils.ProtoTCP,
 				SrcIP:        mustAddr(clientNsIP),

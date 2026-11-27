@@ -34,13 +34,14 @@ type InstanceEntry struct {
 }
 
 type RegistryEntry struct {
-	JobName     string          `json:"job_name"`
-	NodeUUID    string          `json:"node_uuid"`
-	Generation  int             `json:"generation"`
-	Instances   []InstanceEntry `json:"instances"`
-	Version     uint64          `json:"version"`
-	TTLDeadline int64           `json:"ttl_deadline"`
-	Meta        string          `json:"meta,omitempty"`
+	JobName     string           `json:"job_name"`
+	NodeUUID    string           `json:"node_uuid"`
+	Generation  int              `json:"generation"`
+	Instances   []InstanceEntry  `json:"instances"`
+	Visibility  model.Visibility `json:"visibility"`
+	Version     uint64           `json:"version"`
+	TTLDeadline int64            `json:"ttl_deadline"`
+	Meta        string           `json:"meta,omitempty"`
 }
 
 type MemberInfo struct {

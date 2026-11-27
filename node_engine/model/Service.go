@@ -36,6 +36,8 @@ type Service struct {
 	Pid             int
 	OneShot         bool `json:"one_shot"`
 	Privileged      bool `json:"privileged"`
+	// Visibility is who may reach the service and whom it may reach.
+	Visibility Visibility `json:"visibility"`
 }
 
 // Resources is the struct that describes the resources

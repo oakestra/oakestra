@@ -72,9 +72,9 @@ var fixtureEntries = []TableEntryCache.TableEntry{
 func tableEntry(job, nodeip, nsip, nsipv6, vip, vipv6, instip, instipv6 string) TableEntryCache.TableEntry {
 	return TableEntryCache.TableEntry{
 		JobName:          job + ".ns.svc.ns",
-		Appname:          job,
+		Appname:          "fixture",
 		Appns:            "ns",
-		Servicename:      "svc",
+		Servicename:      job,
 		Servicenamespace: "ns",
 		Instancenumber:   0,
 		Cluster:          0,
@@ -111,10 +111,14 @@ func newFakeEnv(entries ...TableEntryCache.TableEntry) *FakeEnv {
 	return e
 }
 
-func (fakeenv *FakeEnv) GetTableEntryByServiceIP(addr netip.Addr) resolver.ServiceLookup {
+func (fakeenv *FakeEnv) GetTableEntryByServiceIP(q resolver.Query) resolver.ServiceLookup {
 	fakeenv.tableLookups++
-	entries, generation := fakeenv.table.SearchByServiceIP(addr)
-	return resolver.ServiceLookup{Entries: entries, Generation: generation}
+	src, known := fakeenv.table.SearchByNsIP(q.Src)
+	if !known {
+		return resolver.ServiceLookup{}
+	}
+	entries, generation := fakeenv.table.SearchByServiceIP(q.Dst)
+	return resolver.ServiceLookup{Entries: resolver.Reachable(&src, entries, q), Generation: generation}
 }
 
 func (fakeenv *FakeEnv) GetInstanceIP(addr netip.Addr, version uint8) (netip.Addr, bool) {

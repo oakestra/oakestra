@@ -140,6 +140,16 @@ def _interest_remove_handler(client_id, payload):
     interests.remove_interest(appname, client_id)
 
 
+def _visibility_of(service_name):
+    if not service_name:
+        return {}
+    try:
+        return resolution.service_visibility(service_name)
+    except Exception as e:
+        logger.error(e)
+        return {}
+
+
 def _tablequery_handler(client_id, payload):
     serviceName = payload.get("sname")
     sip = payload.get("sip")
@@ -166,6 +176,7 @@ def _tablequery_handler(client_id, payload):
         "app_name": serviceName,
         "instance_list": resolution.format_instance_response(instances, siplist),
         "query_key": query_key,
+        "visibility": _visibility_of(serviceName),
     }
     logger.debug("Tablequery Result: ", result)
     mqtt_publish_tablequery_result(client_id, result)

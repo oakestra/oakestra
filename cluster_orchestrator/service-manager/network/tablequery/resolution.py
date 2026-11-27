@@ -78,6 +78,15 @@ def service_resolution_ip(ip_string):
     return job.get("job_name"), job.get("instance_list"), job.get("service_ip_list")
 
 
+def service_visibility(service_name):
+    """
+    Returns the inbound and outbound visibility of a service already resolved by
+    one of the functions above, or an empty dict for the default.
+    """
+    job = mongodb_requests.mongo_find_job_by_name(service_name) or {}
+    return job.get("visibility") or {}
+
+
 def format_instance_response(instance_list, sip_list):
     for elem in instance_list:
         elem["service_ip"] = copy.deepcopy(sip_list)

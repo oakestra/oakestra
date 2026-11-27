@@ -216,6 +216,17 @@ func (p Packet) DstPort() uint16 {
 	return readUint16(p.buf[int(p.l4Start)+2 : int(p.l4Start)+4])
 }
 
+// OpensConnection reports whether this is the TCP segment that starts a
+// connection: SYN without ACK. Every other TCP segment belongs to a connection
+// some earlier segment was let through for. Only valid when HasTransport is true.
+func (p Packet) OpensConnection() bool {
+	if p.protocol != ProtoTCP {
+		return false
+	}
+	const syn, ack = 0x02, 0x10
+	return p.buf[int(p.l4Start)+13]&(syn|ack) == syn
+}
+
 // Bytes returns the (possibly Rewrite-mutated) backing buffer.
 func (p Packet) Bytes() []byte { return p.buf }
 

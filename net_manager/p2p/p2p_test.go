@@ -2,6 +2,8 @@ package p2p
 
 import (
 	"NetManager/TableEntryCache"
+	"NetManager/scope"
+	"encoding/json"
 	"net"
 	"testing"
 	"time"
@@ -231,5 +233,28 @@ func TestWithdrawPropagatesAsATombstone(t *testing.T) {
 	}
 	if len(peer.FindByJob(job)) != 0 {
 		t.Error("tombstone survived pruning")
+	}
+}
+
+// A job's visibility travels with its registry entry, so every node enforces
+// the same rules without asking anyone.
+func TestRegistryEntryVisibilityReachesTheTable(t *testing.T) {
+	var entry RegistryEntry
+	raw := `{"job_name":"app.ns.svc.svcns","node_uuid":"node-a",
+		"visibility":{"inbound":{"scope":"shared","apps":["other.ns"]},"outbound":{"scope":"service"}},
+		"instances":[{"instance_number":0,"namespace_ip":"10.18.0.4","namespace_ip_v6":"fc00::4","host_ip":"10.99.0.11",
+		"host_port":50103,"service_ip":[{"type":"RR","address":"10.30.30.10"}]}]}`
+	if err := json.Unmarshal([]byte(raw), &entry); err != nil {
+		t.Fatal(err)
+	}
+	reg := NewRegistry()
+	reg.Put(entry)
+	entries := reg.TableEntriesForJob(entry.JobName)
+	if len(entries) != 1 {
+		t.Fatalf("expected 1 table entry, got %d", len(entries))
+	}
+	got := entries[0].Visibility
+	if got.Inbound.Level != scope.Shared || len(got.Inbound.Apps) != 1 || got.Inbound.Apps[0] != "other.ns" || got.Outbound.Level != scope.Service {
+		t.Errorf("visibility not carried over: %+v", got)
 	}
 }

@@ -410,6 +410,10 @@ One entry per **(job, hosting node)**:
   "version":    17,                      // per-entry LWW counter
   "ttl_deadline": 0,                     // unix seconds; 0 = no expiry (set on tombstones)
   "meta":       "",                      // payload of reserved entries (__roster__, __caps__)
+  "visibility": {                        // who may reach the job and whom it may reach (§9.5)
+    "inbound":  {"scope": "app"},
+    "outbound": {"scope": "app"}
+  },
   "instances": [{
     "instance_number": 0,
     "generation":   3,                   // bumped each time this instance is (re)scheduled; higher wins
@@ -692,6 +696,38 @@ address already in the table), it re-resolves against the local registry and **r
 job's rows in one step. Established flows keep the instance they were pinned to as long as it is
 still listed. A replica moved by failover joins the rotation, and a vanished one drops out, within one
 interval after the registry converges. The registry is an in-memory map, so the refresh is cheap.
+
+### 9.5 Service visibility
+
+Every service declares who may reach it (`inbound`) and whom it may reach (`outbound`) in its
+SLA. A connection needs the caller's outbound rule and the callee's inbound rule to both extend
+to the other side.
+
+```jsonc
+"visibility": {
+  "inbound":  {"scope": "shared", "apps": ["otherapp.otherns"]},
+  "outbound": {"scope": "app"}
+}
+```
+
+| Scope | Extends to |
+|---|---|
+| `service` | Services of the same app in the same service namespace |
+| `app` (default, both directions) | Every service of the same app |
+| `shared` | The same app plus the apps listed in `apps`, each as `appname.appns` |
+| `platform` (inbound only) | Every app. Callers need no matching outbound rule unless theirs is `service` |
+
+The scopes nest: `shared` includes `app`, which includes `service`.
+
+The SLA's `visibility` is validated when the SLA is expanded, stored with the service, and
+advertised in the job's registry entry, so every node holds the rules of every job and enforces
+them without asking anyone. Enforcement happens in the calling node's NetManager when a flow is
+first routed: a Service IP resolves only to the instances the calling service may reach. Answers
+to a caller are always let through to that caller's instance address, so a service that may be
+called by more services than it may call can still reply.
+
+Only services can use Service IPs. A packet from the node itself has no service behind it and is
+not routed; expose a port on the host address for anything outside the overlay.
 
 ---
 
@@ -993,6 +1029,10 @@ The shared-subnet work applies to **both** modes:
   every worker before any of them relies on the shared subnet.
 - **Local-node preference** for source translation, and **per-node de-duplication** in the
   translation table.
+- **Service visibility** ([§9.5](#95-service-visibility)) is enforced by the NetManager in both
+  modes, and the default is `app`: services of different apps no longer reach each other unless
+  both declare it, or the callee is visible `platform`-wide. In cluster mode the SLA field is
+  accepted by the system manager and travels to the workers in the table query response.
 - **NetManager MQTT guards.** `model.P2PMode` gates MQTT paths, and `PublishToBroker` is nil-safe.
   This has no behavioural change in cluster mode.
 
@@ -1004,6 +1044,12 @@ The shared-subnet work applies to **both** modes:
   nothing checks the gossip for another node holding the same block. By the birthday bound, a
   collision becomes likely at around 20 nodes. Two colliding nodes can mint the same ServiceIP.
   Until claim-time detection exists, set `p2p.service_ip_block` explicitly on larger networks.
+- **Visibility is enforced by the calling node only.** The receiving node delivers whatever
+  arrives through the tunnel, so the rules hold as long as every member runs an unmodified
+  NetManager. A TCP segment that is not an opening SYN is routed to an instance address without a
+  visibility check, as it would be for an established connection; it cannot open one.
+- **ServiceIPs are still unique network-wide.** Visibility does not yet let two services that
+  cannot see each other reuse an address.
 - **A service cannot exist with zero instances.** Creating one places instance 0, and removing
   the last instance deletes it. The marker that makes the first `oak service deploy` after a
   create count as that instance is kept in memory on the node that received the create; if that

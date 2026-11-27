@@ -198,6 +198,44 @@ I/O goes through two seams, `TunDevice` (`proxy/TunDevice.go`) and `TunnelSocket
 
 `TunDevice` is backed by `golang.zx2c4.com/wireguard/tun`; `github.com/google/gopacket` is used for test fixtures only.
 
+#### Service visibility
+
+Every service declares who may reach it (`inbound`) and whom it may reach (`outbound`) in its
+SLA. A connection needs the caller's outbound rule and the callee's inbound rule to both extend
+to the other side.
+
+```jsonc
+"visibility": {
+  "inbound":  {"scope": "shared", "apps": ["otherapp.otherns"]},
+  "outbound": {"scope": "app"}
+}
+```
+
+| Scope | Extends to |
+|---|---|
+| `service` | Services of the same app in the same service namespace |
+| `app` (default, both directions) | Every service of the same app |
+| `shared` | The same app plus the apps listed in `apps`, each as `appname.appns` |
+| `platform` (inbound only) | Every app. Callers need no matching outbound rule unless theirs is `service` |
+
+The scopes nest: `shared` includes `app`, which includes `service`.
+
+The rules are evaluated by `scope.Allowed` (`scope/scope.go`) and enforced on the calling node, in
+`resolver.Reachable`: a Service IP lookup returns only the instances the calling service may reach,
+so a refused destination looks exactly like one that does not exist. The caller is identified by the
+packet's source namespace IP, which is why a packet that does not come from a local service (the
+host itself, for one) is never routed to a Service IP. The check runs when a flow is first routed,
+not per packet.
+
+A callee must be able to answer a caller it may not call. An answer is addressed to the caller's
+instance address, so `resolver.Query.Established` lets a lookup through to that one address only:
+TCP sets it for every segment but the opening SYN, UDP for a flow the ingoing path recorded a
+caller for (`proxy/inboundFlows.go`).
+
+The visibility reaches the NetManager with the table entry: in the table query response in cluster
+mode (the cluster service manager reads it from the job the root service manager stored), in the
+gossiped registry entry in P2P mode.
+
 ### Root service manager internals (`root_orchestrator/service-manager/`)
 
 - **`network/subnetwork_management.py`** — allocates Service VIPs from `10.30.0.0/16`; persists next-available IP in MongoDB

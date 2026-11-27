@@ -245,3 +245,34 @@ func TestAdvertiseJobCarriesStatusAndGenerationPerInstance(t *testing.T) {
 		t.Errorf("statuses %v; want instance 0 RUNNING and instance 1 FAILED", status)
 	}
 }
+
+const scopedSLA = `{"applications":[{"application_name":"scale","application_namespace":"test","microservices":[{
+	"microservice_name":"web","microservice_namespace":"prod","virtualization":"container","code":"nginx",
+	"visibility":{"inbound":{"scope":"shared","apps":["other.test"]},"outbound":{"scope":"service"}}}]}]}`
+
+func TestVisibilityTravelsFromTheSLAToTheRegistry(t *testing.T) {
+	c, nm, _ := newSingleNodeMesh(t)
+	c.DeploySLA([]byte(scopedSLA), false)
+
+	nm.mu.Lock()
+	got := nm.entries["scale.test.web.prod"].Visibility
+	nm.mu.Unlock()
+	if got.Inbound.Scope != model.ScopeShared || len(got.Inbound.Apps) != 1 || got.Outbound.Scope != model.ScopeService {
+		t.Errorf("advertised visibility = %+v", got)
+	}
+}
+
+func TestExpandSLARejectsVisibilityThatCannotBeEnforced(t *testing.T) {
+	for name, visibility := range map[string]string{
+		"platform outbound":   `{"outbound":{"scope":"platform"}}`,
+		"shared without apps": `{"inbound":{"scope":"shared"}}`,
+		"app with a list":     `{"inbound":{"scope":"app","apps":["other.test"]}}`,
+		"unknown scope":       `{"outbound":{"scope":"cluster"}}`,
+	} {
+		sla := `{"applications":[{"application_name":"a","application_namespace":"b","microservices":[{
+			"microservice_name":"c","microservice_namespace":"d","visibility":` + visibility + `}]}]}`
+		if _, err := ExpandSLA([]byte(sla)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

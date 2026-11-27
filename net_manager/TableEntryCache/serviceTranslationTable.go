@@ -3,6 +3,7 @@ package TableEntryCache
 import (
 	"NetManager/events"
 	"NetManager/logger"
+	"NetManager/scope"
 	"errors"
 	"log"
 	"net"
@@ -28,6 +29,9 @@ type TableEntry struct {
 	Nsip             net.IP      `json:"nsip"`
 	Nsipv6           net.IP      `json:"nsipv6"`
 	ServiceIP        []ServiceIP `json:"serviceIP"`
+	// Visibility is who may reach this service and whom it may reach. The zero
+	// value is the default: the service's own app, both ways.
+	Visibility scope.Visibility `json:"visibility"`
 	// shared per JobName (set once in Add), so the MQTT interest timer knows
 	// when the job was last used without a lock or map lookup per packet.
 	activity *events.Activity `json:"-"`
@@ -44,6 +48,19 @@ func (e *TableEntry) Touch() {
 // entry that never went through Add.
 func (e *TableEntry) Activity() *events.Activity {
 	return e.activity
+}
+
+// Identity places the entry's service in the naming hierarchy that visibility
+// rules are written against.
+func (e *TableEntry) Identity() scope.Identity {
+	return scope.Identity{AppName: e.Appname, AppNamespace: e.Appns, ServiceNamespace: e.Servicenamespace}
+}
+
+// HasInstanceAddr reports whether addr is the address that identifies this
+// instance, as opposed to an address shared by the whole service.
+func (e *TableEntry) HasInstanceAddr(addr netip.Addr) bool {
+	instance := InstanceAddrsOf(e)
+	return addr.IsValid() && (instance.V4 == addr || instance.V6 == addr)
 }
 
 type ServiceIpType int

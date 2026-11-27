@@ -487,6 +487,7 @@ func (c *Controller) advertiseJob(jobName string) {
 			},
 		})
 		entry.Generation = max(entry.Generation, rec.Generation)
+		entry.Visibility = rec.Service.Visibility
 	}
 	c.stateMu.Unlock()
 	if len(entry.Instances) == 0 {

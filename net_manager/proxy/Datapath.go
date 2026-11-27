@@ -348,11 +348,21 @@ func (d *Datapath) handleIngoing(buf []byte) Action {
 			fragKey = keyFor(&pkt)
 		}
 
-		// No reverse mapping just means the packet is forwarded unchanged.
-		if d.ingoingProxy(&pkt) && firstFragment {
-			d.proxycache.frags.remember(fragKey, fragmentTranslation{
-				newSrc: pkt.SrcIP(),
-				newDst: pkt.DstIP(),
+		// No reverse mapping just means the packet is forwarded unchanged: it
+		// is another service calling a local one.
+		if d.ingoingProxy(&pkt) {
+			if firstFragment {
+				d.proxycache.frags.remember(fragKey, fragmentTranslation{
+					newSrc: pkt.SrcIP(),
+					newDst: pkt.DstIP(),
+				})
+			}
+		} else if pkt.Protocol() == iputils.ProtoUDP {
+			d.proxycache.inbound.note(inboundFlow{
+				local:      pkt.DstIP(),
+				remote:     pkt.SrcIP(),
+				localPort:  pkt.DstPort(),
+				remotePort: pkt.SrcPort(),
 			})
 		}
 	}
@@ -395,7 +405,7 @@ func (d *Datapath) outgoingProxy(pkt *iputils.Packet) (dstHost netip.Addr, dstPo
 	// cold path: a new flow, or a table that has moved on.
 	var route Route
 	if !d.proxycache.Lookup(&key, d.environment.TableGeneration(), &route) {
-		route, resolving, ok = d.resolveRoute(key, version)
+		route, resolving, ok = d.resolveRoute(key, version, d.established(pkt, &key))
 		if !ok {
 			return netip.Addr{}, 0, resolving, false
 		}
@@ -411,8 +421,12 @@ func (d *Datapath) outgoingProxy(pkt *iputils.Packet) (dstHost netip.Addr, dstPo
 // it has never been seen, or the table has changed since its route was
 // chosen. Off the steady-state path, so it is the only place that consults
 // the translation table.
-func (d *Datapath) resolveRoute(key FlowKey, version uint8) (Route, <-chan struct{}, bool) {
-	lookup := d.environment.GetTableEntryByServiceIP(key.DstServiceIP)
+func (d *Datapath) resolveRoute(key FlowKey, version uint8, established bool) (Route, <-chan struct{}, bool) {
+	lookup := d.environment.GetTableEntryByServiceIP(resolver.Query{
+		Src:         key.SrcIP,
+		Dst:         key.DstServiceIP,
+		Established: established,
+	})
 	if len(lookup.Entries) < 1 {
 		return Route{}, lookup.Resolving, false
 	}
@@ -457,7 +471,31 @@ func (d *Datapath) resolveRoute(key FlowKey, version uint8) (Route, <-chan struc
 		DstNodePort:   tableEntry.Nodeport,
 	}
 	d.proxycache.Install(key, route, tableEntry, version, lookup.Generation)
+	if established && key.Protocol == iputils.ProtoUDP {
+		d.proxycache.markAnswer(&key)
+	}
 	return route, nil, true
+}
+
+// established reports whether an outgoing packet continues an exchange the
+// other side started, as opposed to opening one. Whether a service may open a
+// connection is decided by its visibility; answering one it accepted is always
+// allowed, or a service that may be called by more services than it may call
+// could never reply to them.
+//
+// TCP says so in the packet: everything but the opening SYN belongs to a
+// connection that SYN was let through for. UDP has no such marker, so the
+// ingoing path remembers who called.
+func (d *Datapath) established(pkt *iputils.Packet, key *FlowKey) bool {
+	if pkt.Protocol() == iputils.ProtoTCP {
+		return !pkt.OpensConnection()
+	}
+	return d.proxycache.isAnswer(key) || d.proxycache.inbound.seen(inboundFlow{
+		local:      pkt.SrcIP(),
+		remote:     pkt.DstIP(),
+		localPort:  pkt.SrcPort(),
+		remotePort: pkt.DstPort(),
+	})
 }
 
 // convertToInstanceIp resolves the stable "instance IP" that identifies

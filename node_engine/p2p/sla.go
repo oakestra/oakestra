@@ -41,7 +41,10 @@ type SLAMicroservice struct {
 	OneShot        bool         `json:"one_shot"`
 	Privileged     bool         `json:"privileged"`
 	Addresses      SLAAddresses `json:"addresses"`
-	Constraints    []any        `json:"constraints"`
+	// Visibility scopes who may reach the service and whom it may reach;
+	// omitted, both default to the service's own app.
+	Visibility  model.Visibility `json:"visibility"`
+	Constraints []any            `json:"constraints"`
 	// Volumes are CSI-backed volumes; hosts must advertise each volume's csi_driver.
 	Volumes []model.VolumeRequest `json:"volumes"`
 	// RestartPolicy controls failover behaviour: "reschedule" (default) moves
@@ -110,6 +113,9 @@ func ExpandSLA(data []byte) ([]DeployableService, error) {
 				return nil, errors.New("microservice_name and microservice_namespace are required")
 			}
 			jobName := fmt.Sprintf("%s.%s.%s.%s", app.Name, app.Namespace, ms.Name, ms.Namespace)
+			if err := ms.Visibility.Validate(); err != nil {
+				return nil, fmt.Errorf("%s: visibility: %w", jobName, err)
+			}
 			out = append(out, DeployableService{
 				JobName:       jobName,
 				RRIP:          ms.Addresses.RRIP,
@@ -128,6 +134,7 @@ func ExpandSLA(data []byte) ([]DeployableService, error) {
 					Memory:     ms.Memory,
 					Storage:    ms.Storage,
 					OneShot:    ms.OneShot,
+					Visibility: ms.Visibility,
 					Privileged: ms.Privileged,
 					Volumes:    ms.Volumes,
 				},
