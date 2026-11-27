@@ -25,11 +25,13 @@ const DefaultGlobalIPRange = "10.20.0.0/14"
 // global range for instance addresses, which every packet an instance sends is sourced
 // from and which therefore identify it network-wide.
 type IPAM struct {
-	mu        sync.Mutex
-	service   netip.Prefix
-	global    netip.Prefix
-	path      string
-	allocated map[string]bool
+	mu      sync.Mutex
+	service netip.Prefix
+	global  netip.Prefix
+	// globalRange is the whole range global is a block of.
+	globalRange netip.Prefix
+	path        string
+	allocated   map[string]bool
 }
 
 // BlockFor derives the default /24 block octet from the node UUID.
@@ -82,10 +84,11 @@ func NewIPAM(nodeUUID string, configuredBlock string, globalRange string) (*IPAM
 		return nil, fmt.Errorf("global IP range %q is not an IPv4 range in CIDR form", globalRange)
 	}
 	ip := &IPAM{
-		service:   blockIn(netip.MustParsePrefix(ServiceIPRange), block),
-		global:    blockIn(global, blockIndex(nodeUUID)),
-		path:      filepath.Join(dir, "ipam.json"),
-		allocated: map[string]bool{},
+		service:     blockIn(netip.MustParsePrefix(ServiceIPRange), block),
+		global:      blockIn(global, blockIndex(nodeUUID)),
+		globalRange: global.Masked(),
+		path:        filepath.Join(dir, "ipam.json"),
+		allocated:   map[string]bool{},
 	}
 	data, err := os.ReadFile(ip.path)
 	if err == nil {
@@ -111,10 +114,33 @@ func (i *IPAM) Alloc() (string, error) {
 	return i.allocIn(i.service)
 }
 
-// AllocInstance returns the next free address of the node's global block and persists
-// the allocation.
-func (i *IPAM) AllocInstance() (string, error) {
+// AllocGlobal returns the next free address of the node's global block and persists
+// the allocation. These are the addresses that are unique network-wide: instance
+// addresses, and the service address of a service every app may reach.
+func (i *IPAM) AllocGlobal() (string, error) {
 	return i.allocIn(i.global)
+}
+
+// CheckServiceAddress reports whether a service may be reached at an address its SLA
+// asks for. A service visible platform-wide can be called from anywhere, so its
+// address has to come from the global range, where nothing else can hold it; every
+// other service address belongs in the service range, where an address only has to
+// be unique among the services that can see each other.
+func (i *IPAM) CheckServiceAddress(address string, platformWide bool) error {
+	addr, err := netip.ParseAddr(address)
+	if err != nil {
+		return fmt.Errorf("rr_ip %q is not an IP address", address)
+	}
+	if platformWide {
+		if !i.globalRange.Contains(addr) {
+			return fmt.Errorf("rr_ip %s: a service with inbound scope \"platform\" needs an address in %s", address, i.globalRange)
+		}
+		return nil
+	}
+	if !netip.MustParsePrefix(ServiceIPRange).Contains(addr) {
+		return fmt.Errorf("rr_ip %s is outside %s", address, ServiceIPRange)
+	}
+	return nil
 }
 
 func (i *IPAM) allocIn(block netip.Prefix) (string, error) {

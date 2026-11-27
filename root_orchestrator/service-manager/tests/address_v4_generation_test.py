@@ -358,3 +358,31 @@ def test_instance_ip_recycle():
         assert False, "an address outside the instance range was accepted"
     except AssertionError as e:
         assert "accepted" not in str(e)
+
+
+def _platform_job(rr_ip=None):
+    job = {
+        "app_name": "s1",
+        "app_ns": "test",
+        "service_name": "s2",
+        "service_ns": "test",
+        "visibility": {"inbound": {"scope": "platform"}},
+    }
+    if rr_ip is not None:
+        job["RR_ip"] = rr_ip
+    return job
+
+
+def test_platform_wide_service_is_addressed_in_the_instance_range():
+    mongodb_client.mongo_get_instance_address_from_cache = MagicMock(return_value=None)
+    mongodb_client.mongo_take_next_instance_ip_index = MagicMock(return_value=5)
+    mongodb_client.mongo_find_job_by_ip = MagicMock(return_value=None)
+
+    assert new_job_rr_address(_platform_job()) == "10.20.0.5"
+    assert new_job_rr_address(_platform_job("10.21.3.4")) == "10.21.3.4"
+
+    try:
+        new_job_rr_address(_platform_job("10.30.3.4"))
+        assert False, "a platform-wide service was given a scoped address"
+    except Exception as e:
+        assert "platform" in str(e)

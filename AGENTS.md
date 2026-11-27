@@ -169,7 +169,7 @@ It creates a semantic addressing space: an IP address not only names the destina
 |---|---|
 | `10.16.0.0/12` | Claimed by Oakestra as a whole and routed to the proxy TUN device |
 | `10.30.0.0/16` | Service IPs: the addresses a service is reached at as a whole (require proxy translation) |
-| `10.20.0.0/14` | Instance IPs: one per replica, unique system-wide, the source address of everything the replica sends (require proxy translation). Configurable, see below |
+| `10.20.0.0/14` | System-wide unique addresses: instance IPs (one per replica, the source address of everything the replica sends) and the Service IP of a service with inbound scope `platform` (require proxy translation). Configurable, see below |
 | `10.18.0.0/26` | Bridge subnetwork, the same on every node (namespace IPs are unique per node only) |
 
 The instance range has to be the same everywhere and must not overlap a network the nodes sit on.

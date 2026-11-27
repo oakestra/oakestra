@@ -5,6 +5,7 @@ import (
 	"go_node_engine/model"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -274,5 +275,47 @@ func TestExpandSLARejectsVisibilityThatCannotBeEnforced(t *testing.T) {
 		if _, err := ExpandSLA([]byte(sla)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+func slaWith(visibility, addresses string) []byte {
+	return []byte(`{"applications":[{"application_name":"scale","application_namespace":"test","microservices":[{
+		"microservice_name":"web","microservice_namespace":"prod","virtualization":"container","code":"nginx",
+		"visibility":` + visibility + `,"addresses":` + addresses + `}]}]}`)
+}
+
+// A service every app may reach is addressed in the global range, where no service of
+// any app can hold the same address; every other service stays in the service range.
+func TestPlatformWideServiceIsAddressedInTheGlobalRange(t *testing.T) {
+	const platform, app = `{"inbound":{"scope":"platform"}}`, `{}`
+	global := netip.MustParsePrefix(DefaultGlobalIPRange)
+	service := netip.MustParsePrefix(ServiceIPRange)
+
+	c, _, _ := newSingleNodeMesh(t)
+	res := c.DeploySLA(slaWith(platform, `{}`), false)[0]
+	if res.Status == "ERROR" || !global.Contains(netip.MustParseAddr(res.RRIP)) {
+		t.Fatalf("platform-wide service got %+v; want an address in %s", res, global)
+	}
+
+	c, _, _ = newSingleNodeMesh(t)
+	res = c.DeploySLA(slaWith(app, `{}`), false)[0]
+	if res.Status == "ERROR" || !service.Contains(netip.MustParseAddr(res.RRIP)) {
+		t.Fatalf("app-scoped service got %+v; want an address in %s", res, service)
+	}
+
+	for name, sla := range map[string][]byte{
+		"platform-wide service asking for a service-range address": slaWith(platform, `{"rr_ip":"10.30.1.1"}`),
+		"app-scoped service asking for a global-range address":     slaWith(app, `{"rr_ip":"10.20.1.1"}`),
+		"address that is not one":                                  slaWith(app, `{"rr_ip":"ten"}`),
+	} {
+		c, _, deployed := newSingleNodeMesh(t)
+		if res := c.DeploySLA(sla, false)[0]; res.Status != "ERROR" || len(*deployed) != 0 {
+			t.Errorf("%s: %+v, %d deployed; want an error and nothing deployed", name, res, len(*deployed))
+		}
+	}
+
+	c, _, _ = newSingleNodeMesh(t)
+	if res := c.DeploySLA(slaWith(platform, `{"rr_ip":"10.21.7.7"}`), false)[0]; res.Status == "ERROR" || res.RRIP != "10.21.7.7" {
+		t.Errorf("platform-wide service asking for a global-range address: %+v", res)
 	}
 }

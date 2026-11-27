@@ -37,10 +37,21 @@ def new_job_rr_address(job_data):
         + job_data["service_ns"]
     )
 
+    # A service every app may reach is addressed in the range of system-wide unique
+    # addresses, where no service of any app can hold the same one.
+    visibility = job_data.get("visibility") or {}
+    platform_wide = (visibility.get("inbound") or {}).get("scope") == "platform"
+
     if address is not None:
         address_arr = str(address).split(".")
         if len(address_arr) == 4:
-            if address_arr[0] != "10" or address_arr[1] != "30":
+            if platform_wide:
+                if ipaddress.ip_address(address) not in instance_ip_range():
+                    raise Exception(
+                        "RR ip address of a service with inbound scope platform must be in "
+                        + str(instance_ip_range())
+                    )
+            elif address_arr[0] != "10" or address_arr[1] != "30":
                 raise Exception("RR ip address must be in the form 10.30.x.y")
             job = mongodb_requests.mongo_find_job_by_ip(address)
             if job is not None:
@@ -49,6 +60,8 @@ def new_job_rr_address(job_data):
             return address
         else:
             raise Exception("Invalid RR_ip address length")
+    if platform_wide:
+        return new_instance_ip()
     return new_service_ip()
 
 

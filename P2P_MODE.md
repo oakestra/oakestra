@@ -643,6 +643,12 @@ registry has converged and their next route refresh runs ([§9.4](#94-keeping-ro
 | **RR ServiceIP** (the service's address) | `10.30.<block>.x`, one `/24` per node | Network-wide | The coordinator, once, when the service is created. Kept across failover and scaling, released when the service is deleted. |
 | **Instance IP** | One `/24` per node inside the global range, `10.20.0.0/14` by default | Network-wide | The host of that instance. Released when the instance stops there. |
 
+A service with inbound scope `platform` ([§9.5](#95-service-visibility)) is the exception among
+RR ServiceIPs: any app may call it, so its address is taken from the coordinator's block of the
+global range, where no service of any app can hold the same one. An `rr_ip` requested in the SLA
+is checked the same way: inside the global range for a platform-wide service, inside
+`10.30.0.0/16` for every other, or the deployment is refused.
+
 An instance IP is the source address of every packet the instance sends through the overlay, so
 it is what identifies a caller to the service it calls and where the answers go. That is why it
 has a range of its own, separate from the addresses services are reached at.

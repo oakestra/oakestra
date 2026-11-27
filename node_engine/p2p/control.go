@@ -205,12 +205,25 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 	}
 	results := make([]DeployResult, 0, len(services))
 	for _, job := range services {
-		// RR ServiceIP: honour the SLA's rr_ip, else allocate from our block.
+		// RR ServiceIP: honour the SLA's rr_ip, else allocate from our block. A
+		// service every app may reach takes its address from the global range.
+		platformWide := job.Service.Visibility.Inbound.Scope == model.ScopePlatform
 		allocated := ""
-		if job.RRIP == "" {
-			if ip, err := c.ipam.Alloc(); err == nil {
-				job.RRIP, allocated = ip, ip
-			}
+		var err error
+		switch {
+		case job.RRIP != "":
+			err = c.ipam.CheckServiceAddress(job.RRIP, platformWide)
+		case platformWide:
+			allocated, err = c.ipam.AllocGlobal()
+		default:
+			allocated, err = c.ipam.Alloc()
+		}
+		if err != nil {
+			results = append(results, DeployResult{JobName: job.JobName, Status: "ERROR", Detail: err.Error()})
+			continue
+		}
+		if allocated != "" {
+			job.RRIP = allocated
 		}
 		res := c.place(job, localOnly)
 		if res.Status == "ERROR" && allocated != "" {
@@ -418,7 +431,7 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 		return AssignResponse{Ok: false, Reason: "resources no longer available"}
 	}
 
-	instanceIP, err := c.ipam.AllocInstance()
+	instanceIP, err := c.ipam.AllocGlobal()
 	if err != nil {
 		return AssignResponse{Ok: false, Reason: err.Error()}
 	}

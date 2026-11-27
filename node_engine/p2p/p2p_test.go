@@ -175,7 +175,7 @@ func TestIPAMKeepsInstanceAddressesInTheGlobalRange(t *testing.T) {
 	if block.Bits() != 24 || !global.Contains(block.Addr()) {
 		t.Fatalf("global block %s is not a /24 inside %s", block, global)
 	}
-	instance, err := ipam.AllocInstance()
+	instance, err := ipam.AllocGlobal()
 	if err != nil {
 		t.Fatal(err)
 	}
