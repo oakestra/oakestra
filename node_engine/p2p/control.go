@@ -57,6 +57,9 @@ type Controller struct {
 	// createdAwaitingDeploy marks services just created through the root-compatible
 	// API, whose first instance is already running; see apiInstanceDeployHandler.
 	createdAwaitingDeploy map[string]bool
+	// announcedBlocks is the block claim last gossiped, to gossip it again only when
+	// it changes.
+	announcedBlocks string
 }
 
 // instanceKey identifies one instance of a job.
@@ -204,7 +207,12 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 		return []DeployResult{{Status: "ERROR", Detail: err.Error()}}
 	}
 	results := make([]DeployResult, 0, len(services))
+	entries, _ := c.nm.Services()
+	view := c.addressView(entries, services)
+	now := time.Now().Unix()
 	for _, job := range services {
+		job.CreatedAt = now
+		app := appOf(job.JobName)
 		// RR ServiceIP: honour the SLA's rr_ip, else allocate from our block. A
 		// service every app may reach takes its address from the global range.
 		platformWide := job.Service.Visibility.Inbound.Scope == model.ScopePlatform
@@ -212,11 +220,19 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 		var err error
 		switch {
 		case job.RRIP != "":
-			err = c.ipam.CheckServiceAddress(job.RRIP, platformWide)
+			if err = c.ipam.CheckServiceAddress(job.RRIP, platformWide); err == nil {
+				allocated = job.RRIP
+				if platformWide {
+					c.ipam.ReserveGlobal(job.RRIP)
+				} else {
+					c.ipam.ReserveService(app, job.RRIP)
+				}
+			}
 		case platformWide:
-			allocated, err = c.ipam.AllocGlobal()
+			allocated, err = c.ipam.AllocGlobal(view.globalTaken())
 		default:
-			allocated, err = c.ipam.Alloc()
+			// unique among the services this app's group can see, not network-wide
+			allocated, err = c.ipam.AllocService(app, view.groups.members(app), view.serviceTaken(app))
 		}
 		if err != nil {
 			results = append(results, DeployResult{JobName: job.JobName, Status: "ERROR", Detail: err.Error()})
@@ -227,8 +243,9 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 		}
 		res := c.place(job, localOnly)
 		if res.Status == "ERROR" && allocated != "" {
-			c.ipam.Free(allocated) // the service was never created
+			c.ipam.Free(app, allocated) // the service was never created
 		}
+		view.seeService(job)
 		results = append(results, res)
 	}
 	return results
@@ -431,13 +448,13 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 		return AssignResponse{Ok: false, Reason: "resources no longer available"}
 	}
 
-	instanceIP, err := c.ipam.AllocGlobal()
+	instanceIP, err := c.ipam.AllocGlobal(c.globalTakenNow())
 	if err != nil {
 		return AssignResponse{Ok: false, Reason: err.Error()}
 	}
 
 	if err := c.DeployFn(job.Service); err != nil {
-		c.ipam.Free(instanceIP)
+		c.ipam.Free(appOf(job.JobName), instanceIP)
 		return AssignResponse{Ok: false, Reason: err.Error()}
 	}
 
@@ -449,6 +466,8 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 		InstanceIP:   instanceIP,
 		Generation:   req.Generation,
 		DesiredState: store.DesiredRunning,
+		CreatedAt:    job.CreatedAt,
+		RREpoch:      job.RREpoch,
 	})
 
 	// Advertise into the gossip registry; the NetManager fills the namespace IP.
@@ -501,6 +520,7 @@ func (c *Controller) advertiseJob(jobName string) {
 		})
 		entry.Generation = max(entry.Generation, rec.Generation)
 		entry.Visibility = rec.Service.Visibility
+		entry.CreatedAt, entry.RREpoch = rec.CreatedAt, rec.RREpoch
 	}
 	c.stateMu.Unlock()
 	if len(entry.Instances) == 0 {
@@ -553,7 +573,7 @@ func (c *Controller) custodyDeleteHandler(w http.ResponseWriter, r *http.Request
 	instance, _ := strconv.Atoi(vars["instance"])
 	DeleteCustody(vars["job"], instance)
 	if rrIP := r.URL.Query().Get("free_rr"); rrIP != "" {
-		c.ipam.Free(rrIP)
+		c.ipam.Free(appOf(vars["job"]), rrIP)
 	}
 	w.WriteHeader(http.StatusOK)
 }
@@ -922,7 +942,7 @@ func (c *Controller) ReconcileP2P() {
 		if placed && gen >= rec.Generation {
 			logger.InfoLogger().Printf("p2p reconcile: %s was re-placed while we were down — yielding", rec.JobName)
 			_ = store.Remove(rec.Service.Sname, rec.Service.Instance)
-			c.ipam.Free(rec.InstanceIP)
+			c.ipam.Free(appOf(rec.JobName), rec.InstanceIP)
 			continue
 		}
 		// Reclaim: restart from the store with the SAME IPs and generation, re-advertise.
@@ -1060,7 +1080,7 @@ func (c *Controller) forget(job string, instance int, rrIP string) {
 	freeRR := ""
 	if rrIP != "" && len(c.instancesOf(job)) == 0 {
 		freeRR = rrIP
-		c.ipam.Free(rrIP)
+		c.ipam.Free(appOf(job), rrIP)
 	}
 	c.dropCustodyEverywhere(job, instance, freeRR)
 }
@@ -1073,7 +1093,7 @@ func (c *Controller) stopLocal(rec store.Record) error {
 	}
 	_ = store.Remove(rec.Service.Sname, rec.Service.Instance)
 	_ = c.nm.Withdraw(rec.JobName, rec.Service.Instance)
-	c.ipam.Free(rec.InstanceIP)
+	c.ipam.Free(appOf(rec.JobName), rec.InstanceIP)
 	c.stateMu.Lock()
 	delete(c.statuses, instanceKey{rec.JobName, rec.Service.Instance})
 	c.stateMu.Unlock()

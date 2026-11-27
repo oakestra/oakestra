@@ -129,11 +129,11 @@ func TestIPAMBlockOwnershipAndAllocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := ipam.Alloc()
+	a, err := ipam.AllocService("app.ns", nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := ipam.Alloc()
+	b, _ := ipam.AllocService("app.ns", nil, nil)
 	if a == b {
 		t.Fatalf("duplicate allocation: %s", a)
 	}
@@ -143,8 +143,8 @@ func TestIPAMBlockOwnershipAndAllocation(t *testing.T) {
 		t.Errorf("allocation %s outside 10.30.0.0/16", a)
 	}
 	_ = block
-	ipam.Free(a)
-	c, _ := ipam.Alloc()
+	ipam.Free("app.ns", a)
+	c, _ := ipam.AllocService("app.ns", nil, nil)
 	if c != a {
 		t.Errorf("freed IP %s not reused (got %s)", a, c)
 	}
@@ -156,7 +156,7 @@ func TestIPAMConfiguredBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ip, _ := ipam.Alloc()
+	ip, _ := ipam.AllocService("app.ns", nil, nil)
 	if ip != "10.30.42.1" {
 		t.Errorf("configured block ignored: got %s; want 10.30.42.1", ip)
 	}
@@ -175,14 +175,14 @@ func TestIPAMKeepsInstanceAddressesInTheGlobalRange(t *testing.T) {
 	if block.Bits() != 24 || !global.Contains(block.Addr()) {
 		t.Fatalf("global block %s is not a /24 inside %s", block, global)
 	}
-	instance, err := ipam.AllocGlobal()
+	instance, err := ipam.AllocGlobal(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !block.Contains(netip.MustParseAddr(instance)) {
 		t.Errorf("instance address %s outside the node's global block %s", instance, block)
 	}
-	service, _ := ipam.Alloc()
+	service, _ := ipam.AllocService("app.ns", nil, nil)
 	if !netip.MustParsePrefix(ServiceIPRange).Contains(netip.MustParseAddr(service)) {
 		t.Errorf("service address %s outside %s", service, ServiceIPRange)
 	}

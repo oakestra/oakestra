@@ -26,6 +26,10 @@ type Record struct {
 	InstanceIP   string        `json:"instance_ip,omitempty"`
 	Generation   int           `json:"generation"`
 	DesiredState string        `json:"desired_state"`
+	// CreatedAt is when the service was created (unix seconds) and RREpoch how often
+	// its RR address was replaced; both decide who keeps a contested address.
+	CreatedAt int64 `json:"created_at,omitempty"`
+	RREpoch   int   `json:"rr_epoch,omitempty"`
 }
 
 var mu sync.Mutex

@@ -69,6 +69,12 @@ type DeployableService struct {
 	RRIP          string        `json:"rr_ip"`          // stable ServiceIP; from SLA or allocated
 	RestartPolicy string        `json:"restart_policy"` // "reschedule" | "none"
 	Service       model.Service `json:"service"`
+	// CreatedAt is when the service was created, in unix seconds. Of two services
+	// that end up holding the same address, the one created first keeps it.
+	CreatedAt int64 `json:"created_at,omitempty"`
+	// RREpoch counts how often the service was given a new address. Wherever two
+	// values of RRIP are seen for one service, the higher epoch is the current one.
+	RREpoch int `json:"rr_epoch,omitempty"`
 }
 
 // ShouldReschedule reports whether the job may be moved on host death.

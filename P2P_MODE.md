@@ -409,7 +409,9 @@ One entry per **(job, hosting node)**:
   "generation": 3,                       // highest generation among the instances below
   "version":    17,                      // per-entry LWW counter
   "ttl_deadline": 0,                     // unix seconds; 0 = no expiry (set on tombstones)
-  "meta":       "",                      // payload of reserved entries (__roster__, __caps__)
+  "meta":       "",                      // payload of reserved entries (__roster__, __caps__, __blocks__)
+  "created_at": 1795804800,              // when the service was created; decides who keeps a contested address (§9.6)
+  "rr_epoch":   0,                       // how often the RR ServiceIP was replaced; the highest is current
   "visibility": {                        // who may reach the job and whom it may reach (§9.5)
     "inbound":  {"scope": "app"},
     "outbound": {"scope": "app"}
@@ -640,7 +642,7 @@ registry has converged and their next route refresh runs ([§9.4](#94-keeping-ro
 | Address | Range | Unique where | Allocated by |
 |---|---|---|---|
 | **Namespace IP** (container's real IP) | Fixed `10.18.0.0` (v6 `fc00::`), the same on every node | Only within a node | Hosting NetManager |
-| **RR ServiceIP** (the service's address) | `10.30.<block>.x`, one `/24` per node | Network-wide | The coordinator, once, when the service is created. Kept across failover and scaling, released when the service is deleted. |
+| **RR ServiceIP** (the service's address) | `10.30.0.0/16`, from the coordinator's `/24` for the app | Among the services that can see each other (the app's group, [§9.6](#96-keeping-addresses-apart)) | The coordinator, once, when the service is created. Kept across failover and scaling, released when the service is deleted. |
 | **Instance IP** | One `/24` per node inside the global range, `10.20.0.0/14` by default | Network-wide | The host of that instance. Released when the instance stops there. |
 
 A service with inbound scope `platform` ([§9.5](#95-service-visibility)) is the exception among
@@ -653,11 +655,11 @@ An instance IP is the source address of every packet the instance sends through 
 it is what identifies a caller to the service it calls and where the answers go. That is why it
 has a range of its own, separate from the addresses services are reached at.
 
-A node's block in the service range is `10.30.<fnv32a(node_uuid) mod 256>.0/24`, or
-`p2p.service_ip_block` if set; its block in the global range is the `/24` numbered
-`fnv32a(node_uuid) mod <number of /24s in the range>` ([ipam.go](node_engine/p2p/ipam.go)). A
-node only allocates from its own blocks, so two nodes never mint the same address unless their
-blocks collide (see [§15](#15-known-limitations)).
+A node allocates from `/24` blocks it claims: one in the global range, and one in the service
+range for each app it creates services for ([ipam.go](node_engine/p2p/ipam.go)). The starting
+block is derived by hashing the node UUID (with the app name, for a service block), or is
+`p2p.service_ip_block` if set. [§9.6](#96-keeping-addresses-apart) describes how two nodes are
+kept from handing out the same address.
 
 The global range is a property of the network, not of a node: every member has to route the same
 one. It is fixed by the node that creates the network (`p2p.global_ip_range`, default
@@ -746,6 +748,45 @@ called by more services than it may call can still reply.
 
 Only services can use Service IPs. A packet from the node itself has no service behind it and is
 not routed; expose a port on the host address for anything outside the overlay.
+
+### 9.6 Keeping addresses apart
+
+Addresses are handed out by whichever node creates a service or hosts an instance, with nobody
+to ask. How far an address has to be unique depends on its range:
+
+- A **global address** (an instance IP, or the ServiceIP of a platform-wide service) must be
+  unique in the whole network.
+- A **service address** must be unique within its app's **group**: the apps connected to it by
+  `shared` visibility rules, directly or through other apps. One rule connects two apps,
+  whichever side declares it. Two apps in different groups can hold the same `10.30.x.y`, and
+  each caller is routed to the one it can see.
+
+Three mechanisms keep addresses apart ([addressing.go](node_engine/p2p/addressing.go)):
+
+1. **Look before picking.** A node allocating an address skips every address the registry, its
+   custody records, and its own earlier allocations show as in use in the scope that matters.
+2. **Block claims.** Every node gossips the blocks it allocates from as a `__blocks__` registry
+   entry: `{"global": "10.20.5.0/24", "service": {"myapp.prod": "10.30.7.0/24"}}`. When two nodes
+   claim the same block where it matters (the global block; a service block for apps of one
+   group), the node with the higher UUID moves to the next block nobody claims. Addresses already
+   handed out stay. Once two nodes have seen each other's claims they cannot pick the same
+   address even at the same moment.
+3. **Repair.** Both of the above need the two nodes to have heard of each other, which a
+   partition prevents. So every 15 s each node checks what it hosts against the registry. If two
+   holders share an address in a scope where it must be unique, the one whose service was
+   **created later** moves (ties go to the higher job name, so every node agrees):
+   - For a **service address**, the node hosting the service's lowest instance picks a new
+     address and advertises it with a higher `rr_epoch`. Every other host and custodian of the
+     service adopts the address with the highest epoch it sees.
+   - For an **instance IP**, the hosting node picks a new one and re-advertises.
+
+   Nothing is restarted: only the translation tables change. Connections through the old address
+   break, and a client that had the old address configured now reaches whoever kept it, if that
+   service is within its visibility.
+
+A block claim is not waited on before the first address is taken from the block. The registry
+spreads by periodic full-state exchange, so a short wait would not tell a node whether anyone
+objected; the repair step is what the guarantee rests on.
 
 ---
 
@@ -999,7 +1040,7 @@ AssignResponse { ok, reason }
 | `discovery` | `mdns` | `mdns`: static seeds plus mDNS on the LAN. `static`: seeds only; the node neither advertises itself nor browses over mDNS. |
 | `gossip_port` | `50104` | memberlist port |
 | `enroll_port` | `50106` | Enrollment endpoint port |
-| `service_ip_block` | derived | Override this node's `/24`: `10.30.<B>.0/24` or `<B>` |
+| `service_ip_block` | derived | The `/24` of the service range this node starts allocating from, for every app: `10.30.<B>.0/24` or `<B>` |
 | `global_ip_range` | `10.20.0.0/14` | Range of network-wide unique addresses. Read only by the node that creates a network; a joining node takes the network's |
 | `sched_sample` | `3` | Random shortlisted members asked for room per placement |
 | `sched_probe_timeout_sec` | `5` | How long a probe waits for its members' answers |
@@ -1059,19 +1100,19 @@ The shared-subnet work applies to **both** modes:
 
 ## 15. Known limitations
 
-- **IP block collisions are not detected.** A node's blocks are derived by hashing its UUID, and
-  nothing checks the gossip for another node holding the same one. In the service range (256
-  blocks) a collision becomes likely at around 20 nodes, in the default global range (1024
-  blocks) at around 40. Two colliding nodes can mint the same address. Until claim-time
-  detection exists, set `p2p.service_ip_block` explicitly on larger networks.
+- **An address clash lasts until the next repair pass.** Two nodes that have not seen each other's
+  block claims, or the two sides of a partition, can hand out the same address. Until the registry
+  has converged and the 15 s check has run, a caller may reach the wrong one of the two.
+- **The older service is told apart by wall-clock creation time.** With badly skewed clocks the
+  service that moves may not be the one actually created later. Every node still agrees on which.
+- **A service nobody hosts yet is only known to its custodians.** Other nodes cannot avoid the
+  address of a PENDING service when allocating; a clash is repaired once it is placed.
 - **Instances deployed before the global range existed keep their `10.30.x.y` instance IP**
   until they are redeployed. Both ranges are translated, so they keep working.
 - **Visibility is enforced by the calling node only.** The receiving node delivers whatever
   arrives through the tunnel, so the rules hold as long as every member runs an unmodified
   NetManager. A TCP segment that is not an opening SYN is routed to an instance address without a
   visibility check, as it would be for an established connection; it cannot open one.
-- **ServiceIPs are still unique network-wide.** Visibility does not yet let two services that
-  cannot see each other reuse an address.
 - **A service cannot exist with zero instances.** Creating one places instance 0, and removing
   the last instance deletes it. The marker that makes the first `oak service deploy` after a
   create count as that instance is kept in memory on the node that received the create; if that

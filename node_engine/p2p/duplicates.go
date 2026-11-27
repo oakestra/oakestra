@@ -52,6 +52,7 @@ func (c *Controller) duplicateLoop() {
 	defer t.Stop()
 	for range t.C {
 		c.resolveDuplicates()
+		c.reconcileAddresses()
 	}
 }
 

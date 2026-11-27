@@ -40,9 +40,14 @@ type RegistryEntry struct {
 	Generation int             `json:"generation"` // reboot/failover tie-break
 	Instances  []InstanceEntry `json:"instances"`
 	// Visibility is the job's inbound and outbound scope; the zero value is the default.
-	Visibility  scope.Visibility `json:"visibility"`
-	Version     uint64           `json:"version"`      // monotonic per node for LWW
-	TTLDeadline int64            `json:"ttl_deadline"` // unix seconds; 0 = no expiry
+	Visibility scope.Visibility `json:"visibility"`
+	// CreatedAt and RREpoch describe the job's service address: when the service was
+	// created, and how often the address was replaced. The NodeEngines use them to
+	// settle which of two services keeps a contested address; here they only travel.
+	CreatedAt   int64  `json:"created_at,omitempty"`
+	RREpoch     int    `json:"rr_epoch,omitempty"`
+	Version     uint64 `json:"version"`      // monotonic per node for LWW
+	TTLDeadline int64  `json:"ttl_deadline"` // unix seconds; 0 = no expiry
 	// Meta carries non-service gossip payloads (e.g. "__roster__" cert fingerprints).
 	Meta string `json:"meta,omitempty"`
 }

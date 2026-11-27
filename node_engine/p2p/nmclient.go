@@ -34,14 +34,18 @@ type InstanceEntry struct {
 }
 
 type RegistryEntry struct {
-	JobName     string           `json:"job_name"`
-	NodeUUID    string           `json:"node_uuid"`
-	Generation  int              `json:"generation"`
-	Instances   []InstanceEntry  `json:"instances"`
-	Visibility  model.Visibility `json:"visibility"`
-	Version     uint64           `json:"version"`
-	TTLDeadline int64            `json:"ttl_deadline"`
-	Meta        string           `json:"meta,omitempty"`
+	JobName    string           `json:"job_name"`
+	NodeUUID   string           `json:"node_uuid"`
+	Generation int              `json:"generation"`
+	Instances  []InstanceEntry  `json:"instances"`
+	Visibility model.Visibility `json:"visibility"`
+	// CreatedAt and RREpoch describe the job's service address: when the service was
+	// created, and how often the address was replaced.
+	CreatedAt   int64  `json:"created_at,omitempty"`
+	RREpoch     int    `json:"rr_epoch,omitempty"`
+	Version     uint64 `json:"version"`
+	TTLDeadline int64  `json:"ttl_deadline"`
+	Meta        string `json:"meta,omitempty"`
 }
 
 type MemberInfo struct {

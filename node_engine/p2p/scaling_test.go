@@ -27,6 +27,8 @@ const scalingSLA = `{"sla_version":"v2.0","applications":[{"application_name":"a
 type registryNetManager struct {
 	mu      sync.Mutex
 	entries map[string]RegistryEntry // by job name
+	// foreign holds what other nodes advertised, for tests that need a wider network
+	foreign []RegistryEntry
 }
 
 func newSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *[]model.Service) {
@@ -88,7 +90,7 @@ func (nm *registryNetManager) snapshot() []RegistryEntry {
 	for _, e := range nm.entries {
 		out = append(out, e)
 	}
-	return out
+	return append(out, nm.foreign...)
 }
 
 func (nm *registryNetManager) instances(job string) []InstanceEntry {
@@ -109,7 +111,12 @@ func serviceIP(inst InstanceEntry, kind string) string {
 func (i *IPAM) holds(ip string) bool {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	return i.allocated[ip]
+	for key := range i.allocated {
+		if key == ip || strings.HasSuffix(key, " "+ip) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestCustodyIsKeptPerInstance(t *testing.T) {

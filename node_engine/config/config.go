@@ -82,7 +82,7 @@ type P2PConfig struct {
 	NodeKey              string        `json:"node_key"`                 // this node's private key (never leaves node)
 	GossipPort           int           `json:"gossip_port"`              // default 50104
 	EnrollPort           int           `json:"enroll_port"`              // TLS enrollment endpoint, default 50106
-	ServiceIPBlock       string        `json:"service_ip_block"`         // claimed /24 in 10.30.0.0/16
+	ServiceIPBlock       string        `json:"service_ip_block"`         // /24 of 10.30.0.0/16 the node starts allocating service addresses from
 	GlobalIPRange        string        `json:"global_ip_range"`          // range of network-wide unique addresses a new network is created with, default 10.20.0.0/14; a joining node takes the network's
 	SchedSample          int           `json:"sched_sample"`             // members asked per placement probe, default 3
 	SchedProbeTimeoutSec int           `json:"sched_probe_timeout_sec"`  // wait for a probe's answers, default 5
