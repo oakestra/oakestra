@@ -41,14 +41,27 @@ services:
   # Observability Stack
   grafana:
     network_mode: host
+    environment:
+      - PROMETHEUS_URL=http://127.0.0.1:10010
+
+  prometheus:
+    ports:
+      - 127.0.0.1:10010:9090
 
   loki:
     network_mode: host
     #logging:
     #  driver: none
 
-  promtail:
+  alloy:
     network_mode: host
+    environment:
+      - LOKI_URL=http://127.0.0.1:3100/loki/api/v1/push
+    command:
+      - run
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=127.0.0.1:12345
+      - /etc/alloy/config.alloy
 
   dashboard:
     network_mode: host

@@ -46,8 +46,11 @@ docker compose version 2>/dev/null || docker-compose --version 2>/dev/null
 ```
 
 **Requirements:**
-- Docker Engine ≥ 20.10 (24+ recommended)
+- Docker Engine ≥ 20.10 for the core orchestrator
+- Docker Engine ≥ 25 on rootful Linux when Prometheus, node_exporter, and cAdvisor are enabled
 - Docker Compose plugin v2+ (i.e., `docker compose`, not `docker-compose`)
+
+The metrics stack supports AMD64 and ARM64. On an older or unsupported host, confirm that `override-no-observe.yml` was applied before treating the Docker version as the deployment failure.
 
 **Fix if outdated:**
 ```bash
@@ -86,19 +89,23 @@ Check that no foreign process is occupying Oakestra's ports before containers st
 
 **Root Orchestrator ports:**
 ```bash
-for port in 10000 50052 10007 10008 10099 6379 10004 11011 10011 80 3000 3100 11101 11102 11103; do
+for port in 10000 50052 10007 10008 10099 6379 10004 11011 10011 80 3000 3100 12345 11101 11102 11103; do
   ss -tlnp "sport = :$port" 2>/dev/null | grep -v "State" | head -1 && echo "  ^ port $port" || true
 done
 ```
 
 **Cluster Orchestrator ports:**
 ```bash
-for port in 10003 10107 10108 10110 10100 10101 10105 11012 6479 10009 3001 3101; do
+for port in 10003 10107 10108 10110 10100 10101 10105 11012 6479 3001 3101 12346; do
   ss -tlnp "sport = :$port" 2>/dev/null | grep -v "State" | head -1 && echo "  ^ port $port" || true
 done
 ```
 
 Flag any port occupied by a non-Oakestra process. Common conflict: port 80 occupied by nginx/apache, port 3000 by another Grafana, port 6379 by a system Redis.
+
+Prometheus and node_exporter are internal in normal deployments. cAdvisor is loopback-only on Root/1-DOC port `8081` or standalone Cluster port `8082`. With `override-network-host.yml`, also check Root loopback port `10010` or Cluster loopback port `10009`; none of these endpoints may bind to a non-loopback address.
+
+node_exporter intentionally uses the host network namespace for physical interface counters but must not use the host PID namespace or retain Linux capabilities. Its port 9100 listener must bind only to the configured private metrics-network gateway, never `0.0.0.0`.
 
 ---
 
@@ -117,13 +124,20 @@ For each container, check:
 - `Created` (never started) → dependency failed to start
 
 **Expected containers for Root Orchestrator:**
-`system_manager`, `mongo`, `mongo_net`, `root_service_manager`, `root_redis`, `root_scheduler`, `root_resource_abstractor`, `jwt_generator`, `grafana`, `loki`, `promtail`, `oakestra-frontend-container`
+`system_manager`, `mongo`, `mongo_net`, `root_service_manager`, `root_redis`, `root_scheduler`, `root_resource_abstractor`, `jwt_generator`, `root_prometheus`, `root_node_exporter`, `root_cadvisor`, `root_docker_state_exporter`, `grafana`, `loki`, `alloy`, `oakestra-frontend-container`
+
+In 1-DOC, the single shared metrics pipeline is named `prometheus`, `node_exporter`, `cadvisor`, and `docker_state_exporter` instead of using the standalone Root names.
 
 Optional root containers (if addons enabled):
-`addons_manager`, `addons_monitor`, `addons_dashboard`, `marketplace_manager`
+`root_addons_manager`, `root_addons_monitor`, `root_addons_dashboard`, `marketplace_manager`
 
 **Expected containers for Cluster Orchestrator:**
-`mqtt`, `cluster_mongo`, `cluster_mongo_net`, `cluster_service_manager`, `cluster_manager`, `cluster_scheduler`, `cluster_resource_abstractor`, `cluster_redis`, `prometheus`, `cluster_grafana`, `cluster_loki`, `cluster_promtail`
+`mqtt`, `cluster_mongo`, `cluster_mongo_net`, `cluster_service_manager`, `cluster_manager`, `cluster_scheduler`, `cluster_resource_abstractor`, `cluster_redis`, `cluster_prometheus`, `cluster_node_exporter`, `cluster_cadvisor`, `cluster_docker_state_exporter`, `cluster_grafana`, `cluster_loki`, `cluster_alloy`
+
+The Prometheus and exporter containers are intentionally absent when `override-no-observe.yml` is active.
+
+Optional cluster containers (if addons enabled):
+`cluster_addons_manager`, `cluster_addons_monitor`, `cluster_addons_dashboard`
 
 ### 2.2 Restart Loop Detection
 
@@ -142,7 +156,7 @@ Pull logs for ALL running or recently exited containers. Focus on errors, traceb
 
 ```bash
 # Get logs for all oakestra containers (last 200 lines each)
-for name in $(docker ps -a --format "{{.Names}}" | grep -E "system_manager|mongo|root_service_manager|root_redis|root_scheduler|root_resource_abstractor|jwt_generator|cluster_manager|cluster_service_manager|cluster_mongo|cluster_redis|cluster_scheduler|cluster_resource_abstractor|mqtt|addons|marketplace|promtail|loki|grafana"); do
+for name in $(docker ps -a --format "{{.Names}}" | grep -E "system_manager|mongo|root_service_manager|root_redis|root_scheduler|root_resource_abstractor|jwt_generator|cluster_manager|cluster_service_manager|cluster_mongo|cluster_redis|cluster_scheduler|cluster_resource_abstractor|mqtt|addons|marketplace|alloy|loki|grafana"); do
   echo "===== LOGS: $name ====="
   docker logs --tail 100 "$name" 2>&1 | grep -iE "error|exception|traceback|failed|refused|timeout|fatal|panic|warn" || echo "(no errors in last 100 lines)"
 done
@@ -152,6 +166,21 @@ For containers that exited:
 ```bash
 docker logs <exited_container_name> 2>&1 | tail -50
 ```
+
+Oakestra-owned Python application records and standard-library logging records emitted after
+configuration use schema-v1 JSON. Gunicorn messages are also structured in current images. Flask
+development-server banners, subprocesses, and dependencies that write directly to stdout or stderr
+may still produce raw lines; Docker only captures those streams. To inspect schema-v1 records:
+
+```bash
+docker logs --tail 200 system_manager 2>&1 | jq -R 'fromjson? | select(.schema_version == 1)'
+docker logs --tail 200 cluster_manager 2>&1 | jq -R 'fromjson? | select(.schema_version == 1)'
+```
+
+Each structured record must contain `timestamp`, `level`, `service`, `logger`, and `message`.
+Error records may contain a single `exception` object; they should not emit a second traceback
+line. If Python application lines are plain text, verify the image version and the
+`OAKESTRA_SERVICE_NAME`/`LOG_LEVEL` environment variables.
 
 **Common error patterns and what they mean:**
 
@@ -169,6 +198,15 @@ docker logs <exited_container_name> 2>&1 | tail -50
 | `CLUSTER_ADDRESS env var is not set` (cluster_manager log) | Missing env var — cluster cannot advertise its address to root |
 | `cluster_address is required` (system_manager log) | Cluster connected via gRPC but sent empty `cluster_address` |
 | `Cluster reachability probe failed` / `cluster not reachable at` (system_manager log) | Root cannot reach `http://CLUSTER_ADDRESS:10100/api/cluster/status` — wrong IP, firewall, or cluster_manager not up |
+| `permission denied` opening `/var/run/docker.sock` (Alloy log) | Alloy cannot discover/read container logs; inspect the socket mount and host permissions |
+| `loki.write` connection refused | The local Loki is not ready, or `LOKI_URL` is wrong for the selected network mode |
+| cAdvisor `permission denied` or missing Docker root | Verify rootful Docker, the read-only socket/host mounts, and `DOCKER_ROOT_DIR`; do not silently enable privileged mode |
+| Container monitoring unavailable / missing inventory | Check the `docker-state` and `node-exporter` targets, Docker socket permissions, and `node_textfile_scrape_error`; regenerate inventory using the same Compose project and overrides, not a list of currently running containers |
+| Prometheus target `DOWN` / `connection refused` | Inspect the relevant Prometheus config and Compose network; host-network Cluster mode must use `prometheus-host.yml` |
+| metrics stack requires Docker Engine 25 | Upgrade Docker or apply `override-no-observe.yml` on that host |
+| Service status `NoGpuCapacity` | The SLA asks for `vgpus`/`vram` (setting `vram` alone implies 1 GPU) and no candidate has that many GPUs with at least `vram` MiB free on each. Check the worker's `gpu_vram_free` (free MiB per GPU) and `vgpus` in `cluster_mongo` (`docker exec cluster_mongo mongosh --port 10107 candidates --quiet --eval "db.candidates.find({}, {candidate_name:1, vgpus:1, gpu_vram_free:1}).forEach(printjson)"`); both empty/0 means `nvidia-smi` is missing or failing on the worker (STEP 9.7) |
+| `Oakestra Alert Webhook` with `127.0.0.1:65535: connect: connection refused` (Grafana log) | Alerting is evaluating, but the intentionally inactive webhook placeholder is still in use; set `OAKESTRA_ALERT_WEBHOOK_URL` and recreate Grafana |
+| `Oakestra Alert Email` with `SMTP not configured` or SMTP connection/authentication errors (Grafana log) | Email was selected without a working SMTP transport; set `OAKESTRA_ALERT_EMAIL_TO` and the `OAKESTRA_ALERT_SMTP_*` variables, then recreate Grafana |
 
 ---
 
@@ -178,7 +216,7 @@ Check that critical env vars were correctly injected into each container:
 
 ```bash
 # Root Orchestrator critical vars
-docker exec system_manager env 2>/dev/null | grep -E "ROOT_MONGO|ROOT_SCHEDULER|RESOURCE_ABSTRACTOR|NET_PLUGIN|JWT" || echo "system_manager not running"
+docker exec system_manager env 2>/dev/null | grep -E "ROOT_MONGO|ROOT_SCHEDULER|RESOURCE_ABSTRACTOR|NET_PLUGIN|JWT|OAKESTRA_SERVICE_NAME|LOG_LEVEL" || echo "system_manager not running"
 
 docker exec root_scheduler env 2>/dev/null | grep -E "MANAGER_URL|RESOURCE_ABSTRACTOR|REDIS_ADDR" || echo "root_scheduler not running"
 
@@ -366,6 +404,9 @@ docker inspect cluster_manager --format '{{.HostConfig.NetworkMode}}' 2>/dev/nul
 
 If `host` network mode is used (via `override-network-host.yml`), container-to-container DNS names don't work — all URLs must use `0.0.0.0` or the actual host IP. Check that environment variables in host-mode containers use IPs, not container names.
 
+Alloy is the exception for its UI: Root binds `127.0.0.1:12345` and Cluster
+binds `127.0.0.1:12346` so the diagnostic server remains local in host mode.
+
 ---
 
 ## STEP 8 — Firewall and Network Configuration
@@ -391,6 +432,9 @@ sudo firewall-cmd --list-all 2>/dev/null
 | 10100 | Cluster manager | Worker → Cluster |
 | 10110 | Cluster service manager | Worker → Cluster |
 | 80 | Dashboard | User → Root |
+
+Alloy UI ports `12345` (Root/1-DOC) and `12346` (Cluster) are bound to
+loopback only.
 
 **Quick fix — open required ports (adjust interface as needed):**
 ```bash
@@ -562,19 +606,63 @@ curl -s --connect-timeout 3 "http://localhost:3001/api/health" 2>/dev/null | pyt
 curl -s --connect-timeout 3 "http://localhost:3100/ready" 2>/dev/null || echo "Root Loki not responding on :3100"
 curl -s --connect-timeout 3 "http://localhost:3101/ready" 2>/dev/null || echo "Cluster Loki not responding on :3101"
 
-# Prometheus (cluster)
-curl -s --connect-timeout 3 "http://localhost:10009/-/healthy" 2>/dev/null || echo "Prometheus not responding on :10009"
+# Prometheus is internal. Query whichever local deployment is present.
+for prometheus_container in root_prometheus cluster_prometheus prometheus; do
+  if docker inspect "$prometheus_container" >/dev/null 2>&1; then
+    echo "=== $prometheus_container targets ==="
+    docker exec "$prometheus_container" \
+      promtool query instant http://127.0.0.1:9090 up 2>/dev/null || \
+      echo "$prometheus_container is not ready"
+  fi
+done
 
-# Check promtail can access docker socket
-docker exec promtail ls /var/run/docker.sock 2>/dev/null || echo "WARN: promtail cannot access docker socket (logs won't be collected)"
-docker exec cluster_promtail ls /var/run/docker.sock 2>/dev/null || echo "WARN: cluster_promtail cannot access docker socket"
+# Expected replicas and monitoring readiness (empty readiness means no reliable coverage).
+for prometheus_container in root_prometheus cluster_prometheus prometheus; do
+  if docker inspect "$prometheus_container" >/dev/null 2>&1; then
+    docker exec "$prometheus_container" promtool query instant http://127.0.0.1:9090 \\
+      'oakestra:container_monitoring_ready' 2>/dev/null || true
+    docker exec "$prometheus_container" promtool query instant http://127.0.0.1:9090 \\
+      'oakestra_expected_container_replicas' 2>/dev/null || true
+    docker exec "$prometheus_container" promtool query instant http://127.0.0.1:9090 \\
+      'oakestra:container_missing_replicas' 2>/dev/null || true
+  fi
+done
+
+# Verify cAdvisor is not privileged and all host bind mounts are read-only.
+for cadvisor_container in root_cadvisor cluster_cadvisor cadvisor; do
+  docker inspect "$cadvisor_container" \
+    --format 'privileged={{.HostConfig.Privileged}}{{range .Mounts}}{{println .Destination "RW=" .RW}}{{end}}' \
+    2>/dev/null || true
+done
+
+# cAdvisor diagnostic UIs and raw metrics (loopback only).
+curl -fsS --connect-timeout 3 -o /dev/null "http://127.0.0.1:8081/metrics" 2>/dev/null || echo "Root/1-DOC cAdvisor not responding on :8081"
+curl -fsS --connect-timeout 3 -o /dev/null "http://127.0.0.1:8082/metrics" 2>/dev/null || echo "Cluster cAdvisor not responding on :8082"
+
+# Alloy diagnostic UIs (loopback only)
+curl -fsS --connect-timeout 3 "http://localhost:12345/-/ready" 2>/dev/null || echo "Root/1-DOC Alloy UI not responding on :12345"
+curl -fsS --connect-timeout 3 "http://localhost:12346/-/ready" 2>/dev/null || echo "Cluster Alloy UI not responding on :12346"
+
+# Confirm each Alloy has the read-only Docker socket and persistent state volume
+docker inspect alloy --format '{{range .Mounts}}{{println .Destination "RW=" .RW}}{{end}}' 2>/dev/null || echo "Root/1-DOC Alloy is not running"
+docker inspect cluster_alloy --format '{{range .Mounts}}{{println .Destination "RW=" .RW}}{{end}}' 2>/dev/null || echo "Cluster Alloy is not running"
+
+# Confirm the required labels have reached the local Loki
+curl -s --connect-timeout 3 "http://localhost:3100/loki/api/v1/labels" 2>/dev/null | grep -E 'container|compose_service|cluster_id' || echo "Root Loki labels are missing"
+curl -s --connect-timeout 3 "http://localhost:3101/loki/api/v1/labels" 2>/dev/null | grep -E 'container|compose_service|cluster_id' || echo "Cluster Loki labels are missing"
 ```
 
 ---
 
 ## STEP 11 — API Smoke Tests
 
+Docker-state exporter `/metrics` is internal: use the `docker-state` target's `up` metric and `oakestra:container_monitoring_ready` checks in STEP 10 rather than opening a host port. `up = 1` alone is insufficient if Docker API reads fail.
+
 ```bash
+# Alloy diagnostic API
+curl -fsS --connect-timeout 3 "http://localhost:12345/-/ready" 2>/dev/null || echo "FAIL: Root/1-DOC Alloy diagnostic API not responding"
+curl -fsS --connect-timeout 3 "http://localhost:12346/-/ready" 2>/dev/null || echo "FAIL: Cluster Alloy diagnostic API not responding"
+
 # Root System Manager API
 echo "=== System Manager Health ==="
 curl -s --connect-timeout 5 "http://localhost:10000/api/v1/info" 2>/dev/null | python3 -m json.tool 2>/dev/null || echo "FAIL: system_manager API not responding"
@@ -634,11 +722,11 @@ docker compose build --no-cache system_manager
 docker compose pull
 ```
 
-The shared `libraries/` packages (`oakestra_utils_library`, `resource_abstractor_client`) are built from the repo-local `libraries/` folder via a Buildx named build context — not from a remote git repo, and there is no `LIB_BRANCH` env var. If a build fails on these libraries, check that:
+The shared `libraries/` packages (`oakestra-utils`, `resource-abstractor-client`, and `oakestra_logging`) are built from the repo-local `libraries/` folder, not from a remote Git repository. The system and cluster managers use the root UV workspace; other consumers use a Buildx named build context. If a build fails on these libraries, check that:
 ```bash
-# The libraries build context resolves (declared in docker-compose.yml as additional_contexts):
-ls libraries/oakestra_utils_library libraries/resource_abstractor_client
-# BuildKit/Buildx is enabled (named build contexts require it — default on modern Docker):
+# The shared libraries exist locally:
+ls libraries/oakestra-utils libraries/resource-abstractor-client libraries/oakestra_logging
+# BuildKit/Buildx is enabled (named contexts require it — default on modern Docker):
 docker buildx version
 ```
 
@@ -647,6 +735,11 @@ docker buildx version
 ## STEP 14 — Log Deep Dive for Specific Issues
 
 For containers showing problems, do a deep log analysis:
+
+Grafana, Loki, and Alloy are excluded from centralized log collection by default
+through `oakestra.logging.enabled: "false"`. Inspect their Docker logs directly;
+their absence from Loki does not indicate a collector failure. A Compose
+override can set the label to `"true"` for centralized diagnostics.
 
 ```bash
 # Full logs for a specific container (replace <name>)
@@ -715,7 +808,7 @@ sudo kill -9 <pid>
 ### Fix: Stale containers from previous deployment
 ```bash
 # Stop and remove all oakestra containers
-docker ps -a --format "{{.Names}}" | grep -E "system_manager|mongo|root_|cluster_|jwt_|grafana|loki|promtail|mqtt|addons|marketplace|oakestra" | xargs -r docker rm -f
+docker ps -a --format "{{.Names}}" | grep -E "system_manager|mongo|root_|cluster_|jwt_|grafana|loki|alloy|mqtt|addons|marketplace|oakestra" | xargs -r docker rm -f
 # Then restart
 ```
 
