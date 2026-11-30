@@ -117,7 +117,11 @@ func newTestNamespace(t *testing.T) netns.NsHandle {
 		runtime.UnlockOSThread()
 		t.Fatal(err)
 	}
-	defer original.Close()
+	defer func() {
+		if err := original.Close(); err != nil {
+			t.Errorf("close original network namespace: %v", err)
+		}
+	}()
 	ns, err := netns.New()
 	if err != nil {
 		runtime.UnlockOSThread()
