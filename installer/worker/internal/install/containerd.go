@@ -12,11 +12,14 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/oakestra/oakestra/installer/util/command"
-	"github.com/oakestra/oakestra/installer/util/download"
-	"github.com/oakestra/oakestra/installer/util/enact"
-	"github.com/oakestra/oakestra/installer/util/iotools"
+	"github.com/oakestra/oakestra/installer/internal/command"
+	"github.com/oakestra/oakestra/installer/internal/download"
+	"github.com/oakestra/oakestra/installer/internal/enact"
+	"github.com/oakestra/oakestra/installer/internal/iotools"
+	"github.com/oakestra/oakestra/installer/internal/systemd"
 )
+
+const containerdUnit = "containerd.service"
 
 //go:embed cni-default.conflist
 var cniDefaultConfig string
@@ -24,23 +27,28 @@ var cniDefaultConfig string
 //go:embed crictl-default.yaml
 var crictlDefaultConfig string
 
-func (i installer) installContainerd(ctx context.Context) (bool, error) {
-	if err := command.RunSilent(ctx, "systemctl", "is-active", "--quiet", "containerd"); err == nil {
-		i.logger.InfoContext(ctx, "Existing containerd installation is already running.")
-		return true, nil
-	} else if command.IsContextError(err) {
-		return false, err
-	}
-
-	installed, err := checkIsContainerdInstalled(ctx)
+func (i *Installer) installContainerd(ctx context.Context) (bool, error) {
+	installed, err := systemd.UnitLoaded(ctx, containerdUnit)
 	if err != nil {
 		return false, err
 	}
+
 	if installed {
-		plan := &enact.Plan{
-			Info:  "Existing containerd installation is not running",
-			Goal:  "start and enable it",
-			Steps: getContainerdEnableSteps(),
+		active, err := systemd.UnitActive(ctx, containerdUnit)
+		if err != nil {
+			return false, err
+		}
+		if active {
+			i.logger.InfoContext(ctx, "Existing containerd installation is already running.")
+			return true, nil
+		}
+
+		plan := enact.Plan{
+			Info: "Existing containerd installation is not running",
+			Goal: "start and enable it",
+			Steps: []enact.Step{
+				enact.CommandStep{Command: "systemctl", Args: []string{"enable", "--now", containerdUnit}},
+			},
 		}
 		return plan.Execute(ctx, i.logger, i.autoConfirm)
 	}
@@ -51,49 +59,19 @@ func (i installer) installContainerd(ctx context.Context) (bool, error) {
 	}
 	defer iotools.RemoveAllOrWarn(i.logger, tempDir)
 
-	plan := &enact.Plan{
+	plan := enact.Plan{
 		Info:  "No existing installation of containerd detected",
 		Goal:  "download and install containerd stack",
-		Steps: getCustomContainerdInstallSteps(tempDir),
+		Steps: containerdInstallSteps(tempDir),
 	}
 	return plan.Execute(ctx, i.logger, i.autoConfirm)
 }
 
-func checkIsContainerdInstalled(ctx context.Context) (bool, error) {
-	output, err := command.RunCaptured(ctx, "systemctl", "list-unit-files", "containerd.service")
-	if command.IsContextError(err) {
-		return false, err
-	}
-
-	// on some versions, systemd errors for non-existent units
-	if err != nil {
-		return false, nil
-	}
-
-	// on others, it succeeds but prints "0 unit files listed"
-	return !strings.Contains(string(output), "0 unit files listed."), nil
-}
-
-func getContainerdEnableSteps() []enact.Step {
-	return []enact.Step{
-		enact.CommandStep{
-			Command: "systemctl",
-			Args:    []string{"enable", "--now", "containerd"},
-		},
-	}
-}
-
-func getCustomContainerdInstallSteps(tempDir string) []enact.Step {
+func containerdInstallSteps(tempDir string) []enact.Step {
 	return []enact.Step{
 		enact.FuncStep{
 			Name: "Download and install runc to /usr/local/sbin/",
-			Fn: func(ctx context.Context) error {
-				if err := os.MkdirAll("/usr/local/sbin", 0o755); err != nil {
-					return err
-				}
-				url := fmt.Sprintf("https://github.com/opencontainers/runc/releases/download/v1.5.0/runc.%s", runtime.GOARCH)
-				return download.GetFile(ctx, url, "/usr/local/sbin/runc", 0o755)
-			},
+			Fn:   installRunc,
 		},
 		enact.FuncStep{
 			Name: "Install CNI plugins and crictl with their configuration, then install the containerd binaries",
@@ -103,23 +81,7 @@ func getCustomContainerdInstallSteps(tempDir string) []enact.Step {
 		},
 		enact.FuncStep{
 			Name: "Generate /etc/containerd/config.toml and install the containerd service",
-			Fn: func(ctx context.Context) error {
-				if err := os.MkdirAll("/usr/local/lib/systemd/system", 0o755); err != nil {
-					return err
-				}
-				if err := os.MkdirAll("/etc/containerd", 0o755); err != nil {
-					return err
-				}
-				out, err := command.RunCaptured(ctx, "/usr/local/bin/containerd", "config", "default")
-				if err != nil {
-					return fmt.Errorf("failed to generate default containerd config: %w", err)
-				}
-
-				if err := iotools.WriteFileAtomic(ctx, "/etc/containerd/config.toml", 0o644, bytes.NewReader(out)); err != nil {
-					return err
-				}
-				return download.GetFile(ctx, "https://raw.githubusercontent.com/containerd/containerd/refs/tags/v2.3.2/containerd.service", "/usr/local/lib/systemd/system/containerd.service", 0o644)
-			},
+			Fn:   installContainerdService,
 		},
 		enact.CommandStep{
 			Command: "systemctl",
@@ -127,21 +89,57 @@ func getCustomContainerdInstallSteps(tempDir string) []enact.Step {
 		},
 		enact.CommandStep{
 			Command: "systemctl",
-			Args:    []string{"enable", "--now", "containerd"},
+			Args:    []string{"enable", "--now", containerdUnit},
 		},
 	}
 }
 
+func installRunc(ctx context.Context) error {
+	const runcPath = "/usr/local/sbin/runc"
+	if err := os.MkdirAll(filepath.Dir(runcPath), 0o755); err != nil {
+		return err
+	}
+
+	url := fmt.Sprintf("https://github.com/opencontainers/runc/releases/download/v1.5.0/runc.%s", runtime.GOARCH)
+	return download.GetFile(ctx, url, runcPath, 0o755)
+}
+
+func installContainerdService(ctx context.Context) error {
+	const configPath = "/etc/containerd/config.toml"
+	const unitPath = systemd.LocalUnitDir + "/" + containerdUnit
+
+	for _, dir := range []string{filepath.Dir(unitPath), filepath.Dir(configPath)} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+
+	config, err := command.RunCaptured(ctx, "/usr/local/bin/containerd", "config", "default")
+	if err != nil {
+		return fmt.Errorf("failed to generate default containerd config: %w", err)
+	}
+	if err := iotools.WriteFileAtomic(ctx, configPath, 0o644, bytes.NewReader(config)); err != nil {
+		return err
+	}
+
+	const unitURL = "https://raw.githubusercontent.com/containerd/containerd/refs/tags/v2.3.2/containerd.service"
+	return download.GetFile(ctx, unitURL, unitPath, 0o644)
+}
+
 func installRuntimeArchives(ctx context.Context, tempDir string) (err error) {
-	const binDir = "/usr/local/bin"
-	const cniBinDir = "/opt/cni/bin"
-	const cniConfigPath = "/etc/cni/net.d/10-containerd-net.conflist"
-	const crictlConfigPath = "/etc/crictl.yaml"
+	const (
+		binDir           = "/usr/local/bin"
+		cniBinDir        = "/opt/cni/bin"
+		cniConfigPath    = "/etc/cni/net.d/10-containerd-net.conflist"
+		crictlConfigPath = "/etc/crictl.yaml"
+	)
+
 	for _, dir := range []string{binDir, cniBinDir, filepath.Dir(cniConfigPath), filepath.Dir(crictlConfigPath)} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("create runtime directory %q: %w", dir, err)
 		}
 	}
+
 	staged := iotools.NewStagedFiles()
 	defer func() { err = errors.Join(err, staged.Close()) }()
 
@@ -176,6 +174,7 @@ func downloadAndStageRuntimeArchive(ctx context.Context, staged *iotools.StagedF
 	if err := download.GetFile(ctx, url, archivePath, 0o644); err != nil {
 		return err
 	}
+
 	return staged.StageTarGzip(ctx, archivePath, iotools.RegexpTarTarget{
 		TarNameRegex:    tarNameRegex,
 		DstPathTemplate: filepath.Join(dstDir, "$1"),

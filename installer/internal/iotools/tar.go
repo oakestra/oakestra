@@ -62,6 +62,7 @@ func ExtractTarInFs(ctx context.Context, fs afero.Fs, archivePath string, target
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
 	file, err := fs.Open(archivePath)
 	if err != nil {
 		return err
@@ -98,6 +99,7 @@ func (s *StagedFiles) StageTarGzip(ctx context.Context, archivePath string, targ
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
 	file, err := s.fs.Open(archivePath)
 	if err != nil {
 		return err
@@ -113,6 +115,7 @@ func (s *StagedFiles) StageTarGzip(ctx context.Context, archivePath string, targ
 	if err := s.readTar(ctx, gzipReader, targets); err != nil {
 		return fmt.Errorf("extract archive %q: %w", archivePath, err)
 	}
+
 	// The gzip reader must be read to EOF to verify the gzip checksum.
 	if _, err := io.Copy(io.Discard, contextReader{ctx: ctx, reader: gzipReader}); err != nil {
 		return fmt.Errorf("verify archive %q: %w", archivePath, err)
@@ -123,6 +126,7 @@ func (s *StagedFiles) StageTarGzip(ctx context.Context, archivePath string, targ
 func (s *StagedFiles) readTar(ctx context.Context, reader io.Reader, targets []TarTarget) error {
 	tarReader := tar.NewReader(contextReader{ctx: ctx, reader: reader})
 	matched := make([]bool, len(targets))
+
 	for {
 		header, err := tarReader.Next()
 		if err == io.EOF {
@@ -148,6 +152,7 @@ func (s *StagedFiles) readTar(ctx context.Context, reader io.Reader, targets []T
 			break
 		}
 	}
+
 	for index, target := range targets {
 		if !matched[index] {
 			return fmt.Errorf("missing regular file matching %q", target.pattern())

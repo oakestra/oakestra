@@ -37,12 +37,14 @@ func (s *StagedFiles) Prepare(ctx context.Context, dstPath string, perm os.FileM
 	if err != nil {
 		return fmt.Errorf("prepare %q: %w", dstPath, err)
 	}
+
 	file := stagedFile{tempPath: tempPath, dstPath: dstPath}
 	index := slices.IndexFunc(s.files, func(file stagedFile) bool { return file.dstPath == dstPath })
 	if index < 0 {
 		s.files = append(s.files, file)
 		return nil
 	}
+
 	if err := s.fs.Remove(s.files[index].tempPath); err != nil {
 		return errors.Join(err, s.fs.Remove(tempPath))
 	}
@@ -56,6 +58,7 @@ func (s *StagedFiles) Commit(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+
 	for len(s.files) > 0 {
 		file := s.files[0]
 		if err := s.fs.Rename(file.tempPath, file.dstPath); err != nil {
@@ -73,6 +76,7 @@ func (s *StagedFiles) Close() error {
 			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove temporary file %q: %w", file.tempPath, err))
 		}
 	}
+
 	s.files = nil
 	return cleanupErr
 }

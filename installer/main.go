@@ -13,6 +13,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	// Restore default signal handling after the first interrupt.
 	context.AfterFunc(ctx, stop)
+
 	err := cli.Execute(ctx)
 	interrupted := ctx.Err() != nil || errors.Is(err, context.Canceled)
 	stop()

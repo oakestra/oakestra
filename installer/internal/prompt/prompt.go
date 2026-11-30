@@ -15,6 +15,7 @@ func PromptAvailable() bool {
 
 func RunForm(ctx context.Context, form *huh.Form) error {
 	err := form.WithInput(os.Stdin).WithOutput(os.Stderr).RunWithContext(ctx)
+
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

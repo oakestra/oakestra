@@ -10,13 +10,14 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/oakestra/oakestra/installer/util/command"
-	"github.com/oakestra/oakestra/installer/util/download"
-	"github.com/oakestra/oakestra/installer/util/enact"
-	"github.com/oakestra/oakestra/installer/util/iotools"
+	"github.com/oakestra/oakestra/installer/internal/command"
+	"github.com/oakestra/oakestra/installer/internal/download"
+	"github.com/oakestra/oakestra/installer/internal/enact"
+	"github.com/oakestra/oakestra/installer/internal/iotools"
+	"github.com/oakestra/oakestra/installer/internal/pkgmanager"
 )
 
-func (i installer) installNvidiaCTK(ctx context.Context, osFamily OSFamily) error {
+func (i *Installer) installNvidiaCTK(ctx context.Context) error {
 	// nvidia-smi for standard GPUs, tegrastats for Jetson GPUs
 	if _, err := exec.LookPath("nvidia-smi"); err != nil {
 		if _, err := exec.LookPath("tegrastats"); err != nil {
@@ -26,46 +27,51 @@ func (i installer) installNvidiaCTK(ctx context.Context, osFamily OSFamily) erro
 	}
 
 	if _, err := exec.LookPath("nvidia-ctk"); err == nil {
-		plan := &enact.Plan{
+		plan := enact.Plan{
 			Info:  "Detected existing installation of NVIDIA Container Toolkit",
 			Goal:  "configure it",
-			Steps: getNvidiaCTKConfigureCommands(),
+			Steps: nvidiaCTKConfigureSteps(),
 		}
 
 		_, err := plan.Execute(ctx, i.logger, i.autoConfirm)
 		return err
 	}
 
-	if ready, err := i.ensureNvidiaCTKPrerequisites(ctx, osFamily); err != nil || !ready {
-		return err
+	distribution, err := pkgmanager.Detect()
+	if err != nil {
+		i.logger.WarnContext(ctx, "Could not identify the distribution for NVIDIA Container Toolkit installation", "err", err)
+		return nil
 	}
-
-	installSteps := getNvidiaCTKInstallCommands(osFamily)
+	osFamily := distribution.Family()
+	installSteps := nvidiaCTKInstallSteps(osFamily)
 	if installSteps == nil {
 		i.logger.InfoContext(ctx, "Automatic installation of NVIDIA Container Toolkit not supported for the current OS, skipping.")
 		return nil
 	}
 
-	plan := &enact.Plan{
+	if osFamily == pkgmanager.Apt {
+		ready, err := i.ensureGPG(ctx)
+		if err != nil || !ready {
+			return err
+		}
+	}
+
+	plan := enact.Plan{
 		Info:  "No existing installation of NVIDIA Container Toolkit was detected",
 		Goal:  "install it",
 		Steps: installSteps,
 	}
 
-	_, err := plan.Execute(ctx, i.logger, i.autoConfirm)
+	_, err = plan.Execute(ctx, i.logger, i.autoConfirm)
 	return err
 }
 
-func (i installer) ensureNvidiaCTKPrerequisites(ctx context.Context, osFamily OSFamily) (bool, error) {
-	if osFamily != Apt {
-		return true, nil
-	}
-
+func (i *Installer) ensureGPG(ctx context.Context) (bool, error) {
 	if _, err := exec.LookPath("gpg"); err == nil {
 		return true, nil
 	}
 
-	plan := &enact.Plan{
+	plan := enact.Plan{
 		Info: "Missing gpg command",
 		Goal: "install it",
 		Steps: []enact.Step{
@@ -83,7 +89,7 @@ func (i installer) ensureNvidiaCTKPrerequisites(ctx context.Context, osFamily OS
 	return plan.Execute(ctx, i.logger, i.autoConfirm)
 }
 
-func getNvidiaCTKConfigureCommands() []enact.Step {
+func nvidiaCTKConfigureSteps() []enact.Step {
 	return []enact.Step{
 		enact.CommandStep{
 			Command: "nvidia-ctk",
@@ -100,10 +106,10 @@ func getNvidiaCTKConfigureCommands() []enact.Step {
 	}
 }
 
-func getNvidiaCTKInstallCommands(osFamily OSFamily) []enact.Step {
+func nvidiaCTKInstallSteps(osFamily pkgmanager.OSFamily) []enact.Step {
 	var steps []enact.Step
 	switch osFamily {
-	case Apt:
+	case pkgmanager.Apt:
 		steps = []enact.Step{
 			enact.FuncStep{
 				Name: "Configure NVIDIA APT repository and signing key",
@@ -112,28 +118,32 @@ func getNvidiaCTKInstallCommands(osFamily OSFamily) []enact.Step {
 			enact.CommandStep{Command: "apt-get", Args: []string{"update"}},
 			enact.CommandStep{Command: "apt-get", Args: []string{"install", "-y", "nvidia-container-toolkit"}},
 		}
-	case Dnf:
+	case pkgmanager.Dnf:
 		steps = []enact.Step{
 			enact.FuncStep{
 				Name: "Download NVIDIA Toolkit repository",
-				Fn: func(ctx context.Context) error {
-					const repoPath = "/etc/yum.repos.d/nvidia-container-toolkit.repo"
-					if err := os.MkdirAll(filepath.Dir(repoPath), 0o755); err != nil {
-						return err
-					}
-					return download.GetFile(ctx,
-						"https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo",
-						repoPath,
-						0o644,
-					)
-				},
+				Fn:   configureNvidiaRPM,
 			},
 			enact.CommandStep{Command: "dnf", Args: []string{"install", "-y", "nvidia-container-toolkit"}},
 		}
 	default:
 		return nil
 	}
-	return append(steps, getNvidiaCTKConfigureCommands()...)
+
+	return append(steps, nvidiaCTKConfigureSteps()...)
+}
+
+func configureNvidiaRPM(ctx context.Context) error {
+	const repoPath = "/etc/yum.repos.d/nvidia-container-toolkit.repo"
+	if err := os.MkdirAll(filepath.Dir(repoPath), 0o755); err != nil {
+		return err
+	}
+
+	return download.GetFile(ctx,
+		"https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo",
+		repoPath,
+		0o644,
+	)
 }
 
 func configureNvidiaAPT(ctx context.Context) (err error) {
@@ -150,6 +160,7 @@ func configureNvidiaAPT(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+
 	keyring, err := command.RunCapturedWithInput(ctx, bytes.NewReader(publicKey), "gpg", "--batch", "--dearmor", "--output", "-")
 	if err != nil {
 		return fmt.Errorf("dearmor NVIDIA repository key: %w", err)
@@ -160,8 +171,10 @@ func configureNvidiaAPT(ctx context.Context) (err error) {
 		return err
 	}
 	content = strings.ReplaceAll(content, "deb https://", "deb [signed-by="+keyringPath+"] https://")
+
 	staged := iotools.NewStagedFiles()
 	defer func() { err = errors.Join(err, staged.Close()) }()
+
 	if err := staged.Prepare(ctx, keyringPath, 0o644, bytes.NewReader(keyring)); err != nil {
 		return err
 	}

@@ -29,6 +29,7 @@ func prepareFileInFs(ctx context.Context, fs afero.Fs, dstPath string, perm os.F
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+
 	file, err := afero.TempFile(fs, filepath.Dir(dstPath), ".oakestra-")
 	if err != nil {
 		return "", err
@@ -47,6 +48,7 @@ func prepareFileInFs(ctx context.Context, fs afero.Fs, dstPath string, perm os.F
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+
 	if err := fs.Chmod(tempPath, perm); err != nil {
 		return "", err
 	}

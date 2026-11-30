@@ -12,6 +12,7 @@ func RunForwarded(ctx context.Context, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
+
 	return commandError(ctx, cmd.Run())
 }
 
@@ -28,6 +29,7 @@ func RunCapturedWithInput(ctx context.Context, input io.Reader, name string, arg
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Stdin = input
 	cmd.Stderr = os.Stderr
+
 	output, err := cmd.Output()
 	return output, commandError(ctx, err)
 }

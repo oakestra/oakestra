@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/oakestra/oakestra/installer/util/prompt"
+	"github.com/oakestra/oakestra/installer/internal/prompt"
 )
 
 // Plan holds a series of steps to achieve a specific goal.
@@ -42,5 +42,6 @@ func (p Plan) Execute(ctx context.Context, logger *slog.Logger, autoConfirm bool
 			return true, fmt.Errorf("failed during step %q: %w", step.Description(), err)
 		}
 	}
+
 	return true, nil
 }

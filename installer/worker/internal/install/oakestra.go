@@ -8,70 +8,132 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"charm.land/huh/v2"
-	"github.com/oakestra/oakestra/installer/util/download"
-	"github.com/oakestra/oakestra/installer/util/iotools"
-	"github.com/oakestra/oakestra/installer/util/prompt"
+	"github.com/oakestra/oakestra/installer/internal/download"
+	"github.com/oakestra/oakestra/installer/internal/iotools"
+	"github.com/oakestra/oakestra/installer/internal/prompt"
+	"github.com/oakestra/oakestra/installer/internal/release"
+	"github.com/oakestra/oakestra/installer/internal/systemd"
 )
 
 const netManagerConfigDir = "/etc/netmanager"
 
-func (i installer) installFirstParty(ctx context.Context, version string) (bool, error) {
-	var nodeArchivePath, netArchivePath string
-	source := "remote"
+type archiveSource int
+
+const (
+	gitHubArchives archiveSource = iota
+	localArchives
+)
+
+type workerArchives struct {
+	source          archiveSource
+	version         string
+	nodeArchivePath string
+	netArchivePath  string
+}
+
+func (i *Installer) selectWorkerArchives(ctx context.Context, version string) (*workerArchives, error) {
+	archives := workerArchives{source: gitHubArchives}
 	if !i.autoConfirm {
-		confirmed, err := selectArchives(ctx, version, &source, &nodeArchivePath, &netArchivePath)
+		source, err := selectArchiveSource(ctx)
+		if err != nil {
+			return nil, err
+		}
+		archives.source = source
+	}
+
+	if archives.source == localArchives {
+		confirmed, err := selectLocalArchives(ctx, &archives.nodeArchivePath, &archives.netArchivePath)
 		if err != nil || !confirmed {
-			return false, err
+			return nil, err
+		}
+		return &archives, nil
+	}
+
+	tag, err := resolveReleaseVersion(ctx, version, i.autoConfirm)
+	if err != nil {
+		return nil, err
+	}
+	archives.version = tag
+
+	if !i.autoConfirm {
+		confirmed, err := prompt.Confirm(ctx, fmt.Sprintf("Use Oakestra release %s for this worker?", tag))
+		if err != nil || !confirmed {
+			return nil, err
+		}
+	}
+	return &archives, nil
+}
+
+func selectArchiveSource(ctx context.Context) (archiveSource, error) {
+	source := gitHubArchives
+	form := huh.NewForm(huh.NewGroup(huh.NewSelect[archiveSource]().
+		Title("Installation source").
+		Options(
+			huh.NewOption("Download GitHub release", gitHubArchives),
+			huh.NewOption("Provide local archives", localArchives),
+		).
+		Value(&source)))
+	if err := prompt.RunForm(ctx, form); err != nil {
+		return source, fmt.Errorf("select worker archive source: %w", err)
+	}
+
+	return source, nil
+}
+
+func resolveReleaseVersion(ctx context.Context, version string, autoConfirm bool) (string, error) {
+	version = strings.TrimSpace(version)
+	if version == "" && !autoConfirm {
+		form := huh.NewForm(huh.NewGroup(huh.NewInput().
+			Title("Oakestra release tag or alias").
+			Placeholder(release.Latest).
+			Value(&version)))
+		if err := prompt.RunForm(ctx, form); err != nil {
+			return "", err
 		}
 	}
 
-	for _, dir := range []string{"/bin", "/etc/systemd/system", netManagerConfigDir, "/var/log/oakestra"} {
+	tag, err := release.ResolveVersion(ctx, version)
+	if err != nil {
+		return "", fmt.Errorf("resolve Oakestra version: %w", err)
+	}
+	return tag, nil
+}
+
+func (i *Installer) installFirstParty(ctx context.Context, archives workerArchives) error {
+	for _, dir := range []string{"/bin", workerUnitDir, netManagerConfigDir, "/var/log/oakestra"} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return false, fmt.Errorf("create worker directory %q: %w", dir, err)
+			return fmt.Errorf("create worker directory %q: %w", dir, err)
 		}
 	}
 
-	if source == "remote" {
+	if archives.source == gitHubArchives {
 		tempDir, err := iotools.CreateLargeTempDir("worker")
 		if err != nil {
-			return false, err
+			return err
 		}
 		defer iotools.RemoveAllOrWarn(i.logger, tempDir)
 
-		nodeArchivePath, netArchivePath, err = i.downloadArchives(ctx, version, tempDir)
+		archives.nodeArchivePath, archives.netArchivePath, err = i.downloadArchives(ctx, archives.version, tempDir)
 		if err != nil {
-			return false, err
+			return err
 		}
 	}
 
 	i.logger.InfoContext(ctx, "Installing Oakestra worker binaries and services")
-	if err := installArchives(ctx, nodeArchivePath, netArchivePath); err != nil {
-		return false, err
-	}
-	return true, nil
+	return installArchives(ctx, archives.nodeArchivePath, archives.netArchivePath)
 }
 
-func selectArchives(ctx context.Context, version string, source, nodeArchivePath, netArchivePath *string) (bool, error) {
+func selectLocalArchives(ctx context.Context, nodeArchivePath, netArchivePath *string) (bool, error) {
 	currentDir, err := os.Getwd()
 	if err != nil {
 		return false, fmt.Errorf("determine initial archive directory: %w", err)
 	}
 
-	releaseLabel := "Download GitHub release"
-	if version != "" {
-		releaseLabel += " " + version
-	}
 	confirmed := true
 	form := huh.NewForm(
-		huh.NewGroup(huh.NewSelect[string]().
-			Title("Installation source").
-			Options(
-				huh.NewOption(releaseLabel, "remote"),
-				huh.NewOption("Provide local archives", "local"),
-			).
-			Value(source)),
 		huh.NewGroup(
 			huh.NewFilePicker().
 				Title("NodeEngine archive").
@@ -85,55 +147,31 @@ func selectArchives(ctx context.Context, version string, source, nodeArchivePath
 				Validate(huh.ValidateNotEmpty()).
 				CurrentDirectory(currentDir).
 				Value(netArchivePath),
-		).WithHideFunc(func() bool { return *source != "local" }),
+		),
 		huh.NewGroup(huh.NewConfirm().
-			Title("Proceed with installation?").
+			Title("Use the selected archives for this worker?").
 			Value(&confirmed)),
 	)
 	if err := prompt.RunForm(ctx, form); err != nil {
 		return false, fmt.Errorf("select worker archives: %w", err)
 	}
+
 	return confirmed, nil
 }
 
-func resolveOakestraVersion(ctx context.Context, version string) (string, error) {
-	const baseURL = "https://raw.githubusercontent.com/oakestra/oakestra/"
-	var ref, prefix string
-	switch version {
-	case "":
-		ref = "main"
-	case "alpha":
-		ref, prefix = "develop", "alpha-"
-	default:
-		return version, nil
-	}
+func (i *Installer) downloadArchives(ctx context.Context, version, tempDir string) (string, string, error) {
+	tag := url.PathEscape(version)
 
-	release, err := download.GetText(ctx, baseURL+ref+"/version.txt")
-	if err != nil {
-		return "", err
-	}
-	if release == "" {
-		return "", errors.New("Oakestra version file is empty")
-	}
-	return prefix + release, nil
-}
-
-func (i installer) downloadArchives(ctx context.Context, version, tempDir string) (string, string, error) {
-	resolvedVersion, err := resolveOakestraVersion(ctx, version)
-	if err != nil {
-		return "", "", fmt.Errorf("resolve Oakestra version: %w", err)
-	}
-	tag := url.PathEscape(resolvedVersion)
 	nodeArchivePath := filepath.Join(tempDir, "NodeEngine.tar.gz")
-	netArchivePath := filepath.Join(tempDir, "NetManager.tar.gz")
 	nodeURL := fmt.Sprintf("https://github.com/oakestra/oakestra/releases/download/%s/NodeEngine_%s.tar.gz", tag, runtime.GOARCH)
-	netURL := fmt.Sprintf("https://github.com/oakestra/oakestra-net/releases/download/%s/NetManager_%s.tar.gz", tag, runtime.GOARCH)
-
-	i.logger.InfoContext(ctx, "Downloading NodeEngine", "version", resolvedVersion)
+	i.logger.InfoContext(ctx, "Downloading NodeEngine", "version", version)
 	if err := download.GetFile(ctx, nodeURL, nodeArchivePath, 0o644); err != nil {
 		return "", "", fmt.Errorf("download NodeEngine: %w", err)
 	}
-	i.logger.InfoContext(ctx, "Downloading NetManager", "version", resolvedVersion)
+
+	netArchivePath := filepath.Join(tempDir, "NetManager.tar.gz")
+	netURL := fmt.Sprintf("https://github.com/oakestra/oakestra-net/releases/download/%s/NetManager_%s.tar.gz", tag, runtime.GOARCH)
+	i.logger.InfoContext(ctx, "Downloading NetManager", "version", version)
 	if err := download.GetFile(ctx, netURL, netArchivePath, 0o644); err != nil {
 		return "", "", fmt.Errorf("download NetManager: %w", err)
 	}
@@ -145,19 +183,21 @@ func installArchives(ctx context.Context, nodeArchivePath, netArchivePath string
 	if err != nil {
 		return err
 	}
+
 	staged := iotools.NewStagedFiles()
 	defer func() { err = errors.Join(err, staged.Close()) }()
 
 	if err := staged.StageTarGzip(ctx, nodeArchivePath,
 		iotools.ExactTarTarget{TarName: "NodeEngine", DstPath: "/bin/NodeEngine", DstPerm: 0o755},
 		iotools.ExactTarTarget{TarName: "nodeengined", DstPath: "/bin/nodeengined", DstPerm: 0o755},
-		iotools.ExactTarTarget{TarName: "nodeengine.service", DstPath: "/etc/systemd/system/nodeengine.service", DstPerm: 0o644},
+		iotools.ExactTarTarget{TarName: nodeEngineUnit, DstPath: nodeEngineUnitPath, DstPerm: 0o644},
 	); err != nil {
 		return err
 	}
+
 	netTargets := append([]iotools.TarTarget{
 		iotools.ExactTarTarget{TarName: "NetManager", DstPath: "/bin/NetManager", DstPerm: 0o755},
-		iotools.ExactTarTarget{TarName: "netmanager.service", DstPath: "/etc/systemd/system/netmanager.service", DstPerm: 0o644},
+		iotools.ExactTarTarget{TarName: netManagerUnit, DstPath: netManagerUnitPath, DstPerm: 0o644},
 	}, configTargets...)
 	if err := staged.StageTarGzip(ctx, netArchivePath, netTargets...); err != nil {
 		return err
@@ -169,7 +209,8 @@ func installArchives(ctx context.Context, nodeArchivePath, netArchivePath string
 	if err := staged.Commit(ctx); err != nil {
 		return err
 	}
-	return reloadSystemdUnits(ctx)
+
+	return systemd.Reload(ctx)
 }
 
 func netManagerConfigTargets() ([]iotools.TarTarget, error) {

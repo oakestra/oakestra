@@ -3,103 +3,115 @@ package install
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
-	"github.com/oakestra/oakestra/installer/util/command"
-	"github.com/oakestra/oakestra/installer/util/elevate"
-	"github.com/oakestra/oakestra/installer/util/prompt"
+	"github.com/oakestra/oakestra/installer/internal/command"
+	"github.com/oakestra/oakestra/installer/internal/elevate"
+	"github.com/oakestra/oakestra/installer/internal/prompt"
 )
 
-type installer struct {
+type Options struct {
+	Version     string
+	ClusterAddr string
+}
+
+// Installer holds the logger and confirmation mode for a worker installation.
+type Installer struct {
 	logger      *slog.Logger
 	autoConfirm bool
 }
 
-// Run installs the worker components and optionally starts their services.
-func Run(ctx context.Context, logger *slog.Logger, version, clusterAddr string, autoConfirm bool) error {
-	var address clusterAddress
-	if strings.TrimSpace(clusterAddr) != "" {
-		var err error
-		address, err = parseClusterAddress(clusterAddr)
-		if err != nil {
-			return err
-		}
-	} else if autoConfirm {
-		return errors.New("--cluster-addr is required with --yes")
-	}
+// NewInstaller creates a worker installer with the given logger and confirmation mode.
+func NewInstaller(logger *slog.Logger, autoConfirm bool) *Installer {
+	return &Installer{logger: logger, autoConfirm: autoConfirm}
+}
 
+// Run installs the worker components and optionally starts their services.
+func (i *Installer) Run(ctx context.Context, options Options) error {
 	if err := checkPrerequisites(); err != nil {
 		return err
 	}
-	if !autoConfirm && !prompt.PromptAvailable() {
+	if !i.autoConfirm && !prompt.PromptAvailable() {
 		return errors.New("worker installation needs a terminal for confirmations; pass --yes to install non-interactively")
 	}
 
-	if err := elevate.RequireRoot(ctx, logger, autoConfirm); err != nil {
+	if err := elevate.RequireRoot(ctx, i.logger, i.autoConfirm); err != nil {
 		return err
 	}
-	worker := installer{logger: logger, autoConfirm: autoConfirm}
-	var selectedCluster clusterProbe
-	if address.host != "" {
-		var err error
-		selectedCluster, err = probeDirectCluster(ctx, address)
+
+	clusterAddr := strings.TrimSpace(options.ClusterAddr)
+	if clusterAddr == "" && i.autoConfirm {
+		return errors.New("--cluster-addr is required with --yes")
+	}
+
+	var address clusterAddress
+	if clusterAddr != "" {
+		parsed, err := parseClusterAddress(clusterAddr)
 		if err != nil {
-			return err
+			return fmt.Errorf("invalid --cluster-addr: %w", err)
 		}
+		address = parsed
 	}
 
-	osFamily := detectOSFamily()
-	if osFamily == Unknown {
-		logger.WarnContext(ctx, "Distribution is unsupported for automatic NVIDIA Container Toolkit installation")
+	archives, err := i.selectWorkerArchives(ctx, options.Version)
+	if err != nil {
+		return err
+	}
+	if archives == nil {
+		i.logger.InfoContext(ctx, "Worker installation declined")
+		return nil
 	}
 
-	containerdReady, err := worker.installContainerd(ctx)
+	selectedCluster, err := i.resolveCluster(ctx, address)
+	if err != nil {
+		return err
+	}
+
+	if err := i.installRuntime(ctx); err != nil {
+		return err
+	}
+	if err := i.installFirstParty(ctx, *archives); err != nil {
+		return err
+	}
+
+	if err := i.configureCluster(ctx, selectedCluster); err != nil {
+		return err
+	}
+	if err := i.startWorker(ctx); err != nil {
+		return err
+	}
+
+	i.logger.InfoContext(ctx, "Oakestra worker installed")
+	return nil
+}
+
+func (i *Installer) installRuntime(ctx context.Context) error {
+	containerdReady, err := i.installContainerd(ctx)
 	if err != nil {
 		return err
 	}
 	if !containerdReady {
-		logger.WarnContext(ctx, "Containerd is unavailable. Install and enable it before using the containerd runtime")
-	} else if err := worker.installNvidiaCTK(ctx, osFamily); err != nil {
-		return err
-	}
-	workerReady, err := worker.installFirstParty(ctx, version)
-	if err != nil {
-		return err
-	}
-	if !workerReady {
-		logger.WarnContext(ctx, "Oakestra worker was not installed")
+		i.logger.WarnContext(ctx, "Containerd is unavailable. Install and enable it before using the containerd runtime")
 		return nil
 	}
 
-	if address.host == "" {
-		selectedCluster, err = worker.selectCluster(ctx)
-	}
-	if err == nil {
-		err = worker.configureCluster(ctx, selectedCluster)
-	}
-	if err != nil {
-		if autoConfirm || errors.Is(err, context.Canceled) {
-			return err
-		}
-		logger.WarnContext(ctx, "Failed to configure worker cluster", "err", err)
-	}
-	if err := worker.startWorker(ctx); err != nil {
-		if command.IsContextError(err) {
-			return err
-		}
-		logger.WarnContext(ctx, "Failed to start worker", "err", err)
-	}
-	logger.InfoContext(ctx, "Oakestra worker installed")
-	return nil
+	return i.installNvidiaCTK(ctx)
 }
 
-func (i installer) startWorker(ctx context.Context) error {
+func (i *Installer) startWorker(ctx context.Context) error {
 	if !i.autoConfirm {
 		confirmed, err := prompt.Confirm(ctx, "Start the worker node now?")
 		if err != nil || !confirmed {
 			return err
 		}
 	}
-	return startSystemdUnits(ctx)
+
+	err := startSystemdUnits(ctx)
+	if err == nil || command.IsContextError(err) {
+		return err
+	}
+	i.logger.WarnContext(ctx, "Failed to start worker", "err", err)
+	return nil
 }

@@ -9,20 +9,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/oakestra/oakestra/installer/util/iotools"
+	"github.com/oakestra/oakestra/installer/internal/iotools"
 	"github.com/spf13/afero"
 )
 
-const (
-	defaultFileTimeout = 10 * time.Minute
-	defaultBodyTimeout = 30 * time.Second
-)
+const defaultTimeout = 10 * time.Minute
 
-func withDefaultTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+func withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
 	if _, hasDeadline := ctx.Deadline(); hasDeadline {
 		return ctx, func() {}
 	}
-	return context.WithTimeout(ctx, timeout)
+	return context.WithTimeout(ctx, defaultTimeout)
 }
 
 func getResponse(ctx context.Context, url string) (*http.Response, error) {
@@ -30,26 +27,29 @@ func getResponse(ctx context.Context, url string) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		return nil, err
 	}
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		defer func() { _ = response.Body.Close() }()
-		body, _ := io.ReadAll(io.LimitReader(response.Body, 10*1024))
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		preview := strings.TrimSpace(string(body))
-		if len(preview) > 100 {
-			preview = preview[:100] + "..."
-		}
-		if preview != "" {
-			return nil, fmt.Errorf("GET %s returned %s: %q", url, response.Status, preview)
-		}
-		return nil, fmt.Errorf("GET %s returned %s", url, response.Status)
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		return response, nil
 	}
-	return response, nil
+
+	defer func() { _ = response.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 10*1024))
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	preview := strings.TrimSpace(string(body))
+	if len(preview) > 100 {
+		preview = preview[:100] + "..."
+	}
+	if preview != "" {
+		return nil, fmt.Errorf("GET %s returned %s: %q", url, response.Status, preview)
+	}
+	return nil, fmt.Errorf("GET %s returned %s", url, response.Status)
 }
 
 func GetFile(ctx context.Context, url, dstPath string, perm os.FileMode) error {
@@ -57,7 +57,7 @@ func GetFile(ctx context.Context, url, dstPath string, perm os.FileMode) error {
 }
 
 func GetFileInFs(ctx context.Context, fs afero.Fs, url, dstPath string, perm os.FileMode) error {
-	ctx, cancel := withDefaultTimeout(ctx, defaultFileTimeout)
+	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 
 	response, err := getResponse(ctx, url)
@@ -65,11 +65,12 @@ func GetFileInFs(ctx context.Context, fs afero.Fs, url, dstPath string, perm os.
 		return err
 	}
 	defer func() { _ = response.Body.Close() }()
+
 	return iotools.WriteFileAtomicInFs(ctx, fs, dstPath, perm, response.Body)
 }
 
 func GetBytes(ctx context.Context, url string) ([]byte, error) {
-	ctx, cancel := withDefaultTimeout(ctx, defaultBodyTimeout)
+	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 
 	response, err := getResponse(ctx, url)
@@ -77,6 +78,7 @@ func GetBytes(ctx context.Context, url string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
+
 	return io.ReadAll(response.Body)
 }
 
@@ -85,5 +87,6 @@ func GetText(ctx context.Context, url string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+
 	return strings.TrimSpace(string(data)), nil
 }

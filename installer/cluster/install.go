@@ -1,13 +1,15 @@
 package cluster
 
 import (
-	"errors"
+	"context"
 	"log/slog"
+
+	"github.com/oakestra/oakestra/installer/cluster/internal/install"
 )
 
-// Install is the entry point for cluster orchestrator installation.
-func Install(logger *slog.Logger) error {
-	const message = "cluster installation is not yet implemented"
-	logger.Error(message)
-	return errors.New(message)
+type Options = install.Options
+
+// Install installs and starts the Cluster Orchestrator on the current machine.
+func Install(ctx context.Context, logger *slog.Logger, options Options, autoConfirm bool) error {
+	return install.NewInstaller(logger, autoConfirm).Run(ctx, options)
 }

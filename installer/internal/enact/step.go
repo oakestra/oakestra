@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/oakestra/oakestra/installer/util/command"
+	"github.com/oakestra/oakestra/installer/internal/command"
 )
 
 // Step is a single change made by an installation plan.
