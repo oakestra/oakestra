@@ -969,7 +969,16 @@ components:
           type: number
           format: double
         gpu_percent:
-          type: integer
+          type: number
+          format: double
+        vram:
+          type: number
+          format: double
+        gpu_vram_free:
+          type: array
+          items:
+            type: number
+            format: double
         aggregation_per_architecture:
           type: object
           additionalProperties: true

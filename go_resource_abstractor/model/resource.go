@@ -2,7 +2,7 @@ package model
 
 // Resource is a candidate resource: a worker node at cluster level, a whole
 // cluster at root level. Unknown fields are stored and returned verbatim, in
-// Extra. vram, vram_percent, gpu_temp and gpu_drivers, for instance, are
+// Extra. vram_percent, gpu_temp and gpu_drivers, for instance, are
 // canonical fields the store always projects but openapi.yaml doesn't type,
 // so they land here.
 //
@@ -33,7 +33,9 @@ type Resource struct {
 	VGPUs                      *int64         `bson:"vgpus,omitempty"                        json:"vgpus,omitempty"`
 	CPUPercent                 *float64       `bson:"cpu_percent,omitempty"                  json:"cpu_percent,omitempty"`
 	MemoryPercent              *float64       `bson:"memory_percent,omitempty"               json:"memory_percent,omitempty"`
-	GPUPercent                 *int64         `bson:"gpu_percent,omitempty"                  json:"gpu_percent,omitempty"`
+	GPUPercent                 *float64       `bson:"gpu_percent,omitempty"                  json:"gpu_percent,omitempty"`
+	VRAM                       *float64       `bson:"vram,omitempty"                         json:"vram,omitempty"`
+	GPUVRAMFree                *[]float64     `bson:"gpu_vram_free,omitempty"                json:"gpu_vram_free,omitempty"`
 	AggregationPerArchitecture map[string]any `bson:"aggregation_per_architecture,omitempty" json:"aggregation_per_architecture,omitempty"`
 
 	// Virtualization, SupportedAddons and CSIDrivers are three of many
@@ -77,6 +79,8 @@ func (r Resource) MarshalJSON() ([]byte, error) {
 	encodePtr(e, "cpu_percent", r.CPUPercent)
 	encodePtr(e, "memory_percent", r.MemoryPercent)
 	encodePtr(e, "gpu_percent", r.GPUPercent)
+	encodePtr(e, "vram", r.VRAM)
+	encodePtr(e, "gpu_vram_free", r.GPUVRAMFree)
 	encodeMap(e, "aggregation_per_architecture", r.AggregationPerArchitecture)
 	encodePtr(e, "virtualization", r.Virtualization)
 	encodePtr(e, "supported_addons", r.SupportedAddons)
@@ -109,6 +113,8 @@ func (r *Resource) UnmarshalJSON(data []byte) error {
 	decodePtr(d, "cpu_percent", &r.CPUPercent)
 	decodePtr(d, "memory_percent", &r.MemoryPercent)
 	decodePtr(d, "gpu_percent", &r.GPUPercent)
+	decodePtr(d, "vram", &r.VRAM)
+	decodePtr(d, "gpu_vram_free", &r.GPUVRAMFree)
 	decodeAnyMap(d, "aggregation_per_architecture", &r.AggregationPerArchitecture)
 	decodePtr(d, "virtualization", &r.Virtualization)
 	decodePtr(d, "supported_addons", &r.SupportedAddons)
@@ -142,6 +148,8 @@ func (r Resource) MarshalBSON() ([]byte, error) {
 	encodeBSONPtr(e, "cpu_percent", r.CPUPercent)
 	encodeBSONPtr(e, "memory_percent", r.MemoryPercent)
 	encodeBSONPtr(e, "gpu_percent", r.GPUPercent)
+	encodeBSONPtr(e, "vram", r.VRAM)
+	encodeBSONPtr(e, "gpu_vram_free", r.GPUVRAMFree)
 	encodeBSONMap(e, "aggregation_per_architecture", r.AggregationPerArchitecture)
 	encodeBSONPtr(e, "virtualization", r.Virtualization)
 	encodeBSONPtr(e, "supported_addons", r.SupportedAddons)

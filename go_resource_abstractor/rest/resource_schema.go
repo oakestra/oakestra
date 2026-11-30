@@ -72,11 +72,12 @@ func (k jsonKind) matches(v any) bool {
 
 // resourceFieldSpec describes one ResourceSchema field: its JSON shape,
 // whether it's declared allow_none=True, and (for kindList fields) whether
-// its elements must themselves be strings.
+// its elements must themselves be strings or numbers.
 type resourceFieldSpec struct {
 	kind           jsonKind
 	nullable       bool
 	stringElements bool // only meaningful when kind == kindList
+	floatElements  bool // only meaningful when kind == kindList
 }
 
 // resourceFields covers ResourceSchema field by field: JSON shape,
@@ -85,8 +86,8 @@ type resourceFieldSpec struct {
 //
 // Every field defaults to rejecting an explicit null; only virtualization,
 // supported_addons and csi_drivers allow it. virtualization and
-// supported_addons require string elements; csi_drivers elements are left
-// unvalidated.
+// supported_addons require string elements, gpu_vram_free requires numeric
+// elements; csi_drivers elements are left unvalidated.
 var resourceFields = map[string]resourceFieldSpec{
 	"_id":                          {kind: kindString},
 	"candidate_name":               {kind: kindString},
@@ -98,10 +99,12 @@ var resourceFields = map[string]resourceFieldSpec{
 	"memory":                       {kind: kindInteger},
 	"vcpus":                        {kind: kindInteger},
 	"vgpus":                        {kind: kindInteger},
+	"vram":                         {kind: kindFloat},
+	"gpu_vram_free":                {kind: kindList, floatElements: true},
 	"cpu_percent":                  {kind: kindFloat},
 	"aggregation_per_architecture": {kind: kindDict},
 	"memory_percent":               {kind: kindFloat},
-	"gpu_percent":                  {kind: kindInteger},
+	"gpu_percent":                  {kind: kindFloat},
 	"virtualization":               {kind: kindList, nullable: true, stringElements: true},
 	"supported_addons":             {kind: kindList, nullable: true, stringElements: true},
 	"csi_drivers":                  {kind: kindList, nullable: true},
@@ -162,6 +165,19 @@ func validateResourceFields(data map[string]any) *validationError {
 				if _, ok := elem.(string); !ok {
 					return &validationError{Field: key, Message: fmt.Sprintf("field %q must be a list of strings", key)}
 				}
+			}
+
+		case spec.kind == kindList && spec.floatElements:
+			list, isList := v.([]any)
+			if !isList {
+				return &validationError{Field: key, Message: fmt.Sprintf("field %q must be a %s", key, spec.kind)}
+			}
+			for i, elem := range list {
+				f, ok := toFloat64(elem)
+				if !ok {
+					return &validationError{Field: key, Message: fmt.Sprintf("field %q must be a list of numbers", key)}
+				}
+				list[i] = f
 			}
 
 		default:

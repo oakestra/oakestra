@@ -152,6 +152,42 @@ func TestCreateResourceAcceptsStringListElements(t *testing.T) {
 	}
 }
 
+// gpu_vram_free is declared List(fields.Float()), so non-numeric elements
+// are rejected and fractional per-GPU values must survive unchanged; the
+// scheduler compares them against a job's vram requirement.
+func TestCreateResourceRejectsNonNumericGpuVramFreeElement(t *testing.T) {
+	rec := doRequest(t, http.MethodPost, "/api/v1/resources/", map[string]any{
+		"candidate_name": uniqueName("bad-vram-free"),
+		"gpu_vram_free":  []any{8.5, "lots"},
+	})
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Errorf("status = %d, want 422: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCreateResourceKeepsFractionalGpuFields(t *testing.T) {
+	rec := doRequest(t, http.MethodPost, "/api/v1/resources/", map[string]any{
+		"candidate_name": uniqueName("gpu-floats"),
+		"gpu_percent":    37.5,
+		"vram":           24.5,
+		"gpu_vram_free":  []any{8.25, 16},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", rec.Code, rec.Body.String())
+	}
+	created := decodeJSON[map[string]any](t, rec)
+	if created["gpu_percent"] != 37.5 {
+		t.Errorf("gpu_percent = %v, want 37.5", created["gpu_percent"])
+	}
+	if created["vram"] != 24.5 {
+		t.Errorf("vram = %v, want 24.5", created["vram"])
+	}
+	free, _ := created["gpu_vram_free"].([]any)
+	if len(free) != 2 || free[0] != 8.25 || free[1] != float64(16) {
+		t.Errorf("gpu_vram_free = %v, want [8.25 16]", created["gpu_vram_free"])
+	}
+}
+
 // csi_drivers is declared List(fields.Raw()), not List(fields.String()),
 // so its elements aren't held to the string-only rule that applies to
 // virtualization and supported_addons.

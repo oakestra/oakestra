@@ -213,11 +213,12 @@ type Resource struct {
 	CandidateName              *string                 `json:"candidate_name,omitempty"`
 
 	// CpuHistory Most recent 100 cpu samples, appended server-side.
-	CpuHistory *[]HistorySample `json:"cpu_history,omitempty"`
-	CpuPercent *float64         `json:"cpu_percent,omitempty"`
-	CsiDrivers *[]interface{}   `json:"csi_drivers,omitempty"`
-	GpuPercent *int             `json:"gpu_percent,omitempty"`
-	Ip         *string          `json:"ip,omitempty"`
+	CpuHistory  *[]HistorySample `json:"cpu_history,omitempty"`
+	CpuPercent  *float64         `json:"cpu_percent,omitempty"`
+	CsiDrivers  *[]interface{}   `json:"csi_drivers,omitempty"`
+	GpuPercent  *float64         `json:"gpu_percent,omitempty"`
+	GpuVramFree *[]float64       `json:"gpu_vram_free,omitempty"`
+	Ip          *string          `json:"ip,omitempty"`
 
 	// LastModifiedTimestamp Unix seconds, refreshed server-side on every usage report.
 	LastModifiedTimestamp *float64 `json:"last_modified_timestamp,omitempty"`
@@ -231,6 +232,7 @@ type Resource struct {
 	Vcpus                *int                   `json:"vcpus,omitempty"`
 	Vgpus                *int                   `json:"vgpus,omitempty"`
 	Virtualization       *[]string              `json:"virtualization,omitempty"`
+	Vram                 *float64               `json:"vram,omitempty"`
 	AdditionalProperties map[string]interface{} `json:"-"`
 }
 
@@ -1136,6 +1138,14 @@ func (a *Resource) UnmarshalJSON(b []byte) error {
 		delete(object, "gpu_percent")
 	}
 
+	if raw, found := object["gpu_vram_free"]; found {
+		err = json.Unmarshal(raw, &a.GpuVramFree)
+		if err != nil {
+			return fmt.Errorf("error reading 'gpu_vram_free': %w", err)
+		}
+		delete(object, "gpu_vram_free")
+	}
+
 	if raw, found := object["ip"]; found {
 		err = json.Unmarshal(raw, &a.Ip)
 		if err != nil {
@@ -1214,6 +1224,14 @@ func (a *Resource) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("error reading 'virtualization': %w", err)
 		}
 		delete(object, "virtualization")
+	}
+
+	if raw, found := object["vram"]; found {
+		err = json.Unmarshal(raw, &a.Vram)
+		if err != nil {
+			return fmt.Errorf("error reading 'vram': %w", err)
+		}
+		delete(object, "vram")
 	}
 
 	if len(object) != 0 {
@@ -1312,6 +1330,13 @@ func (a Resource) MarshalJSON() ([]byte, error) {
 		}
 	}
 
+	if a.GpuVramFree != nil {
+		object["gpu_vram_free"], err = json.Marshal(a.GpuVramFree)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'gpu_vram_free': %w", err)
+		}
+	}
+
 	if a.Ip != nil {
 		object["ip"], err = json.Marshal(a.Ip)
 		if err != nil {
@@ -1379,6 +1404,13 @@ func (a Resource) MarshalJSON() ([]byte, error) {
 		object["virtualization"], err = json.Marshal(a.Virtualization)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'virtualization': %w", err)
+		}
+	}
+
+	if a.Vram != nil {
+		object["vram"], err = json.Marshal(a.Vram)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'vram': %w", err)
 		}
 	}
 

@@ -27,9 +27,10 @@ const (
 // canonicalResourceFields are the fields always projected by FindCandidates.
 var canonicalResourceFields = []string{
 	"_id", "cpu_percent", "vcpus", "memory_percent", "vram", "vram_percent",
-	"gpu_temp", "gpu_drivers", "gpu_percent", "vgpus", "memory", "virtualization",
-	"supported_addons", "active_nodes", "ip", "port", "candidate_location",
-	"candidate_name", "cpu_history", "memory_history", "csi_drivers",
+	"gpu_temp", "gpu_drivers", "gpu_vram_free", "gpu_percent", "vgpus", "memory",
+	"virtualization", "supported_addons", "active_nodes", "ip", "port",
+	"candidate_location", "candidate_name", "cpu_history", "memory_history",
+	"csi_drivers",
 }
 
 // canonicalProjection is the $project stage built once from
