@@ -47,7 +47,7 @@ func StageProjectFiles(ctx context.Context, logger *slog.Logger, staged *iotools
 	defer iotools.RemoveAllOrWarn(logger, tempDir)
 
 	archivePath := filepath.Join(tempDir, "oakestra.tar.gz")
-	archiveURL := "https://codeload.github.com/oakestra/oakestra/tar.gz/refs/tags/" + version
+	archiveURL := "https://github.com/oakestra/oakestra/archive/refs/tags/" + version + ".tar.gz"
 	if err := download.GetFile(ctx, archiveURL, archivePath, 0o644); err != nil {
 		return fmt.Errorf("download Oakestra release %s: %w", version, err)
 	}
