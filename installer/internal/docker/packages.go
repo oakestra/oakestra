@@ -43,12 +43,14 @@ func installSteps(packages []string) ([]enact.Step, error) {
 		return nil, err
 	}
 
-	switch distribution.ID {
-	case "debian", "ubuntu":
-		return aptInstallSteps(distribution.ID, distribution.Codename, packages)
-	case "fedora":
+	switch distribution.OS {
+	case pkgmanager.Debian:
+		return aptInstallSteps("debian", distribution.Codename, packages)
+	case pkgmanager.Ubuntu:
+		return aptInstallSteps("ubuntu", distribution.Codename, packages)
+	case pkgmanager.Fedora:
 		return fedoraInstallSteps(packages), nil
 	default:
-		return nil, fmt.Errorf("automatic Docker installation is unsupported on %q; install these packages first: %s", distribution.ID, strings.Join(packages, ", "))
+		return nil, fmt.Errorf("automatic Docker installation is unsupported on this distribution. Install %s manually", strings.Join(packages, ", "))
 	}
 }

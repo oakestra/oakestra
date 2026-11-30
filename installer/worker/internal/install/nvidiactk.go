@@ -42,27 +42,46 @@ func (i *Installer) installNvidiaCTK(ctx context.Context) error {
 		i.logger.WarnContext(ctx, "Could not identify the distribution for NVIDIA Container Toolkit installation", "err", err)
 		return nil
 	}
-	osFamily := distribution.Family()
-	installSteps := nvidiaCTKInstallSteps(osFamily)
-	if installSteps == nil {
-		i.logger.InfoContext(ctx, "Automatic installation of NVIDIA Container Toolkit not supported for the current OS, skipping.")
-		return nil
-	}
+	return i.installNvidiaCTKPackages(ctx, distribution.OS)
+}
 
-	if osFamily == pkgmanager.Apt {
+func (i *Installer) installNvidiaCTKPackages(ctx context.Context, osID pkgmanager.OS) error {
+	var steps []enact.Step
+	switch osID {
+	case pkgmanager.Debian, pkgmanager.Ubuntu:
 		ready, err := i.ensureGPG(ctx)
 		if err != nil || !ready {
 			return err
 		}
+
+		steps = []enact.Step{
+			enact.FuncStep{
+				Name: "Configure NVIDIA APT repository and signing key",
+				Fn:   configureNvidiaAPT,
+			},
+			enact.CommandStep{Command: "apt-get", Args: []string{"update"}},
+			enact.CommandStep{Command: "apt-get", Args: []string{"install", "-y", "nvidia-container-toolkit"}},
+		}
+	case pkgmanager.Fedora, pkgmanager.CentOS, pkgmanager.RHEL:
+		steps = []enact.Step{
+			enact.FuncStep{
+				Name: "Download NVIDIA Toolkit repository",
+				Fn:   configureNvidiaRPM,
+			},
+			enact.CommandStep{Command: "dnf", Args: []string{"install", "-y", "nvidia-container-toolkit"}},
+		}
+	default:
+		i.logger.InfoContext(ctx, "Automatic installation of NVIDIA Container Toolkit not supported for the current OS, skipping.")
+		return nil
 	}
 
 	plan := enact.Plan{
 		Info:  "No existing installation of NVIDIA Container Toolkit was detected",
 		Goal:  "install it",
-		Steps: installSteps,
+		Steps: append(steps, nvidiaCTKConfigureSteps()...),
 	}
 
-	_, err = plan.Execute(ctx, i.logger, i.autoConfirm)
+	_, err := plan.Execute(ctx, i.logger, i.autoConfirm)
 	return err
 }
 
@@ -104,33 +123,6 @@ func nvidiaCTKConfigureSteps() []enact.Step {
 			Args:    []string{"restart", "containerd"},
 		},
 	}
-}
-
-func nvidiaCTKInstallSteps(osFamily pkgmanager.OSFamily) []enact.Step {
-	var steps []enact.Step
-	switch osFamily {
-	case pkgmanager.Apt:
-		steps = []enact.Step{
-			enact.FuncStep{
-				Name: "Configure NVIDIA APT repository and signing key",
-				Fn:   configureNvidiaAPT,
-			},
-			enact.CommandStep{Command: "apt-get", Args: []string{"update"}},
-			enact.CommandStep{Command: "apt-get", Args: []string{"install", "-y", "nvidia-container-toolkit"}},
-		}
-	case pkgmanager.Dnf:
-		steps = []enact.Step{
-			enact.FuncStep{
-				Name: "Download NVIDIA Toolkit repository",
-				Fn:   configureNvidiaRPM,
-			},
-			enact.CommandStep{Command: "dnf", Args: []string{"install", "-y", "nvidia-container-toolkit"}},
-		}
-	default:
-		return nil
-	}
-
-	return append(steps, nvidiaCTKConfigureSteps()...)
 }
 
 func configureNvidiaRPM(ctx context.Context) error {

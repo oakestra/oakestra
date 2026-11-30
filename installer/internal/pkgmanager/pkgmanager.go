@@ -7,29 +7,20 @@ import (
 	"github.com/spf13/afero"
 )
 
-type OSFamily string
+type OS uint8
 
 const (
-	Apt     OSFamily = "apt"
-	Dnf     OSFamily = "dnf"
-	Unknown OSFamily = "unknown"
+	Unknown OS = iota
+	Debian
+	Ubuntu
+	Fedora
+	CentOS
+	RHEL
 )
 
 type Distribution struct {
-	ID       string
+	OS       OS
 	Codename string
-}
-
-// Family reports the package manager used by a known distribution.
-func (d Distribution) Family() OSFamily {
-	switch d.ID {
-	case "debian", "ubuntu":
-		return Apt
-	case "centos", "fedora", "rhel":
-		return Dnf
-	default:
-		return Unknown
-	}
 }
 
 // Detect reads the distribution from /etc/os-release.
@@ -44,7 +35,6 @@ func DetectInFs(fs afero.Fs) (Distribution, error) {
 	}
 
 	var distribution Distribution
-	var ubuntuCodename string
 	for line := range strings.SplitSeq(string(content), "\n") {
 		key, value, found := strings.Cut(strings.TrimSpace(line), "=")
 		if !found {
@@ -54,16 +44,28 @@ func DetectInFs(fs afero.Fs) (Distribution, error) {
 		value = strings.Trim(value, `"'`)
 		switch key {
 		case "ID":
-			distribution.ID = value
+			distribution.OS = parseOS(value)
 		case "VERSION_CODENAME":
 			distribution.Codename = value
-		case "UBUNTU_CODENAME":
-			ubuntuCodename = value
 		}
 	}
 
-	if distribution.ID == "ubuntu" && ubuntuCodename != "" {
-		distribution.Codename = ubuntuCodename
-	}
 	return distribution, nil
+}
+
+func parseOS(id string) OS {
+	switch id {
+	case "debian":
+		return Debian
+	case "ubuntu":
+		return Ubuntu
+	case "fedora":
+		return Fedora
+	case "centos":
+		return CentOS
+	case "rhel":
+		return RHEL
+	default:
+		return Unknown
+	}
 }
