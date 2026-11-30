@@ -13,7 +13,6 @@ import (
 	"charm.land/huh/v2"
 	"github.com/oakestra/oakestra/installer/internal/compose"
 	"github.com/oakestra/oakestra/installer/internal/docker"
-	"github.com/oakestra/oakestra/installer/internal/elevate"
 	"github.com/oakestra/oakestra/installer/internal/iotools"
 	"github.com/oakestra/oakestra/installer/internal/network"
 	"github.com/oakestra/oakestra/installer/internal/prompt"
@@ -48,13 +47,6 @@ func (i *Installer) Run(ctx context.Context, options Options) (err error) {
 		return errors.New("orchestrator installation requires Linux")
 	}
 	if err := systemd.CheckRunning(); err != nil {
-		return err
-	}
-	if !i.autoConfirm && !prompt.PromptAvailable() {
-		return errors.New("orchestrator installation needs a terminal for confirmations; provide the required flags and --yes to install non-interactively")
-	}
-
-	if err := elevate.RequireRoot(ctx, i.logger, i.autoConfirm); err != nil {
 		return err
 	}
 

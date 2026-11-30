@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/oakestra/oakestra/installer/internal/command"
-	"github.com/oakestra/oakestra/installer/internal/elevate"
 	"github.com/oakestra/oakestra/installer/internal/prompt"
 )
 
@@ -31,13 +30,6 @@ func NewInstaller(logger *slog.Logger, autoConfirm bool) *Installer {
 // Run installs the worker components and optionally starts their services.
 func (i *Installer) Run(ctx context.Context, options Options) error {
 	if err := checkPrerequisites(); err != nil {
-		return err
-	}
-	if !i.autoConfirm && !prompt.PromptAvailable() {
-		return errors.New("worker installation needs a terminal for confirmations; pass --yes to install non-interactively")
-	}
-
-	if err := elevate.RequireRoot(ctx, i.logger, i.autoConfirm); err != nil {
 		return err
 	}
 

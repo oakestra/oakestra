@@ -2,10 +2,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 
 	charmlog "charm.land/log/v2"
 	"github.com/oakestra/oakestra/installer/cluster"
+	"github.com/oakestra/oakestra/installer/internal/elevate"
+	"github.com/oakestra/oakestra/installer/internal/prompt"
 	"github.com/oakestra/oakestra/installer/root"
 	"github.com/oakestra/oakestra/installer/worker"
 	"github.com/spf13/cobra"
@@ -28,12 +31,22 @@ func Execute(ctx context.Context) error {
 			cmd.SilenceErrors = true
 			cmd.SilenceUsage = true
 
+			if !autoConfirm && !prompt.PromptAvailable() {
+				err := errors.New("installation needs a terminal for confirmations. Pass --yes to install non-interactively")
+				logger.Error(err.Error())
+				return err
+			}
+
 			var version string
 			if len(args) == 1 {
 				version = args[0]
 			}
 
-			err := install(cmd.Context(), version)
+			ctx := cmd.Context()
+			err := elevate.RequireRoot(ctx, logger, autoConfirm)
+			if err == nil {
+				err = install(ctx, version)
+			}
 			if err != nil {
 				logger.Error(err.Error())
 			}

@@ -13,7 +13,7 @@ import (
 	"github.com/oakestra/oakestra/installer/internal/enact"
 )
 
-// RequireRoot re-executes the installer as root when needed.
+// RequireRoot re-executes the installer with sudo when needed.
 func RequireRoot(ctx context.Context, logger *slog.Logger, autoConfirm bool) error {
 	if os.Geteuid() == 0 {
 		return nil
@@ -24,27 +24,20 @@ func RequireRoot(ctx context.Context, logger *slog.Logger, autoConfirm bool) err
 		return fmt.Errorf("resolve installer executable: %w", err)
 	}
 
-	var toolPath string
-	for _, tool := range []string{"run0", "pkexec", "sudo", "doas"} {
-		path, err := exec.LookPath(tool)
-		if err == nil {
-			toolPath = path
-			break
-		}
-	}
-	if toolPath == "" {
-		return errors.New("root privileges required, but none of run0, pkexec, sudo or doas is available")
+	sudoPath, err := exec.LookPath("sudo")
+	if err != nil {
+		return fmt.Errorf("sudo is unavailable (%w). Run the installer as root", err)
 	}
 
-	args := append([]string{toolPath, executablePath}, os.Args[1:]...)
+	args := append([]string{"sudo", executablePath}, os.Args[1:]...)
 	plan := enact.Plan{
 		Info: "Installation requires root privileges",
-		Goal: "re-execute the installer as root",
+		Goal: "re-execute the installer with sudo",
 		Steps: []enact.Step{
 			enact.FuncStep{
 				Name: fmt.Sprintf("Execute %q", strings.Join(args, " ")),
 				Fn: func(context.Context) error {
-					return syscall.Exec(toolPath, args, os.Environ())
+					return syscall.Exec(sudoPath, args, os.Environ())
 				},
 			},
 		},
@@ -55,7 +48,7 @@ func RequireRoot(ctx context.Context, logger *slog.Logger, autoConfirm bool) err
 		return err
 	}
 	if !confirmed {
-		return errors.New("root privileges required; run with sudo or as root")
+		return errors.New("root privileges required. Run the installer with sudo or as root")
 	}
 	return nil
 }
