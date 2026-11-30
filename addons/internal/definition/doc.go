@@ -10,7 +10,7 @@
 //     declared in its permissions block, and rejects capabilities that can't be declared at all.
 //
 // Check runs both and returns a single error. The Mode says where the definition comes from:
-// ModeIndex for official and tap catalog entries, ModeLocal for local registrations (tags
+// ModeIndex for official and tap catalog entries, ModeLocal for local registrations (image tags
 // allowed), ModeInstall for anything about to run (any source, digests required).
 //
 // Host path grants cover exactly the path they name. Docker follows symlinks in bind sources on

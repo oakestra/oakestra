@@ -529,7 +529,6 @@ func TestListFilterAndUpdateAvailable(t *testing.T) {
 	withMeta := def("insights", "1.0.0")
 	withMeta.DisplayName = "Insights"
 	withMeta.Category = "observability"
-	withMeta.Tags = []string{"metrics"}
 	withMeta.Icon = "https://cdn.example.com/insights.svg"
 	withMeta.Metadata = map[string]string{"example.com/id": "7"}
 	f.mkt.set(withMeta)
@@ -545,7 +544,7 @@ func TestListFilterAndUpdateAvailable(t *testing.T) {
 	if code != 200 || len(list) != 1 || list[0].ID != a.ID || !list[0].UpdateAvailable || list[0].LatestVersion != "1.0.1" {
 		t.Fatalf("%d %s", code, body)
 	}
-	if m := list[0]; m.DisplayName != "Insights" || m.Category != "observability" || len(m.Tags) != 1 || m.Icon == "" || m.Metadata["example.com/id"] != "7" {
+	if m := list[0]; m.DisplayName != "Insights" || m.Category != "observability" || m.Icon == "" || m.Metadata["example.com/id"] != "7" {
 		t.Errorf("display fields missing: %s", body)
 	}
 	_, body = f.do("GET", "/api/v1/addons", f.user, nil)

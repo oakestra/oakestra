@@ -35,25 +35,16 @@ func TestValidateDisplayFields(t *testing.T) {
 		{name: "display name tab", mutate: func(a *Addon) { a.DisplayName = "Metrics\tx" }, want: []string{"display_name"}},
 		{name: "display name bidi override", mutate: func(a *Addon) { a.DisplayName = "Metrics \u202egpj" }, want: []string{"display_name"}},
 
-		{name: "category with space and dash", mutate: func(a *Addon) { a.Category = "machine-learning tools" }},
+		{name: "category with dash", mutate: func(a *Addon) { a.Category = "developer-tools" }},
+		{name: "unknown but well-formed category", mutate: func(a *Addon) { a.Category = "quantum-computing" }},
 		{name: "category at the limit", mutate: func(a *Addon) { a.Category = strings.Repeat("c", maxCategory) }},
+		{name: "category with space", mutate: func(a *Addon) { a.Category = "machine learning" }, want: []string{"category"}},
 		{name: "category too long", mutate: func(a *Addon) { a.Category = strings.Repeat("c", maxCategory+1) }, want: []string{"category"}},
 		{name: "category not normalized", mutate: func(a *Addon) { a.Category = "AI" }, want: []string{"category"}},
 		{name: "category with slash", mutate: func(a *Addon) { a.Category = "ai/ml" }, want: []string{"category"}},
 		{name: "category with underscore", mutate: func(a *Addon) { a.Category = "ai_ml" }, want: []string{"category"}},
 		{name: "category non-ascii", mutate: func(a *Addon) { a.Category = "überwachung" }, want: []string{"category"}},
 		{name: "category ending in dash", mutate: func(a *Addon) { a.Category = "ai-" }, want: []string{"category"}},
-
-		{name: "tags", mutate: func(a *Addon) { a.Tags = []string{"gpu", "llm", "prometheus-exporter", "x1"} }},
-		{name: "tag at the limit", mutate: func(a *Addon) { a.Tags = []string{strings.Repeat("t", maxTag)} }},
-		{name: "tag too long", mutate: func(a *Addon) { a.Tags = []string{strings.Repeat("t", maxTag+1)} }, want: []string{"tags[0]"}},
-		{name: "too many tags", mutate: func(a *Addon) { a.Tags = []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} }, want: []string{"tags"}},
-		{name: "empty tag", mutate: func(a *Addon) { a.Tags = []string{"", "ok"} }, want: []string{"tags[0]"}},
-		{
-			name:   "bad tags",
-			mutate: func(a *Addon) { a.Tags = []string{"GPU", "two words", "a_b", "-x", "ü"} },
-			want:   []string{"tags[0]", "tags[1]", "tags[2]", "tags[3]", "tags[4]"},
-		},
 
 		{name: "icon http", mutate: func(a *Addon) { a.Icon = "http://example.com/i.png" }, want: []string{"icon"}},
 		{name: "icon data url", mutate: func(a *Addon) { a.Icon = "data:image/svg+xml;base64,PHN2Zz4=" }, want: []string{"icon"}},
@@ -102,30 +93,18 @@ func TestValidateDisplayFields(t *testing.T) {
 
 func TestNormalizeDisplayFields(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                       "",
-		"   ":                    "",
-		"AI":                     "ai",
-		"  Machine   Learning ":  "machine learning",
-		"Monitoring\t& Alerts":   "monitoring & alerts",
-		"already-normalized one": "already-normalized one",
+		"":                  "",
+		"   ":               "",
+		"AI":                "ai",
+		" Developer-Tools ": "developer-tools",
+		"\tIoT\n":           "iot",
+		"already-normal":    "already-normal",
 	} {
 		if got := NormalizeCategory(in); got != want {
 			t.Errorf("NormalizeCategory(%q) = %q, want %q", in, got, want)
 		}
 		if again := NormalizeCategory(want); again != want {
 			t.Errorf("NormalizeCategory is not idempotent on %q: %q", want, again)
-		}
-	}
-
-	for _, tt := range []struct{ in, want []string }{
-		{nil, nil},
-		{[]string{}, nil},
-		{[]string{"LLM", " gpu ", "llm", "ai"}, []string{"ai", "gpu", "llm"}},
-		{[]string{"  ", "x", ""}, []string{"", "x"}},
-	} {
-		got := normalizeTags(tt.in)
-		if strings.Join(got, ",") != strings.Join(tt.want, ",") || (got == nil) != (tt.want == nil) {
-			t.Errorf("normalizeTags(%q) = %q, want %q", tt.in, got, tt.want)
 		}
 	}
 
@@ -141,25 +120,25 @@ func TestNormalizeDisplayFields(t *testing.T) {
 
 func TestDecodeDisplayFields(t *testing.T) {
 	img := `"image": "ghcr.io/x/web@` + testDigest + `"`
-	doc := `{"name": "a", "version": "1.0.0", "display_name": "A", "category": "Monitoring",
-		"tags": ["GPU", "llm", "gpu"], "icon": "https://cdn.example.com/a.svg", "metadata": {"example.com/id": "7"},
+	doc := `{"name": "a", "version": "1.0.0", "display_name": "A", "category": "Observability",
+		"icon": "https://cdn.example.com/a.svg", "metadata": {"example.com/id": "7"},
 		"services": [{"service_name": "web", ` + img + `}]}`
 	a, err := DecodeAddon(strings.NewReader(doc))
 	if err != nil {
 		t.Fatalf("DecodeAddon: %v", err)
 	}
-	if a.DisplayName != "A" || a.Category != "monitoring" || strings.Join(a.Tags, ",") != "gpu,llm" || a.Icon == "" || a.Metadata["example.com/id"] != "7" {
+	if a.DisplayName != "A" || a.Category != "observability" || a.Icon == "" || a.Metadata["example.com/id"] != "7" {
 		t.Errorf("decoded %+v", a)
 	}
 
 	for name, in := range map[string]string{
 		"miscased display_name":     strings.Replace(doc, `"display_name"`, `"Display_Name"`, 1),
 		"camel case display name":   strings.Replace(doc, `"display_name"`, `"displayName"`, 1),
-		"duplicate category":        strings.Replace(doc, `"category": "Monitoring",`, `"category": "monitoring", "category": "ai",`, 1),
-		"tags as a string":          strings.Replace(doc, `"category"`, `"tags": "gpu", "category"`, 1),
+		"duplicate category":        strings.Replace(doc, `"category": "Observability",`, `"category": "observability", "category": "ai",`, 1),
+		"tags":                      strings.Replace(doc, `"category"`, `"tags": ["gpu"], "category"`, 1),
 		"duplicate metadata key":    strings.Replace(doc, `{"example.com/id": "7"}`, `{"x": "1", "x": "2"}`, 1),
 		"unknown sibling field":     strings.Replace(doc, `"category"`, `"keywords": ["x"], "category"`, 1),
-		"category list":             strings.Replace(doc, `"category": "Monitoring"`, `"category": ["monitoring"]`, 1),
+		"category list":             strings.Replace(doc, `"category": "Observability"`, `"category": ["observability"]`, 1),
 		"non-string metadata value": strings.Replace(doc, `"7"`, `7`, 1),
 		"nested metadata objects":   strings.Replace(doc, `"7"`, `{"a": "b"}`, 1),
 	} {
@@ -168,14 +147,14 @@ func TestDecodeDisplayFields(t *testing.T) {
 		}
 	}
 
-	yamlDoc := "name: a\nversion: 1.0.0\ndisplay_name: Node Metrics\ncategory: Monitoring\ntags: [Prometheus, exporter]\n" +
+	yamlDoc := "name: a\nversion: 1.0.0\ndisplay_name: Node Metrics\ncategory: Observability\n" +
 		"icon: https://cdn.example.com/a.svg\nmetadata:\n  example.com/id: \"7\"\n" +
 		"services:\n  - service_name: web\n    image: ghcr.io/x/web@" + testDigest + "\n"
 	y, err := UnmarshalAddonYAML([]byte(yamlDoc))
 	if err != nil {
 		t.Fatalf("UnmarshalAddonYAML: %v", err)
 	}
-	if y.Category != "monitoring" || strings.Join(y.Tags, ",") != "exporter,prometheus" || y.Metadata["example.com/id"] != "7" {
+	if y.Category != "observability" || y.Metadata["example.com/id"] != "7" {
 		t.Errorf("YAML decoded %+v", y)
 	}
 	y.Source = OfficialSource
@@ -185,6 +164,7 @@ func TestDecodeDisplayFields(t *testing.T) {
 	for name, in := range map[string]string{
 		"unquoted number metadata value": strings.Replace(yamlDoc, `"7"`, `7`, 1),
 		"miscased key":                   strings.Replace(yamlDoc, "category:", "Category:", 1),
+		"tags":                           strings.Replace(yamlDoc, "category:", "tags: [gpu]\ncategory:", 1),
 	} {
 		if _, err := UnmarshalAddonYAML([]byte(in)); err == nil {
 			t.Errorf("YAML %s: UnmarshalAddonYAML succeeded", name)
@@ -203,6 +183,13 @@ func TestDecodeDisplayFields(t *testing.T) {
 	if parsed.Addons[0].Category != "observability" {
 		t.Errorf("index category not normalized: %q", parsed.Addons[0].Category)
 	}
+
+	// There is no tags field, so an index carrying one is rejected like any other
+	// unknown field.
+	withTags := strings.Replace(validIndex, `"version": "1.3.0",`, `"version": "1.3.0", "tags": ["metrics"],`, 1)
+	if _, err := DecodeIndex(strings.NewReader(withTags)); err == nil || !strings.Contains(err.Error(), "tags") {
+		t.Errorf("DecodeIndex with tags: %v", err)
+	}
 }
 
 func TestDisplayFieldsHash(t *testing.T) {
@@ -212,7 +199,6 @@ func TestDisplayFieldsHash(t *testing.T) {
 		a.Category = "observability"
 		a.Icon = "https://cdn.example.com/m.svg"
 		a.Metadata = map[string]string{"b": "2", "a": "1", "example.com/id": "x"}
-		a.Tags = []string{"llm", "gpu"}
 		return a
 	}
 
@@ -220,9 +206,8 @@ func TestDisplayFieldsHash(t *testing.T) {
 		// Definitions hashed before these fields existed must keep their hash.
 		a := baseAddon()
 		a.Metadata = map[string]string{}
-		a.Tags = []string{}
 		c := CanonicalJSON(*a)
-		for _, k := range []string{"display_name", "category", "tags", "icon", "metadata"} {
+		for _, k := range []string{"display_name", "category", "icon", "metadata"} {
 			if bytes.Contains(c, []byte(`"`+k+`"`)) {
 				t.Errorf("canonical JSON contains %q: %s", k, c)
 			}
@@ -248,12 +233,11 @@ func TestDisplayFieldsHash(t *testing.T) {
 			t.Error("reordered metadata keys change the hash")
 		}
 	})
-	t.Run("category case and tag order are irrelevant", func(t *testing.T) {
+	t.Run("category case is irrelevant", func(t *testing.T) {
 		a := withMeta()
 		a.Category = "Observability"
-		a.Tags = []string{"GPU", "llm", "gpu"}
 		if a.Hash() != withMeta().Hash() {
-			t.Error("category case or tag order changes the hash")
+			t.Error("category case changes the hash")
 		}
 	})
 	t.Run("display fields and metadata are covered", func(t *testing.T) {
@@ -262,7 +246,6 @@ func TestDisplayFieldsHash(t *testing.T) {
 			"display name": func(a *Addon) { a.DisplayName = "Other" },
 			"category":     func(a *Addon) { a.Category = "ai" },
 			"icon":         func(a *Addon) { a.Icon = "https://evil.example/m.svg" },
-			"tags":         func(a *Addon) { a.Tags = append(a.Tags, "new") },
 			"metadata":     func(a *Addon) { a.Metadata["a"] = "changed" },
 		} {
 			a := withMeta()
@@ -272,4 +255,67 @@ func TestDisplayFieldsHash(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCategories(t *testing.T) {
+	cats := Categories()
+	if len(cats) == 0 || cats[len(cats)-1].Name != CategoryOther {
+		t.Fatalf("Categories() = %+v, want %q last", cats, CategoryOther)
+	}
+	seen := map[string]bool{}
+	for _, c := range cats {
+		// A name the old rules reject would make indexes using it fail on older marketplaces.
+		if categoryProblem(c.Name) != "" || seen[c.Name] || c.Label == "" || c.Description == "" {
+			t.Errorf("bad category %+v", c)
+		}
+		seen[c.Name] = true
+		if !IsKnownCategory(c.Name) || ListedCategory(c.Name) != c.Name {
+			t.Errorf("%q not recognized", c.Name)
+		}
+	}
+	cats[0].Name = "changed"
+	if Categories()[0].Name == "changed" {
+		t.Error("Categories returns the shared slice")
+	}
+	for _, c := range []string{"", "quantum", "Observability"} {
+		if IsKnownCategory(c) || ListedCategory(c) != CategoryOther {
+			t.Errorf("%q: known %v, listed %q", c, IsKnownCategory(c), ListedCategory(c))
+		}
+	}
+}
+
+func TestCheckCategory(t *testing.T) {
+	for category, wantErr := range map[string]bool{
+		"":                false,
+		"observability":   false,
+		"developer-tools": false,
+		"other":           false,
+		"quantum":         true,
+		// Malformed ones are Validate's to report, so they aren't reported twice.
+		"a/b":                              false,
+		strings.Repeat("c", maxCategory+1): false,
+	} {
+		a := baseAddon()
+		a.Category = category
+		errs := CheckCategory(a)
+		if (len(errs) > 0) != wantErr {
+			t.Errorf("CheckCategory(%q) = %v, want error %v", category, errs, wantErr)
+		}
+		if wantErr && (errs[0].Path != "category" || !strings.Contains(errs[0].Message, "observability, networking,")) {
+			t.Errorf("CheckCategory(%q) doesn't name the allowed values: %v", category, errs)
+		}
+	}
+
+	// Index validation stays lenient, so an older marketplace accepts categories added later.
+	idx := strings.Replace(validIndex, `"version": "1.3.0",`, `"version": "1.3.0", "category": "Quantum",`, 1)
+	parsed, err := DecodeIndex(strings.NewReader(idx))
+	if err != nil {
+		t.Fatalf("DecodeIndex: %v", err)
+	}
+	if errs := ValidateIndex(parsed); len(errs) != 0 {
+		t.Errorf("ValidateIndex rejects an unknown category: %v", errs)
+	}
+	if parsed.Addons[0].Category != "quantum" {
+		t.Errorf("unknown category rewritten to %q", parsed.Addons[0].Category)
+	}
 }

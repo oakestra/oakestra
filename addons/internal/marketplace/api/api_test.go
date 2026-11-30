@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/oakestra/oakestra/addons/internal/auth"
+	"github.com/oakestra/oakestra/addons/internal/definition"
 	"github.com/oakestra/oakestra/addons/internal/marketplace/api"
 	"github.com/oakestra/oakestra/addons/internal/marketplace/catalog"
 	"github.com/oakestra/oakestra/addons/internal/marketplace/mptest"
@@ -455,10 +457,13 @@ func TestCategoriesAndDisplayFields(t *testing.T) {
 	if rec := register("llm", meta); rec.Code != http.StatusCreated {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body)
 	}
-	if rec := register("chat", `"category":"ai","tags":["LLM","chat"],`); rec.Code != http.StatusCreated {
+	if rec := register("chat", `"category":"ai",`); rec.Code != http.StatusCreated {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body)
 	}
-	if rec := register("graphs", `"category":"Monitoring",`); rec.Code != http.StatusCreated {
+	if rec := register("graphs", `"category":"Observability",`); rec.Code != http.StatusCreated {
+		t.Fatalf("register: %d %s", rec.Code, rec.Body)
+	}
+	if rec := register("plain", ``); rec.Code != http.StatusCreated {
 		t.Fatalf("register: %d %s", rec.Code, rec.Body)
 	}
 
@@ -483,24 +488,48 @@ func TestCategoriesAndDisplayFields(t *testing.T) {
 		t.Errorf("unset metadata is serialized: %v", list[0])
 	}
 
-	for path, want := range map[string]string{
-		"/api/v1/marketplace/categories":                  `{"items":[{"name":"ai","count":2},{"name":"monitoring","count":1}]}`,
-		"/api/v1/marketplace/categories/":                 `{"items":[{"name":"ai","count":2},{"name":"monitoring","count":1}]}`,
-		"/api/v1/marketplace/categories?source=official":  `{"items":[]}`,
-		"/api/v1/marketplace/categories?source=no-such":   `{"items":[]}`,
-		"/api/v1/marketplace/categories?source=local&x=1": `{"items":[{"name":"ai","count":2},{"name":"monitoring","count":1}]}`,
-	} {
+	type category struct {
+		Name, Label, Description string
+		Count                    int
+	}
+	categories := func(path string) []category {
+		t.Helper()
 		rec := f.do(t, "GET", path, "", nil, "")
-		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != want {
-			t.Errorf("GET %s = %d %s, want %s", path, rec.Code, rec.Body, want)
+		var body struct{ Items []category }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body)
+		}
+		return body.Items
+	}
+	first := `{"name":"observability","label":"Observability","description":"Metrics, logs, traces, dashboards and alerting","count":1}`
+	if rec := f.do(t, "GET", "/api/v1/marketplace/categories", "", nil, ""); !strings.HasPrefix(rec.Body.String(), `{"items":[`+first+`,`) {
+		t.Errorf("categories JSON: %s", rec.Body)
+	}
+	for path, want := range map[string]string{
+		"/api/v1/marketplace/categories":                  "observability=1,ai=2,other=2",
+		"/api/v1/marketplace/categories/":                 "observability=1,ai=2,other=2",
+		"/api/v1/marketplace/categories?source=official":  "other=1",
+		"/api/v1/marketplace/categories?source=no-such":   "",
+		"/api/v1/marketplace/categories?source=local&x=1": "observability=1,ai=2,other=1",
+	} {
+		items := categories(path)
+		var counts []string
+		for _, c := range items {
+			if c.Count > 0 {
+				counts = append(counts, c.Name+"="+strconv.Itoa(c.Count))
+			}
+		}
+		if len(items) != len(definition.Categories()) || items[len(items)-1].Name != "other" || strings.Join(counts, ",") != want {
+			t.Errorf("GET %s = %+v, want counts %s", path, items, want)
 		}
 	}
 
 	for path, want := range map[string]int{
-		"/api/v1/marketplace/addons?tag=llm":                1,
-		"/api/v1/marketplace/addons?tag=LLM&category=ai":    1,
-		"/api/v1/marketplace/addons?tag=llm&category=other": 0,
-		"/api/v1/marketplace/addons?tag=nope":               0,
+		"/api/v1/marketplace/addons?category=other":         2,
+		"/api/v1/marketplace/addons?category=Observability": 1,
+		"/api/v1/marketplace/addons?category=networking":    0,
+		// The filter is gone; an unknown query parameter is ignored like any other.
+		"/api/v1/marketplace/addons?tag=nope": 5,
 	} {
 		var got []map[string]any
 		rec := f.do(t, "GET", path, "", nil, "")
@@ -509,7 +538,16 @@ func TestCategoriesAndDisplayFields(t *testing.T) {
 		}
 	}
 
-	rec = register("bad", `"icon":"http://cdn.example.com/x.png","category":"a/b","tags":["a b"],`)
+	rec = register("quantum", `"category":"quantum-computing",`)
+	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "use one of: observability, networking,") {
+		t.Errorf("unknown category: %d %s", rec.Code, rec.Body)
+	}
+	rec = register("tagged", `"tags":["llm"],`)
+	if rec.Code < 400 || rec.Code >= 500 || !strings.Contains(rec.Body.String(), "tags") {
+		t.Errorf("definition with tags: %d %s", rec.Code, rec.Body)
+	}
+
+	rec = register("bad", `"icon":"http://cdn.example.com/x.png","category":"a/b",`)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("invalid display fields: %d %s", rec.Code, rec.Body)
 	}
@@ -524,7 +562,7 @@ func TestCategoriesAndDisplayFields(t *testing.T) {
 	for _, e := range body.Errors {
 		paths = append(paths, e.Path)
 	}
-	if body.Code != "validation_failed" || strings.Join(paths, ",") != "category,tags[0],icon" {
+	if body.Code != "validation_failed" || strings.Join(paths, ",") != "category,icon" {
 		t.Errorf("invalid display fields response: %s", rec.Body)
 	}
 }

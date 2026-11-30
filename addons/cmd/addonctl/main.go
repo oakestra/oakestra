@@ -4,10 +4,12 @@
 //	addonctl validate [--source official|<tap>] <file>...
 //	addonctl build-index --source official --serial N --out index.json [--generated-at RFC3339] [--allow-empty] <dir>
 //	addonctl diff [--source official|<tap>] <base-dir> <head-dir>
+//	addonctl categories
 //
 // Catalog files hold one definition each, in YAML (.yaml, .yml) or JSON (.json), without a
 // source field. They are checked as index entries: images must be digest pinned and every
-// permission the definition needs must be declared.
+// permission the definition needs must be declared. On top of that, a category must be one of
+// the known ones, which the marketplace itself doesn't insist on when it reads an index.
 package main
 
 import (
@@ -35,6 +37,7 @@ const usage = `usage:
   addonctl validate [--source official|<tap>] <file>...
   addonctl build-index --source official|<tap> --serial N --out index.json [--generated-at RFC3339] [--allow-empty] <dir>
   addonctl diff [--source official|<tap>] <base-dir> <head-dir>
+  addonctl categories
 `
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -49,6 +52,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBuildIndex(args[1:], stdout, stderr)
 	case "diff":
 		return runDiff(args[1:], stdout, stderr)
+	case "categories":
+		return runCategories(args[1:], stdout, stderr)
 	case "-h", "--help", "help":
 		fmt.Fprint(stdout, usage)
 		return 0
@@ -86,6 +91,19 @@ func runValidate(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "%d files valid\n", fs.NArg())
+	return 0
+}
+
+// runCategories prints the known categories as "name: description", one per line, so catalog
+// tooling can take the list from the same binary that enforces it.
+func runCategories(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 {
+		fmt.Fprint(stderr, "categories: takes no arguments\n"+usage)
+		return 2
+	}
+	for _, c := range definition.Categories() {
+		fmt.Fprintf(stdout, "%s: %s\n", c.Name, c.Description)
+	}
 	return 0
 }
 
@@ -201,9 +219,12 @@ func loadChecked(file string, src definition.Source, stderr io.Writer) (*definit
 		return nil, false
 	}
 	a.Source = src
-	err = definition.Check(a, definition.ModeIndex)
 	var errs definition.Errors
-	if errors.As(err, &errs) {
+	if err := definition.Check(a, definition.ModeIndex); err != nil {
+		errors.As(err, &errs)
+	}
+	errs = append(errs, definition.CheckCategory(a)...)
+	if len(errs) > 0 {
 		for _, e := range errs {
 			fmt.Fprintf(stderr, "%s: %v\n", file, e)
 		}

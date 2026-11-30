@@ -15,8 +15,6 @@ const (
 	maxDisplayName   = 64
 	maxCategory      = 32
 	maxIcon          = 2048
-	maxTags          = 8
-	maxTag           = 32
 	maxMetadata      = 32
 	maxMetadataKey   = 63
 	maxMetadataValue = 1024
@@ -24,40 +22,33 @@ const (
 
 // categoryPattern is deliberately ASCII only: categories end up in URLs (?category=) and in
 // filter UIs, where look-alike letters from other scripts would split one category into two.
-var categoryPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9 -]*[a-z0-9])?$`)
-
-// tagPattern is stricter than categoryPattern because a tag is a single token.
-var tagPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+// Older marketplaces check unknown categories against it too, so it must stay broad enough
+// for every name a later version adds.
+var categoryPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
 // metadataKeyPattern allows a domain prefix, so catalogs can namespace their
 // keys ("example.com/catalog-id") without colliding with each other.
 var metadataKeyPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9./-]*[a-z0-9])?$`)
 
-// NormalizeCategory returns the canonical form of a category: trimmed, lowercased, inner
-// whitespace collapsed to single spaces. Normalize stores this form and the marketplace's
-// ?category= filter compares against it, so "AI", " ai " and "Ai" are one category.
+// NormalizeCategory returns the canonical form of a category: trimmed and lowercased.
+// Normalize stores this form and the marketplace's ?category= filter compares against it, so
+// "AI", " ai " and "Ai" are one category.
 func NormalizeCategory(s string) string {
-	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
-}
-
-// NormalizeTag returns the canonical form of a tag: trimmed and lowercased. The marketplace's
-// ?tag= filter compares against it.
-func NormalizeTag(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
-// normalizeTags normalizes, sorts and dedupes. Blank tags are kept (as "") so Validate can
-// reject them instead of them disappearing silently.
-func normalizeTags(tags []string) []string {
-	if len(tags) == 0 {
-		return nil
+// categoryProblem returns why a non-empty category is malformed, or "". It doesn't look at
+// the list of known categories; CheckCategory does.
+func categoryProblem(c string) string {
+	switch {
+	case NormalizeCategory(c) != c:
+		return fmt.Sprintf("%q is not normalized, use %q", c, NormalizeCategory(c))
+	case len(c) > maxCategory:
+		return fmt.Sprintf("is longer than %d characters", maxCategory)
+	case !categoryPattern.MatchString(c):
+		return fmt.Sprintf("%q may only contain lowercase letters, digits and -, starting and ending with a letter or digit", c)
 	}
-	out := make([]string, len(tags))
-	for i, t := range tags {
-		out[i] = NormalizeTag(t)
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return ""
 }
 
 func validateDisplayFields(a *Addon) Errors {
@@ -73,26 +64,8 @@ func validateDisplayFields(a *Addon) Errors {
 		}
 	}
 	if a.Category != "" {
-		switch {
-		case NormalizeCategory(a.Category) != a.Category:
-			errs = errs.add("category", "%q is not normalized, use %q", a.Category, NormalizeCategory(a.Category))
-		case len(a.Category) > maxCategory:
-			errs = errs.add("category", "is longer than %d characters", maxCategory)
-		case !categoryPattern.MatchString(a.Category):
-			errs = errs.add("category", "%q may only contain lowercase letters, digits, spaces and -", a.Category)
-		}
-	}
-	if len(a.Tags) > maxTags {
-		errs = errs.add("tags", "has more than %d entries", maxTags)
-	}
-	for i, t := range a.Tags {
-		switch {
-		case t == "":
-			errs = errs.add(idx("tags", i), "must not be empty")
-		case NormalizeTag(t) != t:
-			errs = errs.add(idx("tags", i), "%q is not normalized, use %q", t, NormalizeTag(t))
-		case len(t) > maxTag || !tagPattern.MatchString(t):
-			errs = errs.add(idx("tags", i), "%q must be lowercase letters, digits and -, starting and ending with a letter or digit, at most %d characters", t, maxTag)
+		if p := categoryProblem(a.Category); p != "" {
+			errs = errs.add("category", "%s", p)
 		}
 	}
 	if a.Icon != "" {

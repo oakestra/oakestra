@@ -50,13 +50,14 @@ type Addon struct {
 	// They are omitempty like Metadata, so definitions that don't set them keep the
 	// definition hash they had before these fields existed.
 	DisplayName string `json:"display_name,omitempty"`
-	// Category is free-form rather than a fixed list: with a list, an index using a category
-	// added later would fail validation on every older marketplace, which then rejects the whole
-	// index. Normalize lowercases it so filters match across sources.
+	// Category is one of Categories, but only where a definition is written: addonctl and
+	// local registration run CheckCategory. Validate, and with it index sync, only checks the
+	// form, because a category added in a later version would otherwise fail validation on
+	// every older marketplace, which then rejects the whole index. Readers keep an unknown
+	// category as it is (rewriting it would change the definition hash, which install consent
+	// is bound to) and list it, like a missing one, under CategoryOther. Normalize lowercases
+	// it so filters match across sources.
 	Category string `json:"category,omitempty"`
-	// Tags are search keywords, Category is the main filter. Normalize lowercases, dedupes and
-	// sorts them, so their order in the source file doesn't change the definition hash.
-	Tags []string `json:"tags,omitempty"`
 	// Icon is an https URL. Browsers fetch it straight from the third party.
 	Icon string `json:"icon,omitempty"`
 	// Metadata is free key-value data for catalogs and clients (a catalog's own ids, extra
@@ -142,7 +143,7 @@ type Permissions struct {
 
 // Normalize replaces nil slices and maps with empty ones so the JSON output has [] and {}
 // instead of null, which is what the dashboard expects. It also trims DisplayName and puts
-// Category and Tags into their canonical form (see NormalizeCategory and NormalizeTag).
+// Category into its canonical form (see NormalizeCategory).
 // Metadata goes the other way: an empty map becomes nil, because the field is omitted when
 // empty and the memory and Mongo stores should hold the same value either way.
 //
@@ -151,7 +152,6 @@ type Permissions struct {
 func (a *Addon) Normalize() {
 	a.DisplayName = strings.TrimSpace(a.DisplayName)
 	a.Category = NormalizeCategory(a.Category)
-	a.Tags = normalizeTags(a.Tags)
 	if len(a.Metadata) == 0 {
 		a.Metadata = nil
 	}

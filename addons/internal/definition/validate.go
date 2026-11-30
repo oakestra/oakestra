@@ -17,12 +17,12 @@ const (
 	// ModeIndex is for official and tap index entries: images must be digest pinned, so what
 	// was reviewed is exactly what runs.
 	ModeIndex Mode = iota
-	// ModeLocal is for local registrations: tags are allowed and get resolved to a digest when
-	// the definition is registered.
+	// ModeLocal is for local registrations: image tags are allowed and get resolved to a
+	// digest when the definition is registered.
 	ModeLocal
 	// ModeInstall is for definitions about to run: the installer and the reconcile loop. Any
-	// source kind is fine, since by then local registrations have had their tags resolved, but
-	// every image must be digest pinned so what runs is what the admin accepted.
+	// source kind is fine, since by then local registrations have had their image tags
+	// resolved, but every image must be digest pinned so what runs is what the admin accepted.
 	ModeInstall
 )
 

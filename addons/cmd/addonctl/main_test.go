@@ -115,6 +115,25 @@ services:
 		t.Errorf("mixed: code %d\n%s", code, errOut)
 	}
 
+	// Authoring is strict about categories, although the marketplace accepts unknown ones in
+	// an index.
+	writeFiles(t, dir, map[string]string{
+		"categorized.yaml":      "category: Observability\n" + monitoringYAML,
+		"unknown-category.yaml": "category: monitoring\n" + monitoringYAML,
+		"tagged.yaml":           "tags: [metrics]\n" + monitoringYAML,
+	})
+	if code, out, errOut := runCmd("validate", p("categorized.yaml")); code != 0 {
+		t.Errorf("known category: code %d\n%s\n%s", code, out, errOut)
+	}
+	code, _, errOut = runCmd("validate", p("unknown-category.yaml"))
+	if code != 1 || !strings.Contains(errOut, `category: "monitoring" is not a known category, use one of: observability, networking,`) {
+		t.Errorf("unknown category: code %d\n%s", code, errOut)
+	}
+	code, _, errOut = runCmd("validate", p("tagged.yaml"))
+	if code != 1 || !strings.Contains(errOut, "tags") {
+		t.Errorf("tags: code %d\n%s", code, errOut)
+	}
+
 	if code, _, _ := runCmd("validate", "--source", "local", p("monitoring.yaml")); code != 2 {
 		t.Errorf("--source local: code %d, want 2", code)
 	}
@@ -302,5 +321,19 @@ func TestDiff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCategories(t *testing.T) {
+	code, out, errOut := runCmd("categories")
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if code != 0 || errOut != "" || len(lines) != len(definition.Categories()) {
+		t.Fatalf("code %d\n%s\n%s", code, out, errOut)
+	}
+	if lines[0] != "observability: Metrics, logs, traces, dashboards and alerting" || !strings.HasPrefix(lines[len(lines)-1], "other: ") {
+		t.Errorf("unexpected output:\n%s", out)
+	}
+	if code, _, _ := runCmd("categories", "extra"); code != 2 {
+		t.Errorf("with an argument: code %d, want 2", code)
 	}
 }

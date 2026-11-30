@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -42,16 +41,16 @@ type Filter struct {
 	// Name matches the bare name or the qualified name.
 	Name string
 	// Category matches after definition.NormalizeCategory, so "AI" finds "ai".
+	// definition.CategoryOther also matches addons without a category or with an unknown one,
+	// the same addons Categories counts under it.
 	Category string
-	// Tag matches addons that carry this tag, after definition.NormalizeTag.
-	Tag string
 }
 
-// Category is one entry of the category list: a normalized category and how many addons
-// carry it.
+// Category is one entry of the category list: a known category and how many addons the
+// marketplace lists under it.
 type Category struct {
-	Name  string `json:"name"`
-	Count int    `json:"count"`
+	definition.CategoryInfo
+	Count int `json:"count"`
 }
 
 // derivedKey identifies the content a cached item list was computed from. A snapshot with the
@@ -101,17 +100,19 @@ func (s *Service) derivedItems(ctx context.Context, head *store.Snapshot) ([]Ite
 // source. Snapshots whose source no longer exists are skipped.
 func (s *Service) Addons(ctx context.Context, f Filter) ([]Item, error) {
 	category := definition.NormalizeCategory(f.Category)
-	tag := definition.NormalizeTag(f.Tag)
 	out := []Item{}
 	err := s.eachItem(ctx, f.Source, func(item Item) {
 		if f.Name != "" && item.Name != f.Name && item.QualifiedName != f.Name {
 			return
 		}
 		// newItem normalized the item, so only the query needs normalizing.
-		if category != "" && item.Category != category {
-			return
-		}
-		if tag != "" && !slices.Contains(item.Tags, tag) {
+		switch {
+		case category == "":
+		case category == definition.CategoryOther:
+			if definition.ListedCategory(item.Category) != definition.CategoryOther {
+				return
+			}
+		case item.Category != category:
 			return
 		}
 		out = append(out, item)
@@ -122,21 +123,22 @@ func (s *Service) Addons(ctx context.Context, f Filter) ([]Item, error) {
 	return out, nil
 }
 
-// Categories counts the addons per category across all sources, or only sourceName if set.
-// Addons without a category are left out. The result is sorted by name.
+// Categories returns every known category in display order, with how many addons of all
+// sources, or only of sourceName if set, are listed under it. Categories without addons are
+// included, so clients can take labels and order from here alone. Addons without a category
+// or with one this version doesn't know count as definition.CategoryOther.
 func (s *Service) Categories(ctx context.Context, sourceName string) ([]Category, error) {
 	counts := map[string]int{}
 	err := s.eachItem(ctx, sourceName, func(item Item) {
-		if item.Category != "" {
-			counts[item.Category]++
-		}
+		counts[definition.ListedCategory(item.Category)]++
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]Category, 0, len(counts))
-	for _, name := range slices.Sorted(maps.Keys(counts)) {
-		out = append(out, Category{Name: name, Count: counts[name]})
+	infos := definition.Categories()
+	out := make([]Category, len(infos))
+	for i, c := range infos {
+		out[i] = Category{CategoryInfo: c, Count: counts[c.Name]}
 	}
 	return out, nil
 }
@@ -204,9 +206,13 @@ func (s *Service) Addon(ctx context.Context, sourceName, name string) (*Item, er
 func (s *Service) RegisterLocal(ctx context.Context, a *definition.Addon) (*Item, error) {
 	a.Source = definition.LocalSource
 	a.Normalize()
+	var fields definition.Errors
 	if err := definition.Check(a, definition.ModeLocal); err != nil {
-		var fields definition.Errors
 		errors.As(err, &fields)
+	}
+	// A registration is authored here, so unlike an index it may only use known categories.
+	fields = append(fields, definition.CheckCategory(a)...)
+	if err := fields.Err(); err != nil {
 		return nil, &ValidationError{Msg: "invalid addon definition: " + err.Error(), Fields: fields}
 	}
 

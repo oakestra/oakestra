@@ -23,7 +23,6 @@ type addonResponse struct {
 	Maintainers   []string               `json:"maintainers,omitempty"`
 	DisplayName   string                 `json:"display_name,omitempty"`
 	Category      string                 `json:"category,omitempty"`
-	Tags          []string               `json:"tags,omitempty"`
 	Icon          string                 `json:"icon,omitempty"`
 	Metadata      map[string]string      `json:"metadata,omitempty"`
 	UI            *definition.UI         `json:"ui"`
@@ -54,7 +53,7 @@ func toResponse(a addons.Installed, withLogs bool) addonResponse {
 	return addonResponse{
 		ID: a.ID, Name: a.QualifiedName, QualifiedName: a.QualifiedName, AddonID: a.AddonID,
 		Source: a.Source, Version: a.Version, Description: d.Description, Homepage: d.Homepage,
-		Maintainers: d.Maintainers, DisplayName: d.DisplayName, Category: d.Category, Tags: d.Tags, Icon: d.Icon,
+		Maintainers: d.Maintainers, DisplayName: d.DisplayName, Category: d.Category, Icon: d.Icon,
 		Metadata: d.Metadata, UI: d.UI, Services: d.Services, Volumes: d.Volumes,
 		Networks: d.Networks, Permissions: a.Granted.Canonical(), Status: a.Status,
 		StatusDetails: a.StatusDetails, Logs: a.Logs, UpdateAvailable: newer(a.LatestVersion, a.Version),

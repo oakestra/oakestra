@@ -411,22 +411,31 @@ func TestMergedListOrderAndFilter(t *testing.T) {
 func TestCategoryFilterAndCounts(t *testing.T) {
 	e := setup(t, "off")
 	ctx := context.Background()
-	withCategory := func(name, category string, tags ...string) definition.Addon {
+	withCategory := func(name, category string) definition.Addon {
 		a := mptest.Addon(name, "1.0.0")
 		a.Category = category
-		a.Tags = tags
 		return a
 	}
+	// An index may use a category this version doesn't know (one added later); it is stored
+	// as is and listed under "other".
 	if err := e.cat.Import(ctx, "official", bytes.NewReader(mptest.IndexJSON("official", 1,
-		withCategory("grafana", "Monitoring", "Dashboards", "metrics"), withCategory("ollama", "ai", "llm", "gpu"),
-		mptest.Addon("plain", "1.0.0")))); err != nil {
+		withCategory("grafana", "Observability"), withCategory("ollama", "ai"),
+		withCategory("qpu", "quantum-computing"), mptest.Addon("plain", "1.0.0")))); err != nil {
 		t.Fatal(err)
 	}
-	e.srv.set(200, mptest.IndexJSON("mytap", 1, withCategory("prom", " monitoring ", "metrics")))
+	e.srv.set(200, mptest.IndexJSON("mytap", 1, withCategory("prom", " observability ")))
 	e.addTap(t)
-	local := withCategory("llm", "AI", "LLM")
+	local := withCategory("llm", "AI")
 	if _, err := e.cat.RegisterLocal(ctx, &local); err != nil {
 		t.Fatal(err)
+	}
+	unknown := withCategory("qpu", "quantum-computing")
+	var verr *catalog.ValidationError
+	if _, err := e.cat.RegisterLocal(ctx, &unknown); !errors.As(err, &verr) || len(verr.Fields) != 1 || verr.Fields[0].Path != "category" {
+		t.Errorf("local registration with an unknown category: %v", err)
+	}
+	if qpu, err := e.cat.Addon(ctx, "official", "qpu"); err != nil || qpu.Category != "quantum-computing" {
+		t.Errorf("synced unknown category: %+v, %v", qpu, err)
 	}
 
 	tests := []struct {
@@ -435,16 +444,14 @@ func TestCategoryFilterAndCounts(t *testing.T) {
 	}{
 		{catalog.Filter{Category: "ai"}, "ollama,local/llm"},
 		{catalog.Filter{Category: "AI"}, "ollama,local/llm"},
-		{catalog.Filter{Category: "  Monitoring "}, "grafana,mytap/prom"},
-		{catalog.Filter{Category: "monitoring", Source: "mytap"}, "mytap/prom"},
+		{catalog.Filter{Category: "  Observability "}, "grafana,mytap/prom"},
+		{catalog.Filter{Category: "observability", Source: "mytap"}, "mytap/prom"},
 		{catalog.Filter{Category: "networking"}, ""},
-		{catalog.Filter{Tag: "metrics"}, "grafana,mytap/prom"},
-		{catalog.Filter{Tag: " LLM "}, "ollama,local/llm"},
-		{catalog.Filter{Tag: "dashboards"}, "grafana"},
-		{catalog.Filter{Tag: "metrics", Category: "monitoring", Source: "official"}, "grafana"},
-		{catalog.Filter{Tag: "gpu", Category: "monitoring"}, ""},
-		{catalog.Filter{Tag: "llm", Name: "llm"}, "local/llm"},
-		{catalog.Filter{}, "grafana,ollama,plain,mytap/prom,local/llm"},
+		{catalog.Filter{Category: "other"}, "plain,qpu"},
+		{catalog.Filter{Category: "Other", Source: "mytap"}, ""},
+		{catalog.Filter{Category: "quantum-computing"}, "qpu"},
+		{catalog.Filter{Category: "ai", Name: "llm"}, "local/llm"},
+		{catalog.Filter{}, "grafana,ollama,plain,qpu,mytap/prom,local/llm"},
 	}
 	for _, tt := range tests {
 		items, err := e.cat.Addons(ctx, tt.filter)
@@ -460,28 +467,37 @@ func TestCategoryFilterAndCounts(t *testing.T) {
 		}
 	}
 
+	// render shows the non-zero counts; the full list is checked separately.
 	render := func(cs []catalog.Category) string {
 		var out []string
 		for _, c := range cs {
-			out = append(out, c.Name+"="+strconv.Itoa(c.Count))
+			if c.Count > 0 {
+				out = append(out, c.Name+"="+strconv.Itoa(c.Count))
+			}
 		}
 		return strings.Join(out, ",")
 	}
+	all := definition.Categories()
 	for src, want := range map[string]string{
-		"":         "ai=2,monitoring=2",
-		"official": "ai=1,monitoring=1",
-		"mytap":    "monitoring=1",
+		"":         "observability=2,ai=2,other=2",
+		"official": "observability=1,ai=1,other=2",
+		"mytap":    "observability=1",
 		"nope":     "",
 	} {
 		cs, err := e.cat.Categories(ctx, src)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if cs == nil {
-			t.Errorf("Categories(%q) = nil, want an empty list", src)
-		}
 		if got := render(cs); got != want {
 			t.Errorf("Categories(%q) = %s, want %s", src, got, want)
+		}
+		if len(cs) != len(all) {
+			t.Fatalf("Categories(%q) has %d entries, want %d", src, len(cs), len(all))
+		}
+		for i := range cs {
+			if cs[i].CategoryInfo != all[i] {
+				t.Errorf("Categories(%q)[%d] = %+v, want %+v", src, i, cs[i].CategoryInfo, all[i])
+			}
 		}
 	}
 }

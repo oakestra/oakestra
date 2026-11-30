@@ -129,7 +129,7 @@ func (h *handler) limitLists(c *gin.Context) {
 func (h *handler) listAddons(c *gin.Context) {
 	w, r := c.Writer, c.Request
 	q := r.URL.Query()
-	items, err := h.cat.Addons(r.Context(), catalog.Filter{Source: q.Get("source"), Name: q.Get("name"), Category: q.Get("category"), Tag: q.Get("tag")})
+	items, err := h.cat.Addons(r.Context(), catalog.Filter{Source: q.Get("source"), Name: q.Get("name"), Category: q.Get("category")})
 	if err != nil {
 		h.fail(w, err)
 		return

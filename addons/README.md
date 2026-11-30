@@ -8,7 +8,7 @@ install and run them and a CLI for publishing them:
 |---|---|---|
 | `cmd/marketplace` | `marketplace_manager` | The marketplace manager. Keeps track of where addons come from (sources), syncs them and serves one merged list. Runs on root only, port `11102`. |
 | `cmd/addons` | `addons_manager` | Installs, updates and removes addons and keeps their containers running. Runs on root (`11101`) and on every cluster (`11201`). |
-| `cmd/addonctl` | - | CLI for addon authors and catalog maintainers: `validate`, `diff` and `build-index`, see [addonctl](#addonctl). |
+| `cmd/addonctl` | - | CLI for addon authors and catalog maintainers: `validate`, `diff`, `build-index` and `categories`, see [addonctl](#addonctl). |
 
 The dashboard (separate repo) talks to both services. The examples below use `curl` instead.
 
@@ -104,8 +104,7 @@ name: node-metrics
 version: 1.2.0
 display_name: Node Metrics
 description: Exports host metrics for Prometheus.
-category: monitoring
-tags: [prometheus, exporter]
+category: observability
 homepage: https://github.com/your-org/node-metrics
 maintainers:
   - Jane Doe <jane@example.org>
@@ -141,8 +140,7 @@ volumes:
 | `homepage` | no | http(s) URL. |
 | `maintainers` | no | Up to 32 strings. |
 | `display_name` | no | Name for catalog cards, up to 64 characters, no control or bidi formatting characters. Leading and trailing whitespace is trimmed. |
-| `category` | no | Main catalog filter (`?category=`). Free-form, stored trimmed and lowercased with inner whitespace collapsed (`AI Tools` becomes `ai tools`). Letters `a-z`, digits, spaces and `-`, up to 32 characters. |
-| `tags` | no | Search keywords (`?tag=`). Up to 8, each stored trimmed and lowercased, then deduplicated and sorted. Letters `a-z`, digits and `-`, up to 32 characters each. |
+| `category` | no | Main catalog filter (`?category=`). One of the names under [Categories](#categories), stored trimmed and lowercased (`Observability` becomes `observability`). Without one, the addon is listed under `other`. |
 | `icon` | no | `https` URL of an image, up to 2048 characters. No `http`, `data:` or userinfo. See below. |
 | `metadata` | no | Free key-value data (string to string) for catalogs and clients, such as a catalog's own ids. The engine ignores it. Up to 32 entries. Keys are lowercase letters, digits, `.`, `-` and `/`, start and end with a letter or digit, up to 63 characters (`example.com/catalog-id`). Values up to 1024 bytes. |
 | `permissions` | no | What the addon may do on the host. Anything the services need has to be declared here, see [Permissions](#permissions). |
@@ -169,7 +167,7 @@ Field names are matched exactly. Unknown fields (`privileged`, `cap_add`, a miss
 and duplicate keys are rejected instead of being ignored. In YAML, quote numbers that are used as
 strings, such as ports, environment values and metadata values.
 
-The engine doesn't act on the display fields (`display_name`, `category`, `tags`, `icon`) or on
+The engine doesn't act on the display fields (`display_name`, `category`, `icon`) or on
 `metadata`. They are still part of the definition, so they count for the definition hash an
 admin confirms, and `addonctl diff` wants a higher version when only they change.
 
@@ -186,6 +184,33 @@ go run ./cmd/addonctl validate path/to/node-metrics.yaml
 
 `validate` applies the catalog rules, so image tags fail there even though a local registration
 would accept them. See [addonctl](#addonctl) for the other commands.
+
+### Categories
+
+`category` is one of a fixed list. The marketplace manager serves it with labels and counts at
+`GET /api/v1/marketplace/categories`, and `addonctl categories` prints it.
+
+| Name | Label | For |
+|---|---|---|
+| `observability` | Observability | Metrics, logs, traces, dashboards and alerting |
+| `networking` | Networking | Overlays, proxies, DNS, ingress and tunnels |
+| `storage` | Storage | Volumes, object storage, backups and replication |
+| `data` | Data & messaging | Databases, message brokers, streaming and data pipelines |
+| `security` | Security | Authentication, secrets, scanning and policy enforcement |
+| `scheduling` | Scheduling & placement | Custom schedulers, placement policies and autoscaling |
+| `ai` | AI & machine learning | Inference, model serving and federated learning |
+| `iot` | IoT & devices | Device gateways, protocol bridges and sensor integrations |
+| `developer-tools` | Developer tools | CI/CD, testing, debugging and deployment helpers |
+| `management` | Management | Admin UIs, automation and extra pages for operating Oakestra |
+| `other` | Other | Anything that does not fit another category |
+
+The list is enforced where a definition is written: `addonctl validate` (and with it `build-index`
+and `diff`) and local registration reject any other category. When the marketplace manager reads an
+index, it only checks the form (lowercase letters `a-z`, digits and `-`, starting and ending with a
+letter or digit, up to 32 characters). An index that uses a category added in a later version is
+therefore still accepted by older marketplace managers, which would otherwise reject the whole
+index. Such a category is kept as it is, since it is part of the definition hash, and the addon is
+listed and counted under `other`.
 
 ### Names in Docker
 
@@ -335,13 +360,15 @@ Run it from `addons/` with `go run ./cmd/addonctl <command>`, or build it with
 A catalog directory holds one definition per file, in YAML (`.yaml`, `.yml`) or JSON (`.json`),
 without a `source` field. If the directory has an `addons/` subdirectory, the files are read from
 there instead. Files are checked as index entries: images must be pinned by digest and every
-permission the services need must be declared.
+permission the services need must be declared. On top of that, `category` must be one of the
+[categories](#categories), which the marketplace manager doesn't insist on when it reads an index.
 
 | Command | What it does |
 |---|---|
 | `validate [--source <name>] <file>...` | Checks the given files. Prints every problem and `N of M files failed validation`. |
 | `build-index --source <name> --serial N --out <file> [--generated-at <time>] [--allow-empty] <dir>` | Checks every file in the catalog and writes the index. |
 | `diff [--source <name>] <base-dir> <head-dir>` | Compares two versions of a catalog, usually the base and head of a pull request. |
+| `categories` | Prints the [categories](#categories), one `name: description` per line. |
 
 Flags:
 
@@ -490,8 +517,8 @@ need an admin token.
 
 | Method | Path | Auth | |
 |---|---|---|---|
-| `GET` | `/api/v1/marketplace/addons[?source=&name=&category=&tag=]` | none | All addons from all sources. Filters combine with AND. `category` and `tag` are normalized like the definition fields, so `?category=AI` finds `ai`. |
-| `GET` | `/api/v1/marketplace/categories[?source=]` | none | `{"items": [{"name": "ai", "count": 2}]}`, sorted by name. Addons without a category aren't counted. |
+| `GET` | `/api/v1/marketplace/addons[?source=&name=&category=]` | none | All addons from all sources. Filters combine with AND. `category` is normalized like the definition field, so `?category=AI` finds `ai`. `?category=other` also finds addons without a category or with one this marketplace manager doesn't know. |
+| `GET` | `/api/v1/marketplace/categories[?source=]` | none | Every [category](#categories) in the order of the list, also those without addons: `{"items": [{"name": "observability", "label": "Observability", "description": "Metrics, logs, ...", "count": 2}, ...]}`. Addons without a known category count as `other`. Clients take labels from here. |
 | `GET` | `/api/v1/marketplace/addons/<source>/<name>` | none | One addon. `<source>` is `official`, `local` or a tap name. |
 | `POST` | `/api/v1/marketplace/addons` | admin | Register a local addon. Body is the definition. `201`. |
 | `DELETE` | `/api/v1/marketplace/addons/local/<name>` | admin | Remove a local addon. `204`. |
