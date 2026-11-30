@@ -11,6 +11,7 @@ import (
 
 	"github.com/oakestra/oakestra/installer/internal/download"
 	"github.com/oakestra/oakestra/installer/internal/iotools"
+	"github.com/oakestra/oakestra/installer/internal/progress"
 )
 
 var oakestraImage = regexp.MustCompile(`(?m)(ghcr\.io/oakestra/[a-zA-Z0-9/_.-]+):latest(["']?[ \t]*(?:#[^\r\n]*)?\r?$)`)
@@ -48,7 +49,7 @@ func StageProjectFiles(ctx context.Context, logger *slog.Logger, staged *iotools
 
 	archivePath := filepath.Join(tempDir, "oakestra.tar.gz")
 	archiveURL := "https://github.com/oakestra/oakestra/archive/refs/tags/" + version + ".tar.gz"
-	if err := download.GetFile(ctx, archiveURL, archivePath, 0o644); err != nil {
+	if err := download.GetFile(ctx, archiveURL, archivePath, 0o644, progress.Track(filepath.Base(archivePath))); err != nil {
 		return fmt.Errorf("download Oakestra release %s: %w", version, err)
 	}
 

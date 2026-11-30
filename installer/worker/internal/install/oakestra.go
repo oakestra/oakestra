@@ -13,6 +13,7 @@ import (
 	"charm.land/huh/v2"
 	"github.com/oakestra/oakestra/installer/internal/download"
 	"github.com/oakestra/oakestra/installer/internal/iotools"
+	"github.com/oakestra/oakestra/installer/internal/progress"
 	"github.com/oakestra/oakestra/installer/internal/prompt"
 	"github.com/oakestra/oakestra/installer/internal/release"
 	"github.com/oakestra/oakestra/installer/internal/systemd"
@@ -165,14 +166,14 @@ func (i *Installer) downloadArchives(ctx context.Context, version, tempDir strin
 	nodeArchivePath := filepath.Join(tempDir, "NodeEngine.tar.gz")
 	nodeURL := fmt.Sprintf("https://github.com/oakestra/oakestra/releases/download/%s/NodeEngine_%s.tar.gz", tag, runtime.GOARCH)
 	i.logger.InfoContext(ctx, "Downloading NodeEngine", "version", version)
-	if err := download.GetFile(ctx, nodeURL, nodeArchivePath, 0o644); err != nil {
+	if err := download.GetFile(ctx, nodeURL, nodeArchivePath, 0o644, progress.Track(filepath.Base(nodeArchivePath))); err != nil {
 		return "", "", fmt.Errorf("download NodeEngine: %w", err)
 	}
 
 	netArchivePath := filepath.Join(tempDir, "NetManager.tar.gz")
 	netURL := fmt.Sprintf("https://github.com/oakestra/oakestra-net/releases/download/%s/NetManager_%s.tar.gz", tag, runtime.GOARCH)
 	i.logger.InfoContext(ctx, "Downloading NetManager", "version", version)
-	if err := download.GetFile(ctx, netURL, netArchivePath, 0o644); err != nil {
+	if err := download.GetFile(ctx, netURL, netArchivePath, 0o644, progress.Track(filepath.Base(netArchivePath))); err != nil {
 		return "", "", fmt.Errorf("download NetManager: %w", err)
 	}
 	return nodeArchivePath, netArchivePath, nil

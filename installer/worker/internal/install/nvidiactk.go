@@ -15,6 +15,7 @@ import (
 	"github.com/oakestra/oakestra/installer/internal/enact"
 	"github.com/oakestra/oakestra/installer/internal/iotools"
 	"github.com/oakestra/oakestra/installer/internal/pkgmanager"
+	"github.com/oakestra/oakestra/installer/internal/progress"
 )
 
 func (i *Installer) installNvidiaCTK(ctx context.Context) error {
@@ -135,6 +136,7 @@ func configureNvidiaRPM(ctx context.Context) error {
 		"https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo",
 		repoPath,
 		0o644,
+		progress.Track(filepath.Base(repoPath)),
 	)
 }
 

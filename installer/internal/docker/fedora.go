@@ -8,6 +8,7 @@ import (
 
 	"github.com/oakestra/oakestra/installer/internal/download"
 	"github.com/oakestra/oakestra/installer/internal/enact"
+	"github.com/oakestra/oakestra/installer/internal/progress"
 )
 
 func fedoraInstallSteps(packages []string) []enact.Step {
@@ -29,5 +30,5 @@ func configureFedora(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(repoPath), 0o755); err != nil {
 		return err
 	}
-	return download.GetFile(ctx, dockerRepository+"fedora/docker-ce.repo", repoPath, 0o644)
+	return download.GetFile(ctx, dockerRepository+"fedora/docker-ce.repo", repoPath, 0o644, progress.Track(filepath.Base(repoPath)))
 }

@@ -52,11 +52,15 @@ func getResponse(ctx context.Context, url string) (*http.Response, error) {
 	return nil, fmt.Errorf("GET %s returned %s", url, response.Status)
 }
 
-func GetFile(ctx context.Context, url, dstPath string, perm os.FileMode) error {
-	return GetFileInFs(ctx, afero.NewOsFs(), url, dstPath, perm)
+// ReaderWrapper wraps a download stream and returns its cleanup function.
+// totalBytes is negative when the response size is unknown.
+type ReaderWrapper func(ctx context.Context, source io.Reader, totalBytes int64) (reader io.Reader, cleanup func())
+
+func GetFile(ctx context.Context, url, dstPath string, perm os.FileMode, wrappers ...ReaderWrapper) error {
+	return GetFileInFs(ctx, afero.NewOsFs(), url, dstPath, perm, wrappers...)
 }
 
-func GetFileInFs(ctx context.Context, fs afero.Fs, url, dstPath string, perm os.FileMode) error {
+func GetFileInFs(ctx context.Context, fs afero.Fs, url, dstPath string, perm os.FileMode, wrappers ...ReaderWrapper) error {
 	ctx, cancel := withDefaultTimeout(ctx)
 	defer cancel()
 
@@ -66,7 +70,16 @@ func GetFileInFs(ctx context.Context, fs afero.Fs, url, dstPath string, perm os.
 	}
 	defer func() { _ = response.Body.Close() }()
 
-	return iotools.WriteFileAtomicInFs(ctx, fs, dstPath, perm, response.Body)
+	var source io.Reader = response.Body
+	for _, wrap := range wrappers {
+		reader, cleanup := wrap(ctx, source, response.ContentLength)
+		if cleanup != nil {
+			defer cleanup()
+		}
+		source = reader
+	}
+
+	return iotools.WriteFileAtomicInFs(ctx, fs, dstPath, perm, source)
 }
 
 func GetBytes(ctx context.Context, url string) ([]byte, error) {

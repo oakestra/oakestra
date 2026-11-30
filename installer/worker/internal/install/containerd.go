@@ -16,6 +16,7 @@ import (
 	"github.com/oakestra/oakestra/installer/internal/download"
 	"github.com/oakestra/oakestra/installer/internal/enact"
 	"github.com/oakestra/oakestra/installer/internal/iotools"
+	"github.com/oakestra/oakestra/installer/internal/progress"
 	"github.com/oakestra/oakestra/installer/internal/systemd"
 )
 
@@ -101,7 +102,7 @@ func installRunc(ctx context.Context) error {
 	}
 
 	url := fmt.Sprintf("https://github.com/opencontainers/runc/releases/download/v1.5.0/runc.%s", runtime.GOARCH)
-	return download.GetFile(ctx, url, runcPath, 0o755)
+	return download.GetFile(ctx, url, runcPath, 0o755, progress.Track(filepath.Base(runcPath)))
 }
 
 func installContainerdService(ctx context.Context) error {
@@ -123,7 +124,7 @@ func installContainerdService(ctx context.Context) error {
 	}
 
 	const unitURL = "https://raw.githubusercontent.com/containerd/containerd/refs/tags/v2.3.2/containerd.service"
-	return download.GetFile(ctx, unitURL, unitPath, 0o644)
+	return download.GetFile(ctx, unitURL, unitPath, 0o644, progress.Track(filepath.Base(unitPath)))
 }
 
 func installRuntimeArchives(ctx context.Context, tempDir string) (err error) {
@@ -171,7 +172,7 @@ func installRuntimeArchives(ctx context.Context, tempDir string) (err error) {
 }
 
 func downloadAndStageRuntimeArchive(ctx context.Context, staged *iotools.StagedFiles, url, archivePath, dstDir string, tarNameRegex *regexp.Regexp) error {
-	if err := download.GetFile(ctx, url, archivePath, 0o644); err != nil {
+	if err := download.GetFile(ctx, url, archivePath, 0o644, progress.Track(filepath.Base(archivePath))); err != nil {
 		return err
 	}
 
