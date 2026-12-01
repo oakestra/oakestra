@@ -225,3 +225,17 @@ func dedupeAppend(list []string, v string) []string {
 	}
 	return append(list, v)
 }
+
+// stashPortalLink stores the parameters of a portal registration for the daemon, which
+// registers the network with the portal once the node has its p2p network.
+func stashPortalLink(portalURL, installation, code, certPin string) error {
+	if installation == "" || code == "" {
+		return errors.New("--portal requires both --installation and --portal-code")
+	}
+	conf, err := config.Read()
+	if err != nil {
+		return err
+	}
+	conf.P2P.PendingPortal = config.PendingPortal{URL: portalURL, Installation: installation, Code: code, CertPin: certPin}
+	return config.Write(conf)
+}

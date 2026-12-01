@@ -120,9 +120,13 @@ orchestrator. How it works, end to end: [`P2P_MODE.md`](P2P_MODE.md).
   via `bestrandomfit`. Tune with `NodeEngine config sched --sample N --probe-timeout S`.
   `--local` skips placement. Lifecycle: `services ls|logs|inspect`, `members`, `scale <job> <n>`,
   `undeploy <job> [instance]`, `drain`. Services scale as numbered instances behind one RR ServiceIP.
+- **Portal**: `NodeEngine portal link <url> --installation <id> --code <code>` links the network to
+  a dashboard hosted anywhere the nodes can reach. One member, the gateway (lowest UUID that is
+  up), keeps an outbound WebSocket to it and answers `/api/...` requests relayed over it, each
+  authorised by a user token the node verifies itself. Portal authors: see `P2P_PORTAL.md`.
 - **Networking**: every node uses the same fixed local subnet (10.18.0.0/26) — the per-node
   subnet request to root/cluster is **deprecated** (endpoints now return the fixed subnet).
-  Instance IPs come from a per-node /24 block in 10.30.0.0/16. Membership + service registry
+  Instance IPs come from a per-node /24 block in the global range (10.20.0.0/14 by default). Membership + service registry
   ride SWIM gossip (`hashicorp/memberlist`), PSK-encrypted (AES-GCM).
 - **Resilience**: SLAs replicate to k=3 HRW custodians (host + 2 backups); on host death the
   primary live custodian reschedules (a generation counter resolves reboot-vs-failover

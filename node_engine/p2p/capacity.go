@@ -99,12 +99,22 @@ func (c *Controller) capacityHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	query.Del("network")
+	writeJSON(w, NetworkCapacity{
+		Members:         c.sweepCapacity(r.Context(), req, query),
+		Sample:          c.schedSample(),
+		ProbeTimeoutSec: int(c.schedProbeTimeout().Seconds()),
+	})
+}
+
+// sweepCapacity asks every member for its capacity, concurrently. A member that does
+// not answer gets a row with Error set instead.
+func (c *Controller) sweepCapacity(ctx context.Context, req *BidRequest, query url.Values) []MemberCapacity {
 	members, err := c.nm.Members()
 	if err != nil || len(members) == 0 {
 		// Same fallback as ScheduleJob: without membership, placement is local only.
 		members = []MemberInfo{{UUID: c.NodeUUID}}
 	}
-	query.Del("network")
 	rows := make([]MemberCapacity, len(members))
 	var wg sync.WaitGroup
 	for i, m := range members {
@@ -117,7 +127,7 @@ func (c *Controller) capacityHandler(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func(row *MemberCapacity, m MemberInfo) {
 			defer wg.Done()
-			capacity, err := c.peerCapacity(r.Context(), m, query)
+			capacity, err := c.peerCapacity(ctx, m, query)
 			if err != nil {
 				row.Error = err.Error()
 				return
@@ -126,8 +136,7 @@ func (c *Controller) capacityHandler(w http.ResponseWriter, r *http.Request) {
 		}(&rows[i], m)
 	}
 	wg.Wait()
-
-	writeJSON(w, NetworkCapacity{Members: rows, Sample: c.schedSample(), ProbeTimeoutSec: int(c.schedProbeTimeout().Seconds())})
+	return rows
 }
 
 // peerCapacity fetches one member's local capacity over its control API.

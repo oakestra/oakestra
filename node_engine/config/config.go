@@ -89,6 +89,16 @@ type P2PConfig struct {
 	SchedRetryMaxSec     int           `json:"sched_retry_max_sec"`      // PENDING retry backoff cap, default 300
 	ReplicaFactor        int           `json:"replica_factor"`           // SLA custodians per job, default 3
 	Pending              PendingEnroll `json:"pending_enroll,omitempty"` // one-shot join params (cleared after enrollment)
+	PendingPortal        PendingPortal `json:"pending_portal,omitempty"` // one-shot portal registration (cleared once linked)
+}
+
+// PendingPortal carries the parameters of a portal registration from the boot command
+// to the daemon, which registers the network with the portal and clears them.
+type PendingPortal struct {
+	URL          string `json:"url"`          // portal base address
+	Installation string `json:"installation"` // installation id issued by the portal
+	Code         string `json:"code"`         // one-time registration code
+	CertPin      string `json:"cert_pin"`     // optional sha256 fingerprint of the portal's certificate
 }
 
 // PendingEnroll carries one-shot enrollment parameters from the boot/config command

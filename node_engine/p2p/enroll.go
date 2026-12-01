@@ -45,6 +45,8 @@ type Creds struct {
 	// GlobalIPRange is the network's range of network-wide unique addresses. Every member
 	// must route the same one, so it is fixed at genesis and handed to each joiner.
 	GlobalIPRange string `json:"global_ip_range,omitempty"`
+	// Portal is the network's link to a portal, if it has or had one; see portal.go.
+	Portal *PortalLink `json:"portal,omitempty"`
 }
 
 // GlobalIPRange returns the range of network-wide unique addresses of the network this
@@ -274,6 +276,8 @@ type enrollResponse struct {
 	Seeds     []string          `json:"seeds"`
 	// GlobalIPRange is the network's range of network-wide unique addresses.
 	GlobalIPRange string `json:"global_ip_range,omitempty"`
+	// Portal is the network's link to a portal, so a joiner can act as its gateway.
+	Portal *PortalLink `json:"portal,omitempty"`
 }
 
 // ServeEnrollment runs the members-only onboarding endpoint on :<enrollPort> over TLS
@@ -311,7 +315,7 @@ func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
 		_ = SaveCreds(creds)
 
 		seeds := []string{fmt.Sprintf("%s:%d", requestHostIP(r), gossipPort)}
-		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange})
+		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange, Portal: creds.Portal})
 		logger.InfoLogger().Printf("p2p enroll: admitted %s (%s)", req.NodeUUID, req.Fingerprint[:23])
 	})
 
@@ -377,7 +381,7 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&er); err != nil {
 		return Creds{}, err
 	}
-	creds := Creds{GossipKey: er.GossipKey, Roster: er.Roster, Seeds: er.Seeds, GlobalIPRange: er.GlobalIPRange}
+	creds := Creds{GossipKey: er.GossipKey, Roster: er.Roster, Seeds: er.Seeds, GlobalIPRange: er.GlobalIPRange, Portal: er.Portal}
 	if creds.Roster == nil {
 		creds.Roster = map[string]string{}
 	}

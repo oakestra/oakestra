@@ -286,6 +286,67 @@ var (
 
 	tokenTTL time.Duration
 
+	portalLinkInstallation string
+	portalLinkCode         string
+	portalLinkCert         string
+
+	portalCmd = &cobra.Command{
+		Use:   "portal",
+		Short: "Link this p2p network to a portal its users manage it through",
+	}
+
+	portalLinkCmd = &cobra.Command{
+		Use:   "link [portal-url]",
+		Short: "Register the network with a portal, using the installation id and one-time code it issued",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireP2PMode(); err != nil {
+				return err
+			}
+			payload, _ := json.Marshal(map[string]string{
+				"url": args[0], "installation_id": portalLinkInstallation, "code": portalLinkCode, "cert_pin": portalLinkCert,
+			})
+			var status p2pnode.PortalStatus
+			if err := ctrlPost("/ctrl/portal", payload, &status); err != nil {
+				return err
+			}
+			fmt.Printf("Linked to %s as installation %s. The other nodes of the network pick the link up by themselves.\n", status.URL, status.InstallationID)
+			printPortalStatus(status)
+			return nil
+		},
+	}
+
+	portalUnlinkCmd = &cobra.Command{
+		Use:   "unlink",
+		Short: "Remove the network's portal link; only the CLI on the nodes manages it afterwards",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireP2PMode(); err != nil {
+				return err
+			}
+			if err := ctrlDelete("/ctrl/portal"); err != nil {
+				return err
+			}
+			fmt.Println("Portal link removed.")
+			return nil
+		},
+	}
+
+	portalStatusCmd = &cobra.Command{
+		Use:   "status",
+		Short: "Show the portal link and which node holds the connection",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireP2PMode(); err != nil {
+				return err
+			}
+			var status p2pnode.PortalStatus
+			if err := ctrlGet("/ctrl/portal", &status); err != nil {
+				return err
+			}
+			printPortalStatus(status)
+			return nil
+		},
+	}
+
 	addp2pCmd = &cobra.Command{
 		Use:   "addp2p",
 		Short: "Onboard a new node: mint a single-use join token and print the copy-paste commands",
@@ -413,6 +474,13 @@ func init() {
 	rootCmd.AddCommand(addp2pCmd)
 	rootCmd.AddCommand(revokeCmd)
 	rootCmd.AddCommand(drainCmd)
+	rootCmd.AddCommand(portalCmd)
+	portalCmd.AddCommand(portalLinkCmd)
+	portalCmd.AddCommand(portalUnlinkCmd)
+	portalCmd.AddCommand(portalStatusCmd)
+	portalLinkCmd.Flags().StringVar(&portalLinkInstallation, "installation", "", "Installation id issued by the portal")
+	portalLinkCmd.Flags().StringVar(&portalLinkCode, "code", "", "One-time registration code issued by the portal")
+	portalLinkCmd.Flags().StringVar(&portalLinkCert, "cert", "", "sha256 fingerprint of the portal's certificate, if no public authority signed it")
 	servicesCmd.AddCommand(servicesLsCmd)
 	servicesCmd.AddCommand(servicesLogsCmd)
 	servicesCmd.AddCommand(servicesInspectCmd)
@@ -584,4 +652,34 @@ func nmGet(path string, out interface{}) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return decodeCtrl(resp, out)
+}
+
+func printPortalStatus(status p2pnode.PortalStatus) {
+	if !status.Linked {
+		fmt.Println("This network is not linked to a portal.")
+		return
+	}
+	fmt.Printf("Portal:        %s\n", status.URL)
+	fmt.Printf("Installation:  %s\n", status.InstallationID)
+	switch {
+	case status.Gateway == "":
+		fmt.Println("Gateway:       none — no node could reach the portal; they retry in turn")
+	case status.IsGateway:
+		fmt.Println("Gateway:       this node")
+	default:
+		fmt.Printf("Gateway:       %s\n", status.Gateway)
+	}
+	if status.IsGateway {
+		if status.Connected {
+			fmt.Printf("Connection:    up since %s\n", time.Unix(status.ConnectedSince, 0).Format(time.RFC3339))
+		} else {
+			fmt.Println("Connection:    down")
+		}
+	}
+	if status.LastError != "" {
+		fmt.Printf("Last error:    %s\n", status.LastError)
+	}
+	if status.UnreachableUntil > 0 {
+		fmt.Printf("This node could not reach the portal and stays aside until %s\n", time.Unix(status.UnreachableUntil, 0).Format(time.RFC3339))
+	}
 }

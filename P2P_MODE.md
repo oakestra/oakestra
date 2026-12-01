@@ -409,7 +409,7 @@ One entry per **(job, hosting node)**:
   "generation": 3,                       // highest generation among the instances below
   "version":    17,                      // per-entry LWW counter
   "ttl_deadline": 0,                     // unix seconds; 0 = no expiry (set on tombstones)
-  "meta":       "",                      // payload of reserved entries (__roster__, __caps__, __blocks__)
+  "meta":       "",                      // payload of reserved entries (__roster__, __caps__, __blocks__, __portal__)
   "created_at": 1795804800,              // when the service was created; decides who keeps a contested address (§9.6)
   "rr_epoch":   0,                       // how often the RR ServiceIP was replaced; the highest is current
   "visibility": {                        // who may reach the job and whom it may reach (§9.5)
@@ -951,6 +951,12 @@ existing typed clients parse the responses unchanged:
 | `GET /api/service/{id}` | One service |
 | `POST /api/service/{id}/instance` | Adds one instance. The first call after a create is the instance the create already placed (see below). |
 | `DELETE /api/service/{id}/instance/{n}` | Removes that instance; removing the last one deletes the service |
+| `GET /api/application/{appID}` | One application |
+| `DELETE /api/application/{appID}` | Removes every service of the application |
+| `POST /api/service` | Same as `POST /api/application`: the body is an SLA |
+| `DELETE /api/service/{id}` | Removes the service with all its instances |
+| `GET /api/service/{id}/instance/{n}/logs[?tail=N]` | The end of one instance's log, fetched from its host |
+| `GET /api/clusters` | A list with one cluster, `_id` `p2p`: the whole network, with totals over the nodes that answered and a `nodes` array of its members ([clusters.go](node_engine/p2p/clusters.go)). Each instance in the service endpoints carries `cluster_id: "p2p"` and the hosting node's UUID as `worker_id`. |
 
 **Create and deploy.** On a root orchestrator, creating an application registers its services with
 no instances, and each `oak service deploy` starts one. A p2p network has nowhere to keep a service
@@ -984,6 +990,8 @@ root orchestrator; the only difference is that the first instance starts at crea
 | `NodeEngine services inspect <job>` | Registry view of one service: host, IPs, status, generation |
 | `NodeEngine drain [--maintenance <dur>]` | Undeploy everything local, or announce a maintenance window |
 | `NodeEngine revoke <node-uuid>` | Evict a member and rotate network keys |
+| `NodeEngine portal link <url> --installation <id> --code <code> [--cert sha256:…]` | Link the network to a portal its users manage it through ([§12.4](#124-linking-a-portal)). At first start the same is done with `--portal`, `--installation`, `--portal-code` and `--portal-cert`. |
+| `NodeEngine portal status` / `unlink` | Show the link and which node holds the connection, or remove the link from the whole network |
 | `NodeEngine config mode p2p\|cluster\|show` | Switch modes (see below) |
 | `NodeEngine config sched [--sample N] [--probe-timeout S]` | Show or tune placement parameters |
 
@@ -1012,6 +1020,37 @@ root orchestrator; the only difference is that the first instance starts at crea
 
 The troubleshoot skill ([SKILLS/troubleshoot-oakestra.md](SKILLS/troubleshoot-oakestra.md)) has a
 p2p section under worker diagnostics.
+
+### 12.4 Linking a portal
+
+A network can be managed from a **portal**: a dashboard hosted wherever the nodes can reach it,
+public or on the local network. The nodes do not need to be reachable from it. What a portal has
+to implement, and the API it gets, is in [P2P_PORTAL.md](P2P_PORTAL.md); this is the node's side
+([portal.go](node_engine/p2p/portal.go), [portalauth.go](node_engine/p2p/portalauth.go)).
+
+- **Linking** registers the network with the portal once, using the installation id and one-time
+  code the portal issued. The answer (a secret for the connection, and the identity provider whose
+  user tokens to accept) is stored with the network credentials in `creds.json`.
+- **Every member gets the link.** A joining node receives it at enrollment. Members that were
+  already there learn from the gossip (a `__portal__` registry entry carrying the link's
+  timestamp) that a newer link state exists and fetch it from a member that has it, over the
+  control API. Unlinking spreads the same way.
+- **One member is the gateway**: the one with the lowest UUID among the members that are up, not
+  in a maintenance window, and have not reported the portal out of their reach. Only the gateway
+  connects, with an outbound WebSocket. Each member works this out from its own membership view
+  every 5 s, so when the gateway disappears the next member connects by itself, and when a member
+  with a lower UUID appears the current gateway hangs up.
+- **A gateway that cannot reach the portal** for a minute announces it in its `__portal__` entry
+  and steps aside for ten minutes, so the next member tries. If the portal is down for everyone,
+  the members step aside in turn and the network stays quiet until the first is due again.
+- **Requests** arrive on the connection for the `/api/...` routes of [§11](#11-using-the-oak-cli)
+  and are handled in-process by the same handlers. Each carries the token of the user who made it.
+  The node verifies it against the identity provider's published keys (signature, issuer, expiry,
+  and that it is addressed to this installation) and checks the user's role: any role may read,
+  `Admin` and `Application_Provider` may change what runs. The portal's own word counts for
+  nothing. Every relayed request is logged with the user's name.
+- **Without a link nothing connects outward**, and the control API keeps accepting members only.
+  The CLI on the nodes works the same with or without a portal.
 
 ---
 
@@ -1064,6 +1103,7 @@ AssignResponse { ok, reason }
 | `sched_retry_max_sec` | `300` | PENDING backstop retry interval |
 | `replica_factor` | `3` | Custodians per job (k) |
 | `pending_enroll` | – | One-shot `{init, join, token, ca_hash}`, cleared after enrollment |
+| `pending_portal` | – | One-shot `{url, installation, code, cert_pin}` from the `--portal` flags, cleared once the network is linked. If linking fails the node starts anyway and tries again at its next start. |
 
 The top-level `node_uuid` is the node's stable p2p identity. Secrets (PSK, keys) are **not** stored
 in this file. They live under `/etc/oakestra/p2p/`.
@@ -1131,6 +1171,13 @@ The shared-subnet work applies to **both** modes:
   connection. It cannot open one, but it can draw a reset from the target, which tells the sender
   that the instance exists. A caller is identified by its source address, which a member holding
   the gossip key could forge.
+- **The portal link's secret is held by every member**, like the gossip key. A member that leaves
+  the network keeps it until the network is linked again and the portal revokes the old one.
+- **Portal requests are not replayed.** One that is in flight when the gateway changes is lost;
+  the portal has to send it again.
+- **A member that was offline while the network was linked** learns of the link from the gossip
+  after it returns, which can take tens of seconds. If it has the lowest UUID, nothing is
+  connected to the portal until then.
 - **A service cannot exist with zero instances.** Creating one places instance 0, and removing
   the last instance deletes it. The marker that makes the first `oak service deploy` after a
   create count as that instance is kept in memory on the node that received the create; if that

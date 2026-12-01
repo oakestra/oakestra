@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -60,6 +61,8 @@ type Controller struct {
 	// announcedBlocks is the block claim last gossiped, to gossip it again only when
 	// it changes.
 	announcedBlocks string
+	// portal is this node's part in the network's link to a portal; see portal.go.
+	portal portalRuntime
 }
 
 // instanceKey identifies one instance of a job.
@@ -134,21 +137,15 @@ func (c *Controller) Serve() error {
 	router.HandleFunc("/ctrl/services/{job}/{instance}", c.undeployHandler).Methods("DELETE")
 	router.HandleFunc("/ctrl/logs", c.logsHandler).Methods("GET")
 	router.HandleFunc("/ctrl/capacity", c.capacityHandler).Methods("GET")
-	// Root-API-compatible subset so `oak app`/`oak service` work against a p2p worker.
-	// Shapes match the root system_manager; see the compat section below.
-	router.HandleFunc("/api/application", c.apiDeployHandler).Methods("POST", "PUT")
-	router.HandleFunc("/api/applications", c.apiListApplicationsHandler).Methods("GET")
-	router.HandleFunc("/api/services", c.apiListServicesHandler).Methods("GET")
-	router.HandleFunc("/api/services/", c.apiListServicesHandler).Methods("GET")
-	router.HandleFunc("/api/services/{appID}", c.apiListServicesHandler).Methods("GET")
-	router.HandleFunc("/api/service/{id}", c.apiGetServiceHandler).Methods("GET")
-	// In p2p, a service is scheduled at create time, so an explicit instance deploy is a
-	// no-op success; undeploy maps onto the p2p undeploy path.
-	router.HandleFunc("/api/service/{id}/instance", c.apiInstanceDeployHandler).Methods("POST")
-	router.HandleFunc("/api/service/{id}/instance/{n}", c.apiInstanceUndeployHandler).Methods("DELETE")
+	router.HandleFunc("/ctrl/portal", c.portalLinkHandler).Methods("POST")
+	router.HandleFunc("/ctrl/portal", c.portalUnlinkHandler).Methods("DELETE")
+	router.HandleFunc("/ctrl/portal", c.portalStatusHandler).Methods("GET")
+	router.HandleFunc("/ctrl/portal/config", c.portalConfigHandler).Methods("GET")
+	c.apiRoutes(router)
 
 	go c.pendingRetryLoop()
 	go c.duplicateLoop()
+	go c.portalLoop(context.Background())
 
 	// Roster-pinned mutual TLS: serve with our self-signed
 	// cert and require every client to present a rostered cert. Plain HTTP only as a
@@ -168,6 +165,33 @@ func (c *Controller) Serve() error {
 	}
 	logger.InfoLogger().Printf("p2p: control API listening on :%d (PLAIN — no p2p creds found)", c.ControlPort)
 	return http.ListenAndServe(fmt.Sprintf(":%d", c.ControlPort), router)
+}
+
+// apiRoutes registers the root-API-compatible subset, so `oak app`/`oak service` and a
+// dashboard written for a root orchestrator work against a p2p worker. Shapes match
+// the root system manager; see the compat section below. The same routes answer the
+// requests a portal relays (see portal.go).
+func (c *Controller) apiRoutes(router *mux.Router) {
+	router.HandleFunc("/api/application", c.apiDeployHandler).Methods("POST", "PUT")
+	router.HandleFunc("/api/application/", c.apiDeployHandler).Methods("POST", "PUT")
+	router.HandleFunc("/api/application/{appID}", c.apiGetApplicationHandler).Methods("GET")
+	router.HandleFunc("/api/application/{appID}", c.apiDeleteApplicationHandler).Methods("DELETE")
+	router.HandleFunc("/api/applications", c.apiListApplicationsHandler).Methods("GET")
+	router.HandleFunc("/api/applications/", c.apiListApplicationsHandler).Methods("GET")
+	router.HandleFunc("/api/services", c.apiListServicesHandler).Methods("GET")
+	router.HandleFunc("/api/services/", c.apiListServicesHandler).Methods("GET")
+	router.HandleFunc("/api/services/{appID}", c.apiListServicesHandler).Methods("GET")
+	// Adding services to an application is the same operation as creating it: the
+	// body is an SLA either way.
+	router.HandleFunc("/api/service", c.apiDeployHandler).Methods("POST")
+	router.HandleFunc("/api/service/", c.apiDeployHandler).Methods("POST")
+	router.HandleFunc("/api/service/{id}", c.apiGetServiceHandler).Methods("GET")
+	router.HandleFunc("/api/service/{id}", c.apiDeleteServiceHandler).Methods("DELETE")
+	router.HandleFunc("/api/service/{id}/instance", c.apiInstanceDeployHandler).Methods("POST")
+	router.HandleFunc("/api/service/{id}/instance/{n}", c.apiInstanceUndeployHandler).Methods("DELETE")
+	router.HandleFunc("/api/service/{id}/instance/{n}/logs", c.apiInstanceLogsHandler).Methods("GET")
+	router.HandleFunc("/api/clusters", c.apiClustersHandler).Methods("GET")
+	router.HandleFunc("/api/clusters/", c.apiClustersHandler).Methods("GET")
 }
 
 // ---------- deploy (coordinator role) ----------
@@ -1225,6 +1249,8 @@ type apiInstance struct {
 	HostIP         string `json:"host_ip"`
 	HostPort       int    `json:"host_port"`
 	WorkerID       string `json:"worker_id"`
+	// ClusterID is always P2PClusterID: the network is the one cluster there is.
+	ClusterID string `json:"cluster_id"`
 }
 
 // registrySnapshot returns the network-wide registry entries, skipping internal ones.
@@ -1256,6 +1282,11 @@ func (c *Controller) buildServices() []apiService {
 	order := []string{}
 	// custody (pending, not yet in the registry) surfaces as a CREATING service too
 	for _, e := range c.registrySnapshot() {
+		if len(e.Instances) == 0 {
+			// what a host leaves behind for a while after its last instance of the
+			// job is gone, so the removal spreads; not a service
+			continue
+		}
 		appID, appName, appNs := appIDOf(e.JobName)
 		parts := strings.Split(e.JobName, ".")
 		msName, msNs := e.JobName, ""
@@ -1282,7 +1313,7 @@ func (c *Controller) buildServices() []apiService {
 			svc.InstanceList = append(svc.InstanceList, apiInstance{
 				InstanceNumber: inst.InstanceNumber, Status: inst.Status,
 				PublicIP: inst.HostIP, HostIP: inst.HostIP, HostPort: inst.HostPort,
-				WorkerID: e.NodeUUID,
+				WorkerID: e.NodeUUID, ClusterID: P2PClusterID,
 			})
 		}
 	}
@@ -1371,6 +1402,77 @@ func (c *Controller) apiGetServiceHandler(w http.ResponseWriter, r *http.Request
 		}
 	}
 	http.Error(w, fmt.Sprintf("service %s not found", id), http.StatusNotFound)
+}
+
+// apiGetApplicationHandler (GET /api/application/{appID}) returns one application.
+func (c *Controller) apiGetApplicationHandler(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["appID"]
+	for _, app := range c.buildApplications() {
+		if app.ApplicationID == id {
+			writeJSON(w, app)
+			return
+		}
+	}
+	http.Error(w, fmt.Sprintf("application %s not found", id), http.StatusNotFound)
+}
+
+// removeService removes every instance of a service, which is what deletes it: a p2p
+// network keeps no record of a service that runs nowhere.
+func (c *Controller) removeService(jobName string) error {
+	instances := c.instancesOf(jobName)
+	if len(instances) == 0 {
+		return fmt.Errorf("service %s not found", jobName)
+	}
+	for _, instance := range instances {
+		if err := c.Undeploy(jobName, instance); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// apiDeleteServiceHandler (DELETE /api/service/{id}) removes a service with all its instances.
+func (c *Controller) apiDeleteServiceHandler(w http.ResponseWriter, r *http.Request) {
+	if err := c.removeService(mux.Vars(r)["id"]); err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	writeJSON(w, map[string]string{"message": "service deleted"})
+}
+
+// apiDeleteApplicationHandler (DELETE /api/application/{appID}) removes every service
+// of an application, and with them the application.
+func (c *Controller) apiDeleteApplicationHandler(w http.ResponseWriter, r *http.Request) {
+	id := mux.Vars(r)["appID"]
+	removed := 0
+	for _, svc := range c.buildServices() {
+		if svc.ApplicationID != id {
+			continue
+		}
+		if err := c.removeService(svc.MicroserviceID); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		removed++
+	}
+	if removed == 0 {
+		http.Error(w, fmt.Sprintf("application %s not found", id), http.StatusNotFound)
+		return
+	}
+	writeJSON(w, map[string]string{"message": "application deleted"})
+}
+
+// apiInstanceLogsHandler (GET /api/service/{id}/instance/{n}/logs[?tail=N]) returns the
+// tail of one instance's log as plain text, fetched from its host.
+func (c *Controller) apiInstanceLogsHandler(w http.ResponseWriter, r *http.Request) {
+	vars := mux.Vars(r)
+	query := url.Values{"job": {vars["id"]}, "instance": {vars["n"]}}
+	if tail := r.URL.Query().Get("tail"); tail != "" {
+		query.Set("tail", tail)
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL.RawQuery = query.Encode()
+	c.logsHandler(w, r2)
 }
 
 // apiInstanceDeployHandler (POST /api/service/{id}/instance) deploys one more instance

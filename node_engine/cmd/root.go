@@ -32,6 +32,11 @@ var (
 	p2pJoin   string
 	p2pToken  string
 	p2pCaHash string
+	// Portal link, registered once the node has its p2p network
+	portalURL          string
+	portalInstallation string
+	portalCode         string
+	portalCert         string
 )
 
 var CONF_DIR = path.Join("/etc", "oakestra")
@@ -57,6 +62,10 @@ func init() {
 	rootCmd.Flags().StringVar(&p2pJoin, "join", "", "P2P enrollment bootstrap address ip:port (from 'addp2p')")
 	rootCmd.Flags().StringVar(&p2pToken, "token", "", "P2P single-use join token")
 	rootCmd.Flags().StringVar(&p2pCaHash, "ca-hash", "", "P2P trust-anchor pin (sha256:...) verified on first contact")
+	rootCmd.Flags().StringVar(&portalURL, "portal", "", "P2P: link the network to the portal at this address (with --installation and --portal-code)")
+	rootCmd.Flags().StringVar(&portalInstallation, "installation", "", "P2P: installation id issued by the portal")
+	rootCmd.Flags().StringVar(&portalCode, "portal-code", "", "P2P: one-time registration code issued by the portal")
+	rootCmd.Flags().StringVar(&portalCert, "portal-cert", "", "P2P: sha256 fingerprint of the portal's certificate, if no public authority signed it")
 }
 
 func nodeEngineDaemonManager() error {
@@ -71,6 +80,11 @@ func nodeEngineDaemonManager() error {
 		// P2P mode: persist mode + join params and skip cluster-address handling
 		if err := applyP2PStartup(p2pInit, p2pJoin, p2pToken, p2pCaHash); err != nil {
 			return err
+		}
+		if portalURL != "" {
+			if err := stashPortalLink(portalURL, portalInstallation, portalCode, portalCert); err != nil {
+				return err
+			}
 		}
 	}
 

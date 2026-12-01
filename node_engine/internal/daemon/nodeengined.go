@@ -113,6 +113,19 @@ func main() {
 				logger.ErrorLogger().Fatalf("P2P genesis failed: %v", err)
 			}
 		}
+		// A portal registration asked for at boot. A failure does not stop the node:
+		// the parameters stay for the next start, and `NodeEngine portal link` does
+		// the same by hand.
+		if pending := configs.P2P.PendingPortal; pending.URL != "" {
+			if _, err := p2pnode.LinkPortal(configs.NodeUUID, pending.URL, pending.Installation, pending.Code, pending.CertPin); err != nil {
+				logger.ErrorLogger().Printf("P2P: linking to the portal failed: %v", err)
+			} else {
+				configs.P2P.PendingPortal = config.PendingPortal{}
+				if err := config.Write(configs); err != nil {
+					logger.ErrorLogger().Printf("WARN: could not clear portal registration params: %v", err)
+				}
+			}
+		}
 		// Every member runs the enrollment endpoint — any member can onboard.
 		go func() {
 			enrollPort := configs.P2P.EnrollPort
