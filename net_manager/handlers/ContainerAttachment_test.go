@@ -31,7 +31,7 @@ func serveAttachmentRequest(router *mux.Router, path, body string) *httptest.Res
 	return w
 }
 
-func TestContainerAttachmentAPI(t *testing.T) {
+func TestContainerAttachmentAPISucceedsWhenAnnouncementFails(t *testing.T) {
 	var calls []string
 	want := model.AttachResult{
 		HostInterface:      model.AttachedInterface{Name: "host-veth", MAC: "02:00:00:00:00:01"},
@@ -58,6 +58,10 @@ func TestContainerAttachmentAPI(t *testing.T) {
 			if name != testService.Name || instance != testService.InstanceNumber || ipv4 != "10.19.1.2" || ipv6 != "fc00::2" {
 				t.Fatalf("unexpected deployment announcement: %s.%d %s %s", name, instance, ipv4, ipv6)
 			}
+			return errors.New("broker unavailable")
+		},
+		detach: func(model.DetachRequest) error {
+			t.Fatal("an announcement failure must not detach the container")
 			return nil
 		},
 		refresh: func(service model.ServiceRef) {
@@ -124,41 +128,5 @@ func TestContainerAttachmentDoesNotAnnounceOrDetachWhenSetupFails(t *testing.T) 
 		if w := serveAttachmentRequest(router, "/container/attach", testAttachJSON); w.Code != tc.status {
 			t.Errorf("%v returned %d, want %d", tc.err, w.Code, tc.status)
 		}
-	}
-}
-
-func TestContainerAttachmentRollsBackFailedAnnouncement(t *testing.T) {
-	var calls []string
-	h := containerAttachmentHandler{
-		attach: func(model.AttachRequest) (model.AttachResult, error) {
-			calls = append(calls, "attach")
-			return model.AttachResult{}, nil
-		},
-		announce: func(string, int, string, string) error {
-			calls = append(calls, "announce")
-			return errors.New("broker unavailable")
-		},
-		detach: func(req model.DetachRequest) error {
-			calls = append(calls, "detach")
-			if req.Key != testKey {
-				t.Fatalf("unexpected rollback key: %+v", req.Key)
-			}
-			if len(calls) == 3 {
-				return errors.New("cleanup failed")
-			}
-			return nil
-		},
-	}
-	router := mux.NewRouter()
-	h.register(router)
-	w := serveAttachmentRequest(router, "/container/attach", testAttachJSON)
-	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "broker unavailable") || !strings.Contains(w.Body.String(), "rollback: cleanup failed") {
-		t.Fatalf("unexpected attach response: %d %s", w.Code, w.Body)
-	}
-	if w := serveAttachmentRequest(router, "/container/detach", testDetachJSON); w.Code != http.StatusNoContent {
-		t.Fatalf("cleanup retry failed: %d %s", w.Code, w.Body)
-	}
-	if !slices.Equal(calls, []string{"attach", "announce", "detach", "detach"}) {
-		t.Fatalf("unexpected operations: %v", calls)
 	}
 }

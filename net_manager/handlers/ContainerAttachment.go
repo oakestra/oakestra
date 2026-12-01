@@ -31,9 +31,7 @@ type containerAttachmentHandler struct {
 	// detach removes the attachment by key.
 	detach func(model.DetachRequest) error
 
-	// announce publishes the service name, instance number, and IPv4 and IPv6
-	// addresses. It returns an error if the broker does not acknowledge the
-	// publish.
+	// announce sends the deployment update on a best-effort basis.
 	announce func(serviceName string, instance int, ipv4, ipv6 string) error
 
 	// refresh schedules a local service-table refresh after a successful
@@ -49,11 +47,9 @@ type containerAttachmentHandler struct {
 // registration. The caller must only mount these routes on the Unix socket.
 func RegisterContainerAttachmentRoutes(router *mux.Router, environment *env.Environment) {
 	h := containerAttachmentHandler{
-		attach: environment.Attach,
-		detach: environment.Detach,
-		announce: func(name string, instance int, ipv4, ipv6 string) error {
-			return announceDeployment(name, instance, ipv4, ipv6, true)
-		},
+		attach:   environment.Attach,
+		detach:   environment.Detach,
+		announce: announceDeployment,
 		refresh: func(service model.ServiceRef) {
 			go updateInternalProxyDataStructures(environment, service.Name, service.InstanceNumber)
 		},
@@ -67,10 +63,8 @@ func (h *containerAttachmentHandler) register(router *mux.Router) {
 	router.HandleFunc("/container/detach", h.handleDetach).Methods(http.MethodPost)
 }
 
-// handleAttach configures a container's network and returns the attachment
-// details after the broker acknowledges the deployment announcement.
-// The environment rolls back partial setup on attach failure. If setup
-// succeeds but the announcement fails, the handler attempts to detach.
+// handleAttach configures a container's network and returns its attachment
+// details. MQTT announcement failure does not roll back local setup.
 func (h *containerAttachmentHandler) handleAttach(w http.ResponseWriter, r *http.Request) {
 	var request model.AttachRequest
 	if err := decodeAttachmentRequest(w, r, &request); err != nil {
@@ -109,14 +103,8 @@ func (h *containerAttachmentHandler) handleAttach(w http.ResponseWriter, r *http
 			ipv6 = addr.String()
 		}
 	}
-	// announce the deployment and attempt to detach if the announcement fails
 	if err := h.announce(request.Service.Name, request.Service.InstanceNumber, ipv4, ipv6); err != nil {
-		err = fmt.Errorf("announce deployment: %w", err)
-		if rollbackErr := h.detach(model.DetachRequest{Key: request.Key}); rollbackErr != nil {
-			err = errors.Join(err, fmt.Errorf("rollback: %w", rollbackErr))
-		}
-		writeAttachmentFailure(w, err)
-		return
+		logger.ErrorLogger().Printf("Announce container deployment: %v", err)
 	}
 
 	// schedule a local service-table refresh and return the attachment result

@@ -62,9 +62,7 @@ func RequestSubnetworkMqttBlocking() (mqttSubnetworkResponse, error) {
 	return mqttSubnetworkResponse{}, net.UnknownNetworkError("Invalid Subnetwork received")
 }
 
-// NotifyDeploymentStatus sends the deployment announcement. Set requireAck to
-// surface a broker error or an acknowledgement timeout to the caller.
-func NotifyDeploymentStatus(appname string, status string, instance int, nsip string, nsipv6 string, hostip string, hostport string, requireAck bool) error {
+func NotifyDeploymentStatus(appname string, status string, instance int, nsip string, nsipv6 string, hostip string, hostport string) error {
 	request := mqttDeployNotification{
 		Appname:        appname,
 		Status:         status,
@@ -75,14 +73,10 @@ func NotifyDeploymentStatus(appname string, status string, instance int, nsip st
 		Hostport:       hostport,
 	}
 	jsonreq, _ := json.Marshal(request)
-	client := GetNetMqttClient()
-	if requireAck {
-		return client.publishWithAck("service/deployed", string(jsonreq))
-	}
-	return client.PublishToBroker("service/deployed", string(jsonreq))
+	return GetNetMqttClient().PublishToBroker("service/deployed", string(jsonreq))
 }
 
-// NotifyAddressChange updates cluster about new node adress
+// Update cluster about new node adress
 func NotifyAddressChange(appname string, instance int, hostip string, hostport string) error {
 	request := mqttDeployNotification{
 		Appname:        appname,

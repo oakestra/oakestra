@@ -5,7 +5,6 @@ import (
 	"NetManager/logger"
 	"NetManager/model"
 	"NetManager/mqtt"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -60,19 +59,22 @@ func (t *deployTaskQueue) NewTask(request *ContainerDeployTask) {
 }
 
 func (t *deployTaskQueue) taskExecutor() {
-	for task := range t.newTask {
-		// deploy the network stack in the container
-		addr, addrv6, err := deploymentHandler(task)
-		if err != nil {
-			logger.ErrorLogger().Println("[ERROR]: ", err)
+	for {
+		select {
+		case task := <-t.newTask:
+			// deploy the network stack in the container
+			addr, addrv6, err := deploymentHandler(task)
+			if err != nil {
+				logger.ErrorLogger().Println("[ERROR]: ", err)
+			}
+			task.Finish <- TaskReady{
+				IP:   addr,
+				IPv6: addrv6,
+				Err:  err,
+			}
+			// asynchronously update proxy tables
+			updateInternalProxyDataStructures(task.Env, task.ServiceName, task.Instancenumber)
 		}
-		task.Finish <- TaskReady{
-			IP:   addr,
-			IPv6: addrv6,
-			Err:  err,
-		}
-		// asynchronously update proxy tables
-		updateInternalProxyDataStructures(task.Env, task.ServiceName, task.Instancenumber)
 	}
 }
 
@@ -101,11 +103,7 @@ func deploymentHandler(requestStruct *ContainerDeployTask) (net.IP, net.IP, erro
 		return nil, nil, err
 	}
 
-	err = announceDeployment(requestStruct.ServiceName, requestStruct.Instancenumber, addr.String(), addrv6.String(), false)
-	if err != nil {
-		if requestStruct.Runtime == env.CONTAINER_RUNTIME {
-			err = errors.Join(err, requestStruct.Env.DetachLegacy(requestStruct.ServiceName, requestStruct.Instancenumber))
-		}
+	if err := announceDeployment(requestStruct.ServiceName, requestStruct.Instancenumber, addr.String(), addrv6.String()); err != nil {
 		return nil, nil, err
 	}
 
@@ -122,11 +120,10 @@ func validateDeploymentName(name string) error {
 }
 
 // announceDeployment publishes the instance's addresses and the worker's
-// public endpoint over MQTT. If requireAck is true, a publish error or missing
-// broker acknowledgement is returned to the caller.
-func announceDeployment(name string, instance int, ipv4, ipv6 string, requireAck bool) error {
+// public endpoint over MQTT.
+func announceDeployment(name string, instance int, ipv4, ipv6 string) error {
 	return mqtt.NotifyDeploymentStatus(name, "DEPLOYED", instance, ipv4, ipv6,
-		model.NetConfig.NodePublicAddress, model.NetConfig.NodePublicPort, requireAck)
+		model.NetConfig.NodePublicAddress, model.NetConfig.NodePublicPort)
 }
 
 // updateInternalProxyDataStructures refreshes the local service table and
