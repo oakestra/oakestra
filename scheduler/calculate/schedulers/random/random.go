@@ -32,7 +32,7 @@ func (r Resources) ID() string { return r.BaseResources.ID }
 func (r Resources) ResourceConstraints() map[string]string {
 	constraints := make(map[string]string)
 	for _, c := range r.Constraints {
-		logger.DebugLogger().Printf("Constraint: %+v", c)
+		logger.DebugLogger("Constraint: %+v", c)
 		if c.Type == "direct" {
 			constraints["cluster_name"] = c.Cluster
 			constraints["node_name"] = c.Node
@@ -75,14 +75,24 @@ func (Scheduler) Calculate(job Resources, candidates []Resources) (Resources, er
 	}
 	filtered := filterRequirements(job, candidates)
 	if len(filtered) == 0 {
-		return Resources{}, placement.SchedulingError{NegativeSchedulingStatus: placement.NoActiveClusterWithCapacity}
+		status := placement.NoCapacityStatus(job.BaseResources, candidates, func(c Resources) bool {
+			return meetsAllButGPU(job, c)
+		})
+		return Resources{}, placement.SchedulingError{NegativeSchedulingStatus: status}
 	}
 	return filtered[rand.IntN(len(filtered))], nil
 }
 
 func filterRequirements(job Resources, candidates []Resources) []Resources {
 	return placement.Filter(candidates, func(c Resources) bool {
-		logger.DebugLogger().Printf("Filtering candidate: %v", c)
-		return placement.MeetsBasicRequirements(job.BaseResources, c.BaseResources)
+		logger.DebugLogger("Filtering candidate: %v", c)
+		return meetsAllButGPU(job, c) && placement.MeetsGPURequirements(job.BaseResources, c.BaseResources)
 	})
+}
+
+// meetsAllButGPU is every filter check except the GPU one. Calculate also uses
+// it on its own to tell a GPU shortage apart from other misses, so new filter
+// checks belong here rather than in filterRequirements.
+func meetsAllButGPU(job, c Resources) bool {
+	return placement.MeetsNonGPURequirements(job.BaseResources, c.BaseResources)
 }
