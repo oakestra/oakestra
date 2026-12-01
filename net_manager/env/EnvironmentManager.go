@@ -67,7 +67,6 @@ type Environment struct {
 
 type service struct {
 	ip          net.IP
-	ipv6        net.IP
 	sname       string
 	portmapping string
 	veth        *netlink.Veth

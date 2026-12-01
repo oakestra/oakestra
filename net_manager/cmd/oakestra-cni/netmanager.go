@@ -39,7 +39,7 @@ func post(socket, path string, request, result any) error {
 	if err != nil {
 		return fmt.Errorf("NetManager %s over %s: %w", path, socket, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if result == nil && resp.StatusCode == http.StatusNoContent {
 		return nil
 	}

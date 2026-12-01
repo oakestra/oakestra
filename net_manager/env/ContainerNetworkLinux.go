@@ -8,6 +8,7 @@
 package env
 
 import (
+	"NetManager/logger"
 	"NetManager/model"
 	"NetManager/network"
 	"errors"
@@ -49,7 +50,11 @@ func (linuxContainerNetwork) configurePeer(path, peer, ifName string, addresses 
 	if err != nil {
 		return model.AttachedInterface{}, fmt.Errorf("open network namespace: %w", err)
 	}
-	defer ns.Close()
+	defer func() {
+		if err := ns.Close(); err != nil {
+			logger.ErrorLogger().Printf("Close container network namespace %q: %v", path, err)
+		}
+	}()
 	handle, err := netlink.NewHandleAt(ns, unix.NETLINK_ROUTE)
 	if err != nil {
 		return model.AttachedInterface{}, fmt.Errorf("open namespace netlink handle: %w", err)
