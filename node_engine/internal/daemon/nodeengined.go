@@ -1,10 +1,12 @@
 package main
 
 import (
+	"flag"
 	"go_node_engine/addons"
 	"go_node_engine/cmd"
 	"go_node_engine/config"
 	"go_node_engine/csi"
+	"go_node_engine/internal/containercni"
 	"go_node_engine/jobs"
 	"go_node_engine/logger"
 	"go_node_engine/model"
@@ -33,20 +35,37 @@ func main() {
 		return
 	}
 
+	enableCNI := flag.Bool("cni", false, "Enable experimental CNI networking for containers")
+	flag.Parse()
+
 	var err error
 	configs, err = config.Read()
 	if err != nil {
 		logger.FatalErrorLogger("%v", err)
 	}
 
-	// set log directory
-	model.GetNodeInfo().SetLogDirectory(configs.AppLogs)
+	node := model.GetNodeInfo()
+	node.SetLogDirectory(configs.AppLogs)
+	node.SetClusterAddress(configs.ClusterAddress)
 
-	// set cluster address
-	model.GetNodeInfo().SetClusterAddress(configs.ClusterAddress)
+	// Resolve the socket before configuring the experimental container CNI client.
+	customSocket, customOverlay := strings.CutPrefix(configs.OverlayNetwork, "custom:")
+	if customOverlay {
+		node.SetOverlaySocket(customSocket)
+	}
+	var cniPlugin *containercni.Plugin
+	if *enableCNI {
+		if (configs.OverlayNetwork != config.AutoOakNetwork && !customOverlay) || node.NetManagerPort != 0 {
+			logger.FatalErrorLogger("Container CNI requires overlay networking via a local NetManager socket")
+		}
+		cniPlugin, err = containercni.NewPlugin(node.OverlaySocket)
+		if err != nil {
+			logger.FatalErrorLogger("%v", err)
+		}
+	}
 
 	// Initialize virtualization runtimes
-	runtimeManager, err := virtualization.NewRuntimeManager()
+	runtimeManager, err := virtualization.NewRuntimeManager(cniPlugin)
 	if err != nil {
 		logger.FatalErrorLogger("%v", err)
 	}
@@ -89,9 +108,7 @@ func main() {
 	case cmd.DISABLE_NETWORK:
 		logger.InfoLogger("Overlay network disabled 🟠")
 	default:
-		if strings.Contains(configs.OverlayNetwork, "custom:") {
-			netPath := strings.Split(configs.OverlayNetwork, ":")
-			model.GetNodeInfo().SetOverlaySocket(netPath[1])
+		if customOverlay {
 			model.EnableOverlay()
 		} else {
 			logger.InfoLogger("Invalid overlay network detected. Network disabled 🟠")
@@ -105,6 +122,9 @@ func main() {
 		err := requests.RegisterSelfToNetworkComponent(configs)
 		if err != nil {
 			logger.FatalErrorLogger("Error registering to NetManager: %v", err)
+		}
+		if cniPlugin != nil {
+			logger.InfoLogger("CNI networking enabled for containers")
 		}
 	}
 

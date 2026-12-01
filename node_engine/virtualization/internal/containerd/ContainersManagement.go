@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
+	"errors"
 	"fmt"
 	"go_node_engine/csi"
+	"go_node_engine/internal/containercni"
 	"go_node_engine/logger"
 	"go_node_engine/model"
 	"go_node_engine/model/gpu"
@@ -46,9 +48,21 @@ func init() {
 	}
 }
 
+type containerCreationRoutine func(
+	ctx context.Context,
+	image ctd.Image,
+	service model.Service,
+	startup chan bool,
+	errorchan chan error,
+	killChannel *chan bool,
+	statusChangeNotificationHandler func(service model.Service),
+)
+
 // ContainerRuntime is the struct that describes the container runtime
 type ContainerRuntime struct {
 	containerClient *ctd.Client
+	cni             *containercni.Plugin
+	createContainer containerCreationRoutine
 	killQueue       map[string]*chan bool
 	// Lock specific for the container runtime interactions.
 	// Only one interaction at a time as we have no guarantee the runtime will handle more.
@@ -78,7 +92,7 @@ const CLEANUP_TIMEOUT = 5 * time.Second
 const TASK_ID_LABEL = "io.oakestra.taskid"
 
 // GetContainerdRuntime returns the container runtime client
-func newContainerdRuntime(_ virtrt.RuntimeInfo) virtrt.Runtime {
+func newContainerdRuntime(info virtrt.RuntimeInfo) virtrt.Runtime {
 	client, err := ctd.New("/run/containerd/containerd.sock")
 	if err != nil {
 		logger.ErrorLogger("Unable to start the container engine: %v\n", err)
@@ -87,6 +101,12 @@ func newContainerdRuntime(_ virtrt.RuntimeInfo) virtrt.Runtime {
 
 	runtime := ContainerRuntime{
 		channelLock: &sync.RWMutex{},
+		cni:         info.ContainerCNI,
+	}
+
+	runtime.createContainer = runtime.containerCreationRoutineLegacy
+	if runtime.cni != nil {
+		runtime.createContainer = runtime.containerCreationRoutineCNI
 	}
 	runtime.containerClient = client
 	runtime.killQueue = make(map[string]*chan bool)
@@ -148,7 +168,7 @@ func findAdditionalRuntimePluginsAt(configPath string) iter.Seq[string] {
 	return emptyIterator
 }
 
-// StopContainerdClient stops the container runtime client
+// Stop stops the container runtime client
 func (r *ContainerRuntime) Stop() {
 	r.channelLock.Lock()
 	taskIDs := make([]string, 0, len(r.killQueue))
@@ -157,10 +177,10 @@ func (r *ContainerRuntime) Stop() {
 	}
 	r.channelLock.Unlock()
 
-	for _, taskId := range taskIDs {
-		err := r.Undeploy(taskid.ExtractServiceName(taskId), taskid.ExtractInstanceNumber(taskId))
+	for _, taskID := range taskIDs {
+		err := r.Undeploy(taskid.ExtractServiceName(taskID), taskid.ExtractInstanceNumber(taskID))
 		if err != nil {
-			logger.ErrorLogger("Unable to undeploy %s, error: %v", taskId, err)
+			logger.ErrorLogger("Unable to undeploy %s, error: %v", taskID, err)
 		}
 	}
 	waitDone := make(chan struct{})
@@ -168,10 +188,15 @@ func (r *ContainerRuntime) Stop() {
 		r.wg.Wait()
 		close(waitDone)
 	}()
+	shutdownTimeout := CLEANUP_TIMEOUT
+	if r.cni != nil {
+		// An in-flight ADD may need to finish before DEL and containerd cleanup.
+		shutdownTimeout += 2 * containercni.CommandTimeout
+	}
 	select {
 	case <-waitDone:
 		logger.InfoLogger("All containers stopped cleanly")
-	case <-time.After(CLEANUP_TIMEOUT):
+	case <-time.After(shutdownTimeout):
 		logger.ErrorLogger("Timed out waiting for containers to stop, forcing cleanup")
 		r.forceContainerCleanup()
 	}
@@ -237,7 +262,7 @@ func (r *ContainerRuntime) Deploy(service model.Service, statusChangeNotificatio
 
 	// create startup routine which will accompany the container through its lifetime
 	r.wg.Add(1)
-	go r.containerCreationRoutine(
+	go r.createContainer(
 		r.ctx,
 		image,
 		service,
@@ -269,7 +294,7 @@ func (r *ContainerRuntime) Undeploy(service string, instance int) error {
 	return fmt.Errorf("service not found")
 }
 
-func (r *ContainerRuntime) containerCreationRoutine(
+func (r *ContainerRuntime) containerCreationRoutineLegacy(
 	ctx context.Context,
 	image ctd.Image,
 	service model.Service,
@@ -483,6 +508,201 @@ func (r *ContainerRuntime) containerCreationRoutine(
 		csi.UnmountVolumes(mv)
 	}
 	statusChangeNotificationHandler(service)
+}
+
+func (r *ContainerRuntime) containerCreationRoutineCNI(
+	ctx context.Context,
+	image ctd.Image,
+	service model.Service,
+	startup chan bool,
+	errorchan chan error,
+	killChannel *chan bool,
+	statusChangeNotificationHandler func(service model.Service),
+) {
+
+	defer r.wg.Done()
+
+	taskId := taskid.Generate(service.Sname, service.Instance)
+	hostname := fmt.Sprintf("instance-%d", service.Instance)
+	service.StatusDetail = "Container is starting up"
+
+	releaseTask := func() {
+		r.channelLock.Lock()
+		delete(r.killQueue, taskId)
+		r.channelLock.Unlock()
+	}
+	revert := func(err error) {
+		releaseTask()
+		startup <- false
+		errorchan <- err
+	}
+
+	containerOpts := []ctd.NewContainerOpts{}
+	if service.Runtime != string(model.CONTAINER_RUNTIME) {
+		if strings.Contains("io.containerd", service.Runtime) {
+			containerOpts = append(containerOpts, ctd.WithRuntime(service.Runtime, &runcoptions.Options{}))
+		} else {
+			path, err := exec.LookPath(service.Runtime)
+			logger.InfoLogger("Using custom runtime %s", path)
+			if err != nil {
+				logger.ErrorLogger("ERROR: unable to find runtime %s, %v", service.Runtime, err)
+			}
+			containerOpts = append(containerOpts, ctd.WithRuntime(plugin.RuntimeRuncV2, &runcoptions.Options{BinaryName: path}))
+		}
+	}
+	containerOpts = append(containerOpts, ctd.WithNewSnapshot(fmt.Sprintf("%s-snapshotter", taskId), image))
+	containerOpts = append(containerOpts, ctd.WithImage(image))
+
+	specOpts := []oci.SpecOpts{
+		oci.WithImageConfig(image),
+		oci.WithHostHostsFile,
+		oci.WithHostname(hostname),
+		oci.WithEnv(append([]string{fmt.Sprintf("HOSTNAME=%s", hostname)}, service.Env...)),
+	}
+	if service.Privileged {
+		specOpts = append(specOpts, oci.WithDevices("/dev/fuse", "/dev/fuse", "rwm"))
+	}
+	if len(service.Commands) > 0 {
+		specOpts = append(specOpts, oci.WithProcessArgs(service.Commands...))
+	}
+
+	if service.Vgpus > 0 {
+		gpuDevices, err := selectBestGPUs(service.Vgpus)
+		if err != nil {
+			logger.ErrorLogger("Failed to select GPUs: %v", err)
+			specOpts = append(specOpts, nvidia.WithGPUs(nvidia.WithDevices(0), nvidia.WithAllCapabilities))
+			logger.InfoLogger("NVIDIA - Adding GPU 0 (fallback)")
+		} else {
+			specOpts = append(specOpts, nvidia.WithGPUs(nvidia.WithDevices(gpuDevices...), nvidia.WithAllCapabilities))
+			logger.InfoLogger("NVIDIA - Adding GPU(s): %v", gpuDevices)
+		}
+	}
+
+	var mountedVolumes []csi.MountedVolume
+	if len(service.Volumes) > 0 {
+		var mountErr error
+		mountedVolumes, mountErr = csi.MountVolumes(service)
+		if mountErr != nil {
+			csi.UnmountVolumes(mountedVolumes)
+			revert(mountErr)
+			return
+		}
+		specOpts = append(specOpts, withCSIVolumeMounts(mountedVolumes))
+		r.channelLock.Lock()
+		r.mountedVolumes[taskId] = mountedVolumes
+		r.channelLock.Unlock()
+	}
+
+	resolvconfFile, err := getResolveConfFile()
+	if err != nil {
+		revert(err)
+		return
+	}
+	specOpts = append(specOpts, withCustomResolvConf(resolvconfFile))
+
+	containerOpts = append(containerOpts, ctd.WithNewSpec(specOpts...))
+
+	containerOpts = append(containerOpts, ctd.WithAdditionalContainerLabels(map[string]string{TASK_ID_LABEL: taskId}))
+
+	container, err := r.containerClient.NewContainer(
+		ctx,
+		convertTaskIdToContainerId(taskId),
+		containerOpts...,
+	)
+	if err != nil {
+		revert(err)
+		return
+	}
+
+	// Configure log directory for task
+	file, err := os.OpenFile(fmt.Sprintf("%s/%s", model.GetNodeInfo().LogDirectory, taskId), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0644)
+	if err != nil {
+		revert(err)
+		return
+	}
+	//defer file.Close()
+	defer func() {
+		if err := file.Close(); err != nil {
+			logger.ErrorLogger("Unable to close log file: %v", err)
+		}
+	}()
+
+	// Pass task to containerd
+	task, err := container.NewTask(ctx, cio.NewCreator(cio.WithStreams(nil, file, file)))
+
+	if err != nil {
+		logger.ErrorLogger("ERROR: containerd task creation failure: %v", err)
+		_ = container.Delete(ctx)
+		revert(err)
+		return
+	}
+
+	// NB! The task now exists in containerd. If startup fails from here on,
+	// call cleanupTask before releasing the instance.
+	cleanupTask := func() error {
+		if err := removeCNITask(ctx, task, container); err != nil {
+			return err
+		}
+		r.unmountTaskVolumes(taskId)
+		return nil
+	}
+
+	exitStatusC, err := task.Wait(ctx)
+	if err != nil {
+		logger.ErrorLogger("ERROR: containerd task wait failure: %v", err)
+		revert(errors.Join(err, cleanupTask()))
+		return
+	}
+
+	attachment, err := r.cni.NewAttachment(container.ID(), task.Pid(), service.Sname, service.Instance, service.Ports)
+	if err != nil {
+		revert(errors.Join(err, cleanupTask()))
+		return
+	}
+	detach, err := startContainerWithCNI(ctx, attachment, task.Start)
+	if err != nil {
+		// Keep the instance claimed until network and containerd cleanup have been attempted.
+		revert(errors.Join(err, cleanupTask()))
+		return
+	}
+
+	startup <- true
+
+	service.Status = model.SERVICE_DEAD
+	var waitErr error
+	select {
+	case exitStatus := <-exitStatusC:
+		if err := exitStatus.Error(); err != nil {
+			// The task may still be running. Tear it down rather than leave it unwatched.
+			waitErr = fmt.Errorf("wait for containerd task exit: %w", err)
+			service.Status = model.SERVICE_FAILED
+		} else if exitStatus.ExitCode() == 0 && service.OneShot {
+			service.Status = model.SERVICE_COMPLETED
+		}
+	case <-*killChannel:
+	}
+
+	cleanupErr := errors.Join(detach(), cleanupTask())
+	if cleanupErr != nil {
+		cleanupErr = fmt.Errorf("container cleanup failed: %w", cleanupErr)
+	}
+	if err := errors.Join(waitErr, cleanupErr); err != nil {
+		service.StatusDetail = err.Error()
+		logger.ErrorLogger("%s: %s", taskId, service.StatusDetail)
+	}
+	releaseTask()
+	statusChangeNotificationHandler(service)
+}
+
+// unmountTaskVolumes unpublishes and unstages CSI volumes after container removal.
+func (r *ContainerRuntime) unmountTaskVolumes(taskID string) {
+	r.channelLock.Lock()
+	mounts := r.mountedVolumes[taskID]
+	delete(r.mountedVolumes, taskID)
+	r.channelLock.Unlock()
+	if len(mounts) != 0 {
+		csi.UnmountVolumes(mounts)
+	}
 }
 
 func getTotalCpuUsageByPid(pid int32) (float64, error) {
