@@ -6,10 +6,9 @@ import pytest
 import requests
 import structlog
 from oakestra_logging import configure_logging
-
-from ..ext_requests import cluster_requests
-from ..services.service_management import create_services_of_app
-from ..sla.versioned_sla_parser import SLAFormatError, parse_sla_json
+from system_manager.ext_requests import cluster_requests
+from system_manager.services.service_management import create_services_of_app
+from system_manager.sla.versioned_sla_parser import SLAFormatError, parse_sla_json
 
 
 @pytest.fixture(autouse=True)
@@ -116,7 +115,7 @@ def test_missing_deployment_records_keep_bound_identifiers(monkeypatch, capsys, 
 
 def test_sla_failure_logs_schema_reason_without_submitted_values(capsys):
     configure_logging("system_manager")
-    sample = Path(__file__).parent / "service_level_agreements" / "sla_correct_1.json"
+    sample = Path(__file__).parents[1] / "service_level_agreements" / "sla_correct_1.json"
     sla = json.loads(sample.read_text())
     sla["applications"][0]["application_name"] = "private-payload"
 
@@ -136,7 +135,7 @@ def test_sla_failure_logs_schema_reason_without_submitted_values(capsys):
 
 def test_service_creation_logs_validation_failure_once(capsys):
     configure_logging("system_manager")
-    sample = Path(__file__).parent / "service_level_agreements" / "sla_correct_1.json"
+    sample = Path(__file__).parents[1] / "service_level_agreements" / "sla_correct_1.json"
     sla = json.loads(sample.read_text())
     sla["applications"][0]["application_name"] = "private-payload"
 
@@ -153,7 +152,7 @@ def test_service_creation_logs_validation_failure_once(capsys):
 @pytest.mark.parametrize("applications", [None, 42, "invalid", {}])
 def test_invalid_applications_reaches_sla_validation(capsys, applications):
     configure_logging("system_manager", level="DEBUG")
-    sample = Path(__file__).parent / "service_level_agreements" / "sla_correct_1.json"
+    sample = Path(__file__).parents[1] / "service_level_agreements" / "sla_correct_1.json"
     sla = json.loads(sample.read_text())
     sla["applications"] = applications
 
