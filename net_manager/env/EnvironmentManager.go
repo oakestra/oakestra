@@ -43,7 +43,9 @@ type Environment struct {
 	//### Deployment management variables
 	deployedServices     map[string]service // all the deployed services with the ip and ports
 	deployedServicesLock sync.RWMutex
-	nextContainerIP      net.IP // next address for the next container to be deployed
+	containerLock        sync.Mutex // Serialize legacy container deploy and teardown.
+	addressLock          sync.Mutex // The pools are shared with unikernels.
+	nextContainerIP      net.IP     // next address for the next container to be deployed
 	nextContainerIPv6    net.IP
 	totNextAddr          int // number of addresses currently generated, max 62
 	totNextAddrv6        int
@@ -214,21 +216,11 @@ func (env *Environment) createVethsPairAndAttachToBridge(sname string, mtu int) 
 
 // sets the FORWARD firewall rules for the bridge veth
 func (env *Environment) setVethFirewallRules(bridgeVethName string) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	// iptables -A FORWARD -o goProxyBridge -i veth -j ACCEPT
-	cmd := exec.Command("iptables", "-A", "FORWARD", "-o", env.config.HostBridgeName, "-i", bridgeVethName, "-j", "ACCEPT")
-	err := cmd.Run()
-	if err != nil {
+	bridge := env.config.HostBridgeName
+	if err := network.ManageContainerForwardRule(bridgeVethName, bridge, network.OpenPorts); err != nil {
 		return err
 	}
-	cmd = exec.Command("iptables", "-A", "FORWARD", "-i", env.config.HostBridgeName, "-o", bridgeVethName, "-j", "ACCEPT")
-	err = cmd.Run()
-	if err != nil {
-		return err
-	}
-	return nil
+	return network.ManageContainerForwardRule(bridge, bridgeVethName, network.OpenPorts)
 }
 
 // add routes inside the container namespace to forward the traffic using the bridge
@@ -485,6 +477,9 @@ func (env *Environment) RemoveNsIPEntry(ip net.IP) error {
 }
 
 func (env *Environment) generateAddress() (net.IP, error) {
+	env.addressLock.Lock()
+	defer env.addressLock.Unlock()
+
 	var result net.IP
 	if len(env.addrCache) > 0 {
 		result, env.addrCache = env.addrCache[0], env.addrCache[1:]
@@ -502,6 +497,9 @@ func (env *Environment) generateAddress() (net.IP, error) {
 }
 
 func (env *Environment) generateIPv6Address() (net.IP, error) {
+	env.addressLock.Lock()
+	defer env.addressLock.Unlock()
+
 	var result net.IP
 	if len(env.addrCachev6) > 0 {
 		result, env.addrCachev6 = env.addrCachev6[0], env.addrCachev6[1:]
@@ -519,13 +517,12 @@ func (env *Environment) generateIPv6Address() (net.IP, error) {
 }
 
 func (env *Environment) freeContainerAddress(ip net.IP) {
-	// if ip is an IPv4 addr
-	if err := ip.To4(); err != nil {
+	env.addressLock.Lock()
+	defer env.addressLock.Unlock()
+
+	if ip.To4() != nil {
 		env.addrCache = append(env.addrCache, ip)
-	} else
-	// else check whether it is a correct IPv6 address
-	// this cannot be an IPv4-to-IPv6 mapped IPv6 addr, as we handle IPv4 beforehand
-	if err = ip.To16(); err != nil {
+	} else if ip.To16() != nil {
 		env.addrCachev6 = append(env.addrCachev6, ip)
 	}
 }

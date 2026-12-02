@@ -118,6 +118,11 @@ func (t *mockiptable) Delete(s string, s2 string, s3 ...string) error {
 	panic("implement me")
 }
 
+func (t *mockiptable) DeleteIfExists(s string, s2 string, s3 ...string) error {
+	t.CalledWith = append([]string{s, s2}, s3...)
+	return nil
+}
+
 func (t *mockiptable) DeleteChain(s string, s2 string) error {
 	// TODO implement me
 	panic("implement me")
