@@ -178,8 +178,6 @@ func (h *UnikernelDeyplomentHandler) DeployNetwork(pid int, sname string, instan
 		return nil, nil, err
 	}
 
-	env.BookVethNumber()
-
 	if err = env.setVethFirewallRules(vethIfce.Name); err != nil {
 		cleanup(vethIfce)
 		env.freeContainerAddress(ip)

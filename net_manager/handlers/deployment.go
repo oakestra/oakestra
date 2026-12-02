@@ -73,50 +73,64 @@ func (t *deployTaskQueue) taskExecutor() {
 				Err:  err,
 			}
 			// asynchronously update proxy tables
-			updateInternalProxyDataStructures(task)
+			updateInternalProxyDataStructures(task.Env, task.ServiceName, task.Instancenumber)
 		}
 	}
 }
 
 func deploymentHandler(requestStruct *ContainerDeployTask) (net.IP, net.IP, error) {
-	// get app full name
-	appCompleteName := strings.Split(requestStruct.ServiceName, ".")
-	if len(appCompleteName) != 4 {
-		return nil, nil, fmt.Errorf("invalid app name: %s", appCompleteName)
-	}
-
-	// attach network to the container
-	netHandler := env.GetNetDeployment(requestStruct.Runtime)
-	logger.DebugLogger().Printf("Got netHandler: %v", netHandler)
-	addr, addrv6, err := netHandler.DeployNetwork(requestStruct.Pid, requestStruct.ServiceName, requestStruct.Instancenumber, requestStruct.PortMappings)
-	if err != nil {
-		logger.ErrorLogger().Println("[ERROR]:", err)
+	if err := validateDeploymentName(requestStruct.ServiceName); err != nil {
 		return nil, nil, err
 	}
 
-	// notify to net-component
-	err = mqtt.NotifyDeploymentStatus(
-		requestStruct.ServiceName,
-		"DEPLOYED",
-		requestStruct.Instancenumber,
-		addr.String(),
-		addrv6.String(),
-		model.NetConfig.NodePublicAddress,
-		model.NetConfig.NodePublicPort,
-	)
+	var addr, addrv6 net.IP
+	var err error
+	switch requestStruct.Runtime {
+	case env.CONTAINER_RUNTIME:
+		addr, addrv6, err = requestStruct.Env.AttachLegacy(
+			requestStruct.Pid, requestStruct.ServiceName,
+			requestStruct.Instancenumber, requestStruct.PortMappings,
+		)
+	case env.UNIKERNEL_RUNTIME:
+		addr, addrv6, err = env.GetUnikernelNetDeployment().DeployNetwork(
+			requestStruct.Pid, requestStruct.ServiceName,
+			requestStruct.Instancenumber, requestStruct.PortMappings,
+		)
+	default:
+		return nil, nil, fmt.Errorf("unknown networking runtime %q", requestStruct.Runtime)
+	}
 	if err != nil {
-		logger.ErrorLogger().Println("[ERROR]:", err)
+		return nil, nil, err
+	}
+
+	if err := announceDeployment(requestStruct.ServiceName, requestStruct.Instancenumber, addr.String(), addrv6.String()); err != nil {
 		return nil, nil, err
 	}
 
 	return addr, addrv6, nil
 }
 
-func updateInternalProxyDataStructures(requestStruct *ContainerDeployTask) {
-	// Update internal table entry if an interest has not been set already.
-	// Otherwise, do nothing, the net will autonomously update.
-	if !mqtt.MqttIsInterestRegistered(requestStruct.ServiceName) {
-		requestStruct.Env.RefreshServiceTable(requestStruct.ServiceName)
-		mqtt.MqttRegisterInterest(requestStruct.ServiceName, requestStruct.Env, requestStruct.Instancenumber)
+// validateDeploymentName checks that the service name has four dot-separated
+// components.
+func validateDeploymentName(name string) error {
+	if parts := strings.Split(name, "."); len(parts) != 4 {
+		return fmt.Errorf("invalid app name: %s", parts)
+	}
+	return nil
+}
+
+// announceDeployment publishes the instance's addresses and the worker's
+// public endpoint over MQTT.
+func announceDeployment(name string, instance int, ipv4, ipv6 string) error {
+	return mqtt.NotifyDeploymentStatus(name, "DEPLOYED", instance, ipv4, ipv6,
+		model.NetConfig.NodePublicAddress, model.NetConfig.NodePublicPort)
+}
+
+// updateInternalProxyDataStructures refreshes the local service table and
+// registers interest if the worker isn't already tracking the service.
+func updateInternalProxyDataStructures(environment *env.Environment, name string, instance int) {
+	if !mqtt.MqttIsInterestRegistered(name) {
+		environment.RefreshServiceTable(name)
+		mqtt.MqttRegisterInterest(name, environment, instance)
 	}
 }

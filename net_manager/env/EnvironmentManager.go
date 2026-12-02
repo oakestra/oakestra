@@ -3,11 +3,11 @@ package env
 import (
 	"NetManager/TableEntryCache"
 	"NetManager/logger"
+	"NetManager/model"
 	"NetManager/mqtt"
 	"NetManager/network"
 	"NetManager/resolver"
 	"errors"
-	"fmt"
 	"log"
 	"net"
 	"os"
@@ -20,7 +20,11 @@ import (
 	"github.com/vishvananda/netns"
 )
 
-const NamespaceAlreadyDeclared string = "namespace already declared"
+const (
+	NamespaceAlreadyDeclared = "namespace already declared"
+	CONTAINER_RUNTIME        = "container"
+	UNIKERNEL_RUNTIME        = "unikernel"
+)
 
 type Configuration struct {
 	HostBridgeName             string
@@ -37,13 +41,17 @@ type Environment struct {
 	//### Environment management variables
 	nameSpaces     []string
 	nextVethNumber int
+	vethNumberLock sync.Mutex
 	proxyName      string
 	config         Configuration
 	resolver       *resolver.ServiceResolver
 	//### Deployment management variables
 	deployedServices     map[string]service // all the deployed services with the ip and ports
 	deployedServicesLock sync.RWMutex
-	containerLock        sync.Mutex // Serialize legacy container deploy and teardown.
+	containerServices    map[model.AttachmentKey]model.ServiceRef // guarded by deployedServicesLock
+	containerAttachments map[model.AttachmentKey]*containerAttachment
+	containerLock        sync.Mutex
+	containerNetwork     containerNetwork
 	addressLock          sync.Mutex // The pools are shared with unikernels.
 	nextContainerIP      net.IP     // next address for the next container to be deployed
 	nextContainerIPv6    net.IP
@@ -59,7 +67,6 @@ type Environment struct {
 
 type service struct {
 	ip          net.IP
-	ipv6        net.IP
 	sname       string
 	portmapping string
 	veth        *netlink.Veth
@@ -78,12 +85,17 @@ func NewCustom(proxyname string, customConfig Configuration) *Environment {
 		totNextAddrv6:     1,
 		addrCache:         make([]net.IP, 0),
 		addrCachev6:       make([]net.IP, 0),
-		deployedServices:  make(map[string]service, 0),
-		clusterAddr:       os.Getenv("CLUSTER_MANAGER_IP"),
-		clusterPort:       os.Getenv("CLUSTER_MANAGER_PORT"),
-		mtusize:           customConfig.Mtusize,
+
+		deployedServices:     make(map[string]service, 0),
+		containerAttachments: make(map[model.AttachmentKey]*containerAttachment),
+		containerServices:    make(map[model.AttachmentKey]model.ServiceRef),
+
+		clusterAddr: os.Getenv("CLUSTER_MANAGER_IP"),
+		clusterPort: os.Getenv("CLUSTER_MANAGER_PORT"),
+		mtusize:     customConfig.Mtusize,
 	}
 	result := &e
+	result.containerNetwork = linuxContainerNetwork{env: result}
 	// wire against the pointer, not e: the resolver calls back into
 	// IsServiceDeployed and must not see a stale copy of the Environment
 	result.resolver = resolver.New(result)
@@ -159,6 +171,11 @@ func (env *Environment) Destroy() {
 func (env *Environment) IsServiceDeployed(jobName string) bool {
 	env.deployedServicesLock.RLock()
 	defer env.deployedServicesLock.RUnlock()
+	for _, service := range env.containerServices {
+		if service.Name == jobName {
+			return true
+		}
+	}
 	for _, element := range env.deployedServices {
 		if element.sname == jobName {
 			return true
@@ -184,8 +201,12 @@ func (env *Environment) createVethsPairAndAttachToBridge(sname string, mtu int) 
 	}
 	logger.DebugLogger().Println("Retrieved current bridge")
 	hashedName := network.NameUniqueHash(sname, 4)
-	veth1name := fmt.Sprintf("veth%s%s%s", "00", strconv.Itoa(env.nextVethNumber), hashedName)
-	veth2name := fmt.Sprintf("veth%s%s%s", "01", strconv.Itoa(env.nextVethNumber), hashedName)
+	env.vethNumberLock.Lock()
+	number := strconv.Itoa(env.nextVethNumber)
+	env.nextVethNumber++
+	env.vethNumberLock.Unlock()
+	veth1name := "veth00" + number + hashedName
+	veth2name := "veth01" + number + hashedName
 	logger.DebugLogger().Println("creating veth pair: " + veth1name + "@" + veth2name)
 
 	veth := &netlink.Veth{
@@ -201,14 +222,12 @@ func (env *Environment) createVethsPairAndAttachToBridge(sname string, mtu int) 
 	}
 
 	// add veth1 to the bridge
-	err = netlink.LinkSetMaster(veth, bridge)
-	if err != nil {
-		return nil, err
+	if err = netlink.LinkSetMaster(veth, bridge); err != nil {
+		return veth, err
 	}
 
-	// set veth status up
 	if err = netlink.LinkSetUp(veth); err != nil {
-		return nil, err
+		return veth, err
 	}
 
 	return veth, nil
@@ -221,80 +240,6 @@ func (env *Environment) setVethFirewallRules(bridgeVethName string) error {
 		return err
 	}
 	return network.ManageContainerForwardRule(bridge, bridgeVethName, network.OpenPorts)
-}
-
-// add routes inside the container namespace to forward the traffic using the bridge
-func (env *Environment) setContainerRoutes(containerPid int, peerVeth string) error {
-	// Add route to bridge
-	// sudo nsenter -n -t 5565 ip route add 0.0.0.0/0 via 127.19.x.y dev veth013
-	err := env.execInsideNs(containerPid, func() error {
-		link, err := netlink.LinkByName(peerVeth)
-		if err != nil {
-			return err
-		}
-		dst, err := netlink.ParseIPNet("0.0.0.0/0")
-		if err != nil {
-			return err
-		}
-		gw := net.ParseIP(env.config.HostBridgeIP)
-		return netlink.RouteAdd(&netlink.Route{
-			LinkIndex: link.Attrs().Index,
-			Dst:       dst,
-			Gw:        gw,
-		})
-	})
-	if err != nil {
-		logger.ErrorLogger().Printf("Impossible to setup route inside the netns: %v\n", err)
-		return err
-	}
-	return nil
-}
-
-func (env *Environment) setIPv6ContainerRoutes(containerPid int, peerVeth string) error {
-	err := env.execInsideNs(containerPid, func() error {
-		link, err := netlink.LinkByName(peerVeth)
-		if err != nil {
-			return err
-		}
-		dstv6, err := netlink.ParseIPNet("::/0")
-		if err != nil {
-			return err
-		}
-		gwv6 := net.ParseIP(env.config.HostBridgeIPv6)
-		return netlink.RouteAdd(&netlink.Route{
-			LinkIndex: link.Attrs().Index,
-			Dst:       dstv6,
-			Gw:        gwv6,
-		})
-	})
-	if err != nil {
-		logger.ErrorLogger().Printf("Impossible to setup IPv6 route inside the netns: %v\n", err)
-		return err
-	}
-	return nil
-}
-
-// setup the address of the network namespace veth
-func (env *Environment) addPeerLinkNetwork(nspid int, addr string, vethname string) error {
-	netlinkAddr, err := netlink.ParseAddr(addr)
-	if err != nil {
-		return err
-	}
-	err = env.execInsideNs(nspid, func() error {
-		link, err := netlink.LinkByName(vethname)
-		if err != nil {
-			return err
-		}
-		err = netlink.AddrAdd(link, netlinkAddr)
-		if err == nil {
-			err = netlink.LinkSetUp(link)
-		}
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return err
 }
 
 // setup the address of the network namespace veth based on Ns name
@@ -314,52 +259,6 @@ func (env *Environment) addPeerLinkNetworkByNsName(NsName string, addr string, v
 		}
 		return err
 	})
-	return err
-}
-
-// disable Duplicate Address Detection (DAD) for IPv6 interfaces in namespace
-// to prevent interface startup delay
-func (env *Environment) disableDAD(pid int, vethname string) error {
-	err := env.execInsideNs(pid, func() error {
-		cmd := exec.Command("sysctl", "-w", "net.ipv6.conf.default.accept_dad=0")
-		err := cmd.Run()
-		if err != nil {
-			return err
-		}
-		cmd = exec.Command("sysctl", "-w", "net.ipv6.conf."+vethname+".accept_dad=0")
-		err = cmd.Run()
-		return err
-	})
-	return err
-}
-
-// Execute function inside a namespace
-func (env *Environment) execInsideNs(pid int, function func() error) error {
-	var containerNs netns.NsHandle
-
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-
-	stdNetns, err := netns.Get()
-	if err == nil {
-		defer func() {
-			if err := stdNetns.Close(); err != nil {
-				logger.ErrorLogger().Printf("Unable to close the host namespace handle: %v", err)
-			}
-		}()
-		containerNs, err = netns.GetFromPid(pid)
-		if err == nil {
-			defer func() {
-				if err := netns.Set(stdNetns); err != nil {
-					logger.ErrorLogger().Printf("Unable to switch back to the host namespace: %v", err)
-				}
-			}()
-			err = netns.Set(containerNs)
-			if err == nil {
-				err = function()
-			}
-		}
-	}
 	return err
 }
 
@@ -391,11 +290,6 @@ func (env *Environment) execInsideNsByName(Nsname string, function func() error)
 		}
 	}
 	return err
-}
-
-// BookVethNumber Update the veth number to be used for the next veth
-func (env *Environment) BookVethNumber() {
-	env.nextVethNumber = env.nextVethNumber + 1
 }
 
 // CreateHostBridge create host bridge if it has not been created yet, return the current host bridge name or the newly created one

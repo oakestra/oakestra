@@ -1,13 +1,14 @@
 package network
 
 import (
+	"NetManager/model"
 	"errors"
 	"fmt"
 	"log"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 
@@ -147,76 +148,95 @@ func EnableMasquerading(address string, mask string, addressipv6 string, ipv6pre
 	}
 }
 
-// ManageContainerPorts open or close container port with the nat rules
-func ManageContainerPorts(localContainerAddress net.IP, portmapping string, operation PortOperation) error {
-	if portmapping == "" {
-		return nil
+// ParsePortMappings parses the semicolon-separated string port mappings.
+// Each entry has the form hostPort[:containerPort][/protocol]. Ports must be
+// integers from 0 to 65535, and the protocol must be tcp or udp. If omitted,
+// the container port defaults to the host port and the protocol defaults to tcp.
+//
+// For example, "80:8080;53/udp" maps host port 80 to container port 8080 over
+// TCP and host port 53 to container port 53 over UDP. An empty string means
+// no port mappings.
+func ParsePortMappings(value string) ([]model.PortMapping, error) {
+	if value == "" {
+		return nil, nil
 	}
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
+	var mappings []model.PortMapping
+	for _, spec := range strings.Split(value, ";") {
+		ports, protocol, hasProtocol := strings.Cut(spec, "/")
+		if !hasProtocol {
+			protocol = "tcp"
+		}
+		host, container, hasContainer := strings.Cut(ports, ":")
+		if !hasContainer {
+			container = host
+		}
+		hostPort, hostErr := strconv.Atoi(host)
+		containerPort, containerErr := strconv.Atoi(container)
+		mapping := model.PortMapping{HostPort: hostPort, ContainerPort: containerPort, Protocol: protocol}
+		if hostErr != nil || containerErr != nil || !ValidPortMapping(mapping) {
+			return nil, fmt.Errorf("invalid port mapping %q", spec)
+		}
+		mappings = append(mappings, mapping)
+	}
+	return mappings, nil
+}
 
-	mappings := strings.Split(portmapping, ";")
+// ValidPortMapping reports whether both ports are in the range 0 to 65535
+// and the protocol is tcp or udp.
+func ValidPortMapping(mapping model.PortMapping) bool {
+	return mapping.HostPort >= 0 && mapping.HostPort <= 65535 &&
+		mapping.ContainerPort >= 0 && mapping.ContainerPort <= 65535 &&
+		(mapping.Protocol == "tcp" || mapping.Protocol == "udp")
+}
 
-	for _, portmap := range mappings {
-
-		portType := "tcp"
-		if strings.Contains(portmap, "/udp") {
-			portmap = strings.Replace(portmap, "/udp", "", -1)
-			portType = "udp"
-		} else {
-			portmap = strings.Replace(portmap, "/tcp", "", -1)
-		}
-		ports := strings.Split(portmap, ":")
-		hostPort := ports[0]
-		containerPort := ports[0]
-		if len(ports) > 1 {
-			containerPort = ports[1]
-		}
-		if !isValidPort(hostPort) || !isValidPort(containerPort) {
-			return errors.New("invalid Port Mapping")
-		}
-		var destination string
-		var table IpTable
-		if localContainerAddress.To4() != nil {
-			destination = fmt.Sprintf("%s:%s", localContainerAddress, containerPort)
-			table = iptable
-		} else if localContainerAddress.To16() != nil {
-			destination = fmt.Sprintf("[%s]:%s", localContainerAddress, containerPort)
-			table = ip6table
-		}
-		args := []string{"-p", portType, "--dport", hostPort, "-j", "DNAT", "--to-destination", destination}
-
-		var err error
-		switch {
-		case table == nil:
-			err = errors.New("invalid Operation")
-		case operation == OpenPorts:
-			err = table.Append("nat", chain, args...)
-		case operation == ClosePorts:
-			err = table.DeleteIfExists("nat", chain, args...)
-		default:
-			err = fmt.Errorf("invalid rule operation %q", operation)
-		}
-		if err != nil {
-			log.Printf("ERROR: %v", err)
+// ManageContainerPorts adds or removes DNAT rules for one destination IP using
+// the semicolon-separated port mapping format accepted by ParsePortMappings.
+// It validates the full list before changing rules. An empty list is a no-op.
+//
+// NB! If a rule change fails, it returns the error without undoing earlier
+// changes.
+//
+// Retrying OpenPorts can add duplicate rules; callers that need rollback
+// should use ManageContainerPort and track successful additions. ClosePorts
+// can be retried because removing an already-absent rule is not an error.
+func ManageContainerPorts(localContainerAddress net.IP, portmapping string, operation PortOperation) error {
+	mappings, err := ParsePortMappings(portmapping)
+	if err != nil || len(mappings) == 0 {
+		return err
+	}
+	address, ok := netip.AddrFromSlice(localContainerAddress)
+	if !ok {
+		return errors.New("invalid container address")
+	}
+	for _, mapping := range mappings {
+		if err := ManageContainerPort(address.Unmap(), mapping, operation); err != nil {
 			return err
 		}
-		log.Printf("Changed port %s status toward destination %s\n", hostPort, destination)
-
 	}
 	return nil
 }
 
-// check if the string is a valid network port
-func isValidPort(port string) bool {
-	portInt, err := strconv.Atoi(port)
-	if err != nil {
-		return false
+// ManageContainerPort changes one rule, so the attachment can track which
+// rules succeeded and roll them back individually.
+func ManageContainerPort(address netip.Addr, mapping model.PortMapping, operation PortOperation) error {
+	if !address.IsValid() || !ValidPortMapping(mapping) {
+		return errors.New("invalid container address or port mapping")
 	}
-	if portInt < 0 || portInt > 65535 {
-		return false
+	table := iptable
+	if address.Is6() {
+		table = ip6table
 	}
-	return true
+	destination := netip.AddrPortFrom(address, uint16(mapping.ContainerPort))
+	args := []string{"-p", mapping.Protocol, "--dport", strconv.Itoa(mapping.HostPort),
+		"-j", "DNAT", "--to-destination", destination.String()}
+	switch operation {
+	case OpenPorts:
+		return table.Append("nat", chain, args...)
+	case ClosePorts:
+		return table.DeleteIfExists("nat", chain, args...)
+	default:
+		return fmt.Errorf("invalid rule operation %q", operation)
+	}
 }
 
 // ManageContainerForwardRule adds or removes the IPv4 FORWARD rule that allows

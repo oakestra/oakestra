@@ -40,7 +40,6 @@ func (m *ContainerManager) Register(WorkerID *string, NodePublicAddress string, 
 // SetEnvironment binds the Environment once it exists, after /register runs.
 func (m *ContainerManager) SetEnvironment(Env *env.Environment) {
 	m.Env = Env
-	env.InitContainerDeployment(Env)
 }
 
 /*
@@ -50,17 +49,18 @@ Method: POST
 Request Json:
 
 	{
-		pid:string #pid of container's task
-		appName:string
+		pid:int # PID of container task
+		serviceName:string
 		instanceNumber:int
-		portMapppings: map[int]int (host port, container port)
+		portMappings:string # host[:container][/protocol];...
 	}
 
 Response Json:
 
 	{
 		serviceName:    string
-		nsAddress:  	string # address assigned to this container
+		nsAddress:     string # assigned IPv4 address
+		nsAddressv6:   string # assigned IPv6 address
 	}
 */
 func (m *ContainerManager) containerDeploy(writer http.ResponseWriter, request *http.Request) {
@@ -96,7 +96,7 @@ func (m *ContainerManager) containerDeploy(writer http.ResponseWriter, request *
 		return
 	}
 
-	//if deploy succesfull -> answer the caller
+	// if deploy succesfull -> answer the caller
 	response := DeployResponse{
 		ServiceName: deployTask.ServiceName,
 		NsAddress:   result.IP.String(),
@@ -113,14 +113,14 @@ func (m *ContainerManager) containerDeploy(writer http.ResponseWriter, request *
 }
 
 /*
-Endpoint: /docker/undeploy
-Usage: used to remove the network from a docker container. This method can be used only after the registration
+Endpoint: /container/undeploy
+Usage: removes the container attachment after registration.
 Method: POST
 Request Json:
 
 	{
 		serviceName:string #name used to register the service in the first place
-		instance:int
+		instanceNumber:int
 	}
 
 Response: 200 OK or Failure code
@@ -144,7 +144,7 @@ func (m *ContainerManager) containerUndeploy(writer http.ResponseWriter, request
 
 	log.Println(requestStruct)
 
-	if err := m.Env.DetachContainer(requestStruct.Servicename, requestStruct.Instancenumber); err != nil {
+	if err := m.Env.DetachLegacy(requestStruct.Servicename, requestStruct.Instancenumber); err != nil {
 		logger.ErrorLogger().Printf("Unable to detach container: %v", err)
 		writer.WriteHeader(http.StatusInternalServerError)
 		return
