@@ -3,6 +3,7 @@ package virtualization
 import (
 	"sync"
 
+	"go_node_engine/internal/containercni"
 	"go_node_engine/model"
 	"go_node_engine/util/iotools"
 
@@ -19,7 +20,7 @@ type RuntimeManager struct {
 	initializers map[string]func() virtrt.Runtime
 }
 
-func NewRuntimeManager() (*RuntimeManager, error) {
+func NewRuntimeManager(cni *containercni.Plugin) (*RuntimeManager, error) {
 	runtimeDirPath, err := iotools.CreateOakestraRuntimeDir()
 	if err != nil {
 		return nil, err
@@ -39,6 +40,7 @@ func NewRuntimeManager() (*RuntimeManager, error) {
 		RuntimeDirPath: runtimeDirPath,
 		StateDirPath:   stateDirPath,
 		CacheDirPath:   cacheDirPath,
+		ContainerCNI:   cni,
 	}
 
 	onceInitializers := make(map[string]func() virtrt.Runtime)

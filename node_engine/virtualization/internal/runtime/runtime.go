@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"go_node_engine/internal/containercni"
 	"go_node_engine/model"
 	"time"
 )
@@ -9,6 +10,7 @@ type RuntimeInfo struct {
 	RuntimeDirPath string
 	StateDirPath   string
 	CacheDirPath   string
+	ContainerCNI   *containercni.Plugin // nil keeps legacy container networking
 }
 
 type Runtime interface {

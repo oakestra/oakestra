@@ -1,12 +1,12 @@
-# NodeEngine 
+# NodeEngine
 
-The node engine is the core of the Oakestra worker node. 
+The node engine is the core of the Oakestra worker node.
 
-## Build the NodeEngine 
+## Build the NodeEngine
 
 Move to the build directory and run `./build.sh` and then `./install.sh $(dpkg --print-architecture)`.
 
-## Use the NodeEngine 
+## Use the NodeEngine
 
 You can start the node engine using the `sudo NodeEngine` command.
 
@@ -44,12 +44,39 @@ Flags:
 Use "NodeEngine [command] --help" for more information about a command.
 ```
 
+## Experimental CNI networking for containers
+
+On a worker using NetManager's Unix socket, build and install the plugin
+manually from the repository root:
+
+```sh
+(cd net_manager && go build -o /tmp/oakestra-cni ./cmd/oakestra-cni)
+sudo install -D -m 0755 /tmp/oakestra-cni /opt/cni/bin/oakestra-cni
+```
+
+Run `sudo systemctl edit nodeengine` and add this drop-in to enable the daemon's
+`--cni` flag:
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/bin/nodeengined --cni
+```
+
+Run `sudo systemctl restart nodeengine` to apply it. To return to legacy
+networking, remove these two `ExecStart` lines from the drop-in and restart
+again.
+
+NodeEngine uses the configured NetManager socket and does not fall back to
+legacy container networking if CNI fails. Unikernels and VMs are unaffected.
+
 ## How to configure additional OCI runtimes
 
 Containerd (the default NodeEngine container runtime) allows any OCI-compliant runtime to be used as a plugin. This means that you can use any OCI-compliant runtime with Oakestra, including:
+
 - runc
-- runsc 
-- runu 
+- runsc
+- runu
 
 and many more. The default container runtime is runc.
 
@@ -58,6 +85,7 @@ To configure a new OCI runtime, you need to edit the containerd configuration fi
 ### Example configuration file for runsc secure containerd runtime (aka gVisor)
 
 1. Add the following configuration in your containerd configuration file `/etc/containerd/config.toml`:
+
 ```toml
 [plugins.cri.containerd.runtimes.runsc]
   runtime_type = "io.containerd.runsc.v1"
@@ -68,5 +96,4 @@ To configure a new OCI runtime, you need to edit the containerd configuration fi
 
 2. Install gVisor on your system as usual following the [gVisor installation instructions](https://gvisor.dev/docs/user_guide/install/).
 
-3. Restart the Oakestra node engine. You will notice how the new runtime is automatically detected and available for your applications.  
-
+3. Restart the Oakestra node engine. You will notice how the new runtime is automatically detected and available for your applications.
