@@ -192,6 +192,8 @@ func (c *Controller) apiRoutes(router *mux.Router) {
 	router.HandleFunc("/api/service/{id}/instance/{n}/logs", c.apiInstanceLogsHandler).Methods("GET")
 	router.HandleFunc("/api/clusters", c.apiClustersHandler).Methods("GET")
 	router.HandleFunc("/api/clusters/", c.apiClustersHandler).Methods("GET")
+	// the one cluster a p2p network is, is always active
+	router.HandleFunc("/api/clusters/active", c.apiClustersHandler).Methods("GET")
 }
 
 // ---------- deploy (coordinator role) ----------

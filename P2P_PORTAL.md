@@ -406,7 +406,7 @@ count the instances in the service after creating it.
 
 | Method and path | Does | Answers |
 |---|---|---|
-| `GET /api/clusters` | Describes the network. | Array with exactly one cluster |
+| `GET /api/clusters` | Describes the network. `GET /api/clusters/active` answers the same. | Array with exactly one cluster |
 
 A P2P network is one cluster, with `_id` and `cluster_name` both `p2p`. The top-level fields are
 the ones a root orchestrator reports for a cluster; `mode` and `nodes` are specific to P2P.

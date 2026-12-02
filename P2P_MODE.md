@@ -930,15 +930,17 @@ host yields before it restarts anything, so a reboot never creates a duplicate i
 
 ## 11. Using the oak CLI
 
-Both `oak_cli` (Python) and `oak_go_cli` (Go) auto-detect a p2p worker by reading
-`/etc/oakestra/conf.json`. If `mode == "p2p"`:
+The `oak` CLI (`oakestra-cli/oak_cli`, built on the `oakestra-go` client library) detects a p2p
+worker by reading `/etc/oakestra/conf.json`. If `mode == "p2p"`:
 
-- the system manager URL becomes `https://127.0.0.1:50105` (the local NodeEngine);
-- requests use an mTLS client with `/etc/oakestra/p2p/node.{crt,key}`;
-- the root login and JWT step is skipped.
+- the client's base URL becomes `https://127.0.0.1:50105` (the local NodeEngine);
+- requests use an mTLS client with `/etc/oakestra/p2p/node.{crt,key}`, which only root can read,
+  so the commands are run with `sudo`;
+- no login is made and no token is sent.
 
-No `oak c` reconfiguration is needed: a worker in p2p mode means the CLI is in p2p mode. The
-Python CLI also has a `P2P_WORKER` local-machine purpose that registers the app/service commands.
+No reconfiguration is needed: a worker in p2p mode means the CLI is in p2p mode. `oak config mode
+root|p2p|auto` overrides the detection. `oak p2p status` and `oak p2p nodes` show what is
+specific to a p2p network, and `oak service logs` fetches logs from the instance's host.
 
 The NodeEngine serves a **root-API-compatible subset** built from the gossiped registry, so the CLIs'
 existing typed clients parse the responses unchanged:
@@ -956,7 +958,7 @@ existing typed clients parse the responses unchanged:
 | `POST /api/service` | Same as `POST /api/application`: the body is an SLA |
 | `DELETE /api/service/{id}` | Removes the service with all its instances |
 | `GET /api/service/{id}/instance/{n}/logs[?tail=N]` | The end of one instance's log, fetched from its host |
-| `GET /api/clusters` | A list with one cluster, `_id` `p2p`: the whole network, with totals over the nodes that answered and a `nodes` array of its members ([clusters.go](node_engine/p2p/clusters.go)). Each instance in the service endpoints carries `cluster_id: "p2p"` and the hosting node's UUID as `worker_id`. |
+| `GET /api/clusters`, `GET /api/clusters/active` | A list with one cluster, `_id` `p2p`: the whole network, with totals over the nodes that answered and a `nodes` array of its members ([clusters.go](node_engine/p2p/clusters.go)). Each instance in the service endpoints carries `cluster_id: "p2p"` and the hosting node's UUID as `worker_id`. |
 
 **Create and deploy.** On a root orchestrator, creating an application registers its services with
 no instances, and each `oak service deploy` starts one. A p2p network has nowhere to keep a service
@@ -1125,7 +1127,7 @@ in this file. They live under `/etc/oakestra/p2p/`.
 | p2p resolver backend, route refresh | `oakestra/net_manager/resolver/backend.go` |
 | Node-aware translation table | `oakestra/net_manager/TableEntryCache/` |
 | Fixed shared subnet | `oakestra/net_manager/env/EnvironmentManager.go` |
-| oak CLI p2p detection | `oakestra-cli/oak_cli/utils/api/`, `oakestra-cli/oak_go_cli/internal/{config,api}/` |
+| oak CLI p2p mode | `oakestra-cli/oak_cli/internal/{config,api}/`, `oakestra-cli/oak_cli/cmd/p2p.go` |
 
 ---
 

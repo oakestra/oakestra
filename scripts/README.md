@@ -39,7 +39,8 @@ curl -sfL https://raw.githubusercontent.com/oakestra/oakestra/develop/scripts/St
 ```
 
 ## Install Worker and Node Engine
-- (optional) select a custom version e.g.: `export OAKESTRA_VERSION=alpha` for the latest alpha version or `export OAKESTRA_VERSION=alpha-v0.4.203` for a specific version. Default value: latest stable. 
+- (optional) select a version with `OAKESTRA_VERSION`: `alpha` for the latest alpha release, a tag such as `alpha-v0.4.203` or `v0.4.401` for that release, or a branch name such as `develop` to build that branch from source. Default value: latest stable release.
+- A branch is built from your clone of the repository, so run the script from inside it (`./scripts/InstallOakestraWorker.sh`) and have Go installed. If the branch is not the one checked out, the script asks whether to switch to it or to build the current branch; set `OAKESTRA_SWITCH_BRANCH=yes` or `OAKESTRA_SWITCH_BRANCH=no` to answer in advance.
 - Install the binaries using
 ```
 curl -sfL https://raw.githubusercontent.com/oakestra/oakestra/develop/scripts/InstallOakestraWorker.sh | sh - 

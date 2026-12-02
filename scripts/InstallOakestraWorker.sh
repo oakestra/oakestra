@@ -1,56 +1,169 @@
-#!/bin/bash
+#!/bin/sh
+#
+# Installs the Oakestra worker components: Node Engine and Net Manager.
+#
+#   OAKESTRA_VERSION unset or "main"       latest stable release binaries
+#   OAKESTRA_VERSION=alpha                 latest alpha release binaries
+#   OAKESTRA_VERSION=v1.2.3|alpha-v1.2.3   release binaries of that tag
+#   OAKESTRA_VERSION=<anything else>       a branch: build it from this repository
+#
+# Building a branch needs a clone of the repository (run the script from inside
+# it) and a Go toolchain. If the branch is not the one checked out, the script
+# asks whether to switch to it or build the current one. To answer in advance,
+# for unattended runs, set OAKESTRA_SWITCH_BRANCH=yes or OAKESTRA_SWITCH_BRANCH=no.
 
-if [ -z "$OAKESTRA_VERSION" ]; then
-    OAKESTRA_VERSION=$(curl -s https://raw.githubusercontent.com/oakestra/oakestra/main/version.txt)
-else 
-    if [ "$OAKESTRA_VERSION" = "alpha" ]; then
-        OAKESTRA_VERSION=alpha-$(curl -s https://raw.githubusercontent.com/oakestra/oakestra/develop/version.txt)
-    fi
-fi
+RAW_URL=https://raw.githubusercontent.com/oakestra/oakestra
+RELEASE_URL=https://github.com/oakestra/oakestra/releases/download
+NET_RELEASE_URL=https://github.com/oakestra/oakestra-net/releases/download
 
-ARCH=$(uname -m)
-
-if [ "$ARCH" = "x86_64" ]; then
-    ARCH=amd64
-else
-    if [ "$ARCH" = "aarch64" ]; then
-        ARCH=arm64
-    fi
-fi
-if [ "$ARCH" != "amd64" ] && [ "$ARCH" != "arm64" ]; then
-    echo "Error: Unsupported architecture '${ARCH}'"
+fail() {
+    echo "Error: $*" >&2
     exit 1
-fi
+}
 
+# A tag is alpha-vX.Y.Z or vX.Y.Z, as in the root and cluster startup scripts.
+is_tag() {
+    echo "$1" | grep -Eq '^(alpha-)?v[0-9]+\.[0-9]+\.[0-9]+$'
+}
 
-echo Installing Oakestra Node Engine and Net Manager version $OAKESTRA_VERSION
+detect_arch() {
+    case "$(uname -m)" in
+        x86_64 | amd64) ARCH=amd64 ;;
+        aarch64 | arm64) ARCH=arm64 ;;
+        *) fail "Unsupported architecture '$(uname -m)'" ;;
+    esac
+}
 
-rm NodeEngine_$ARCH.tar.gz 2> /dev/null
-rm NetManager_$ARCH.tar.gz 2> /dev/null
+# Prints the root of the repository this script belongs to, or the one the
+# current directory is in when the script is piped into a shell.
+find_repo() {
+    for dir in "$(dirname "$0" 2>/dev/null)" "$(pwd)"; do
+        root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || continue
+        if [ -d "$root/node_engine" ] && [ -d "$root/net_manager" ]; then
+            echo "$root"
+            return 0
+        fi
+    done
+    return 1
+}
 
-wget -c https://github.com/oakestra/oakestra/releases/download/$OAKESTRA_VERSION/NodeEngine_$ARCH.tar.gz &&
-    tar -xzf NodeEngine_$ARCH.tar.gz &&
-    chmod +x install.sh &&
-    ./install.sh $ARCH
+# Decides whether to switch to the requested branch. Sets BRANCH to the branch
+# that ends up being built.
+select_branch() {
+    wanted=$1
+    current=$(git -C "$REPO" branch --show-current)
+    if [ -z "$current" ]; then
+        current="detached at $(git -C "$REPO" rev-parse --short HEAD)"
+    fi
+    BRANCH=$current
 
-if [ $? -ne 0 ]; then
-        echo "Error: Failed to retrieve or install the Oakestra Node Engine."
-        exit 1
-fi
-
-# NetManager is released from this repo since oakestra-net was merged into it.
-# Older versions only have it on the oakestra-net releases, so fall back to those.
-wget -q -c https://github.com/oakestra/oakestra/releases/download/$OAKESTRA_VERSION/NetManager_$ARCH.tar.gz ||
-    wget -c https://github.com/oakestra/oakestra-net/releases/download/$OAKESTRA_VERSION/NetManager_$ARCH.tar.gz
-
-[ -s NetManager_$ARCH.tar.gz ] &&
-    tar -xzf NetManager_$ARCH.tar.gz &&
-    chmod +x install.sh &&
-    ./install.sh $ARCH
-
-if [ $? -ne 0 ]; then
-        echo "Error: Failed to retrieve or install the Oakestra Net Manager."
-        exit 1
+    if [ "$wanted" = "$current" ]; then
+        return 0
     fi
 
-echo ✅ Installation complete
+    answer=$OAKESTRA_SWITCH_BRANCH
+    if [ -z "$answer" ]; then
+        # The script may be piped into the shell, so the question goes to the
+        # terminal and not to standard input.
+        if ! (: < /dev/tty) 2>/dev/null; then
+            fail "Branch $wanted is different than the current branch ($current) and there is no terminal to ask on. Set OAKESTRA_SWITCH_BRANCH=yes to switch or OAKESTRA_SWITCH_BRANCH=no to build the current branch."
+        fi
+        printf 'Branch %s is different than the current branch (%s). [s]witch or use [c]urrent branch? ' "$wanted" "$current" > /dev/tty
+        read -r answer < /dev/tty
+    fi
+
+    case "$answer" in
+        s | S | switch | y | Y | yes)
+            if ! git -C "$REPO" rev-parse --verify --quiet "refs/heads/$wanted" > /dev/null; then
+                git -C "$REPO" fetch origin "$wanted" ||
+                    fail "Branch $wanted exists neither locally nor on origin."
+            fi
+            git -C "$REPO" checkout "$wanted" ||
+                fail "Could not switch to $wanted. Commit or stash your local changes and run the script again."
+            BRANCH=$wanted
+            ;;
+        c | C | current | n | N | no)
+            echo "Keeping the current branch ($current)."
+            ;;
+        *)
+            fail "Unrecognised answer '$answer', nothing was installed."
+            ;;
+    esac
+}
+
+install_from_source() {
+    REPO=$(find_repo) ||
+        fail "'$OAKESTRA_VERSION' is not a release tag, so it is built as a branch, and that needs the repository. Clone https://github.com/oakestra/oakestra and run scripts/InstallOakestraWorker.sh from inside it."
+    command -v go > /dev/null 2>&1 ||
+        fail "Go is required to build from a branch. Install it from https://go.dev/doc/install"
+
+    select_branch "$OAKESTRA_VERSION"
+
+    version="$(git -C "$REPO" describe --tags --always 2>/dev/null)"
+    echo "🛠️  Building Node Engine and Net Manager from branch $BRANCH ($version) for $ARCH"
+
+    (
+        cd "$REPO/node_engine" &&
+            GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags="-X 'go_node_engine/cmd.Version=$version'" -o "build/NodeEngine_$ARCH" NodeEngine.go &&
+            GOOS=linux GOARCH=$ARCH CGO_ENABLED=0 go build -ldflags="-X 'go_node_engine/cmd.Version=$version'" -o "build/nodeengined_$ARCH" internal/daemon/nodeengined.go &&
+            cd build &&
+            ./install.sh "$ARCH"
+    ) || fail "Failed to build or install the Oakestra Node Engine."
+
+    (
+        cd "$REPO/net_manager" &&
+            GOOS=linux GOARCH=$ARCH go build -ldflags="-X 'NetManager/cmd.Version=$version'" -o "build/bin/$ARCH-NetManager" NetManager.go &&
+            cd build &&
+            ./install.sh "$ARCH"
+    ) || fail "Failed to build or install the Oakestra Net Manager."
+}
+
+install_from_release() {
+    tag=$1
+    echo "🏷️  Installing Oakestra Node Engine and Net Manager version $tag"
+
+    workdir=$(mktemp -d) || fail "Could not create a temporary directory."
+    trap 'rm -rf "$workdir"' EXIT
+
+    (
+        mkdir "$workdir/node_engine" && cd "$workdir/node_engine" &&
+            wget -c "$RELEASE_URL/$tag/NodeEngine_$ARCH.tar.gz" &&
+            tar -xzf "NodeEngine_$ARCH.tar.gz" &&
+            chmod +x install.sh &&
+            ./install.sh "$ARCH"
+    ) || fail "Failed to retrieve or install the Oakestra Node Engine."
+
+    # NetManager is released from this repo since oakestra-net was merged into it.
+    # Older versions only have it on the oakestra-net releases, so fall back to those.
+    (
+        mkdir "$workdir/net_manager" && cd "$workdir/net_manager" || exit 1
+        wget -q -c "$RELEASE_URL/$tag/NetManager_$ARCH.tar.gz" ||
+            wget -c "$NET_RELEASE_URL/$tag/NetManager_$ARCH.tar.gz"
+        [ -s "NetManager_$ARCH.tar.gz" ] &&
+            tar -xzf "NetManager_$ARCH.tar.gz" &&
+            chmod +x install.sh &&
+            ./install.sh "$ARCH"
+    ) || fail "Failed to retrieve or install the Oakestra Net Manager."
+}
+
+detect_arch
+
+case "$OAKESTRA_VERSION" in
+    "" | main)
+        tag=$(curl -sfL "$RAW_URL/main/version.txt") || fail "Could not look up the latest stable version."
+        install_from_release "$tag"
+        ;;
+    alpha)
+        tag=alpha-$(curl -sfL "$RAW_URL/develop/version.txt") || fail "Could not look up the latest alpha version."
+        install_from_release "$tag"
+        ;;
+    *)
+        if is_tag "$OAKESTRA_VERSION"; then
+            install_from_release "$OAKESTRA_VERSION"
+        else
+            install_from_source
+        fi
+        ;;
+esac
+
+echo "✅ Installation complete"
