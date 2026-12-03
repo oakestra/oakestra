@@ -38,6 +38,29 @@ type Service struct {
 	Privileged      bool `json:"privileged"`
 	// Visibility is who may reach the service and whom it may reach.
 	Visibility Visibility `json:"visibility"`
+	// Addon is the name of the addon the service is part of, in a p2p network. Its
+	// containers get the addon's API socket mounted; see AddonSocketHostDir.
+	Addon string `json:"addon,omitempty"`
+}
+
+// An addon in a p2p network operates Oakestra through a UNIX socket of its own, which
+// the node engine serves and mounts into the addon's containers only. No other
+// container has anything to connect to.
+const (
+	// AddonSocketMount is the directory the socket is in, inside the container.
+	AddonSocketMount = "/run/oakestra"
+	// AddonSocketName is the socket's file name.
+	AddonSocketName = "api.sock"
+)
+
+// AddonSocketRoot is the host directory holding one directory per addon.
+var AddonSocketRoot = "/run/oakestra/addons"
+
+// AddonSocketHostDir is the host directory mounted into an addon's containers. The
+// directory is mounted, not the socket, so the socket can be created again (after a
+// node engine restart) without the containers losing it.
+func AddonSocketHostDir(addon string) string {
+	return AddonSocketRoot + "/" + addon
 }
 
 // Resources is the struct that describes the resources

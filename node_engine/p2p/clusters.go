@@ -58,6 +58,10 @@ type apiNode struct {
 	// Address is the node's IP address in the network.
 	Address string `json:"address"`
 	Status  string `json:"status"`
+	// Hostname and Architecture are "" when the node is unreachable or runs a version
+	// that does not report them.
+	Hostname     string `json:"hostname"`
+	Architecture string `json:"architecture"`
 	// Self marks the node that answered this request.
 	Self bool `json:"self"`
 	// Error says why an unreachable node's figures are missing.
@@ -73,6 +77,8 @@ type apiNode struct {
 	FreeMemoryMB   int      `json:"free_memory_mb"`
 	GpuCores       int      `json:"gpu_cores"`
 	GpuPercent     float64  `json:"gpu_percent"`
+	// VramMB is the node's GPU memory in total; 0 when its GPUs share the host's memory.
+	VramMB float64 `json:"vram_mb"`
 
 	// Instances are the service instances the node hosts, from the gossiped registry,
 	// so they are listed for an unreachable node too.
@@ -146,6 +152,7 @@ func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) 
 			node.MemoryMB, node.MemoryPercent = capacity.MemoryMB, capacity.MemoryUsedPct
 			node.FreeMemoryMB = int(capacity.FreeMemMB)
 			node.GpuCores, node.GpuPercent = capacity.Vgpus, capacity.GpuPct
+			node.Hostname, node.Architecture, node.VramMB = capacity.Hostname, capacity.Arch, capacity.VramMB
 
 			cluster.ActiveNodes++
 			cluster.TotalCpuCores += node.CpuCores

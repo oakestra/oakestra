@@ -164,8 +164,11 @@ Every message is one WebSocket text frame holding one JSON object with a `type`.
 **`hello`**, node to portal, first message after connecting:
 
 ```json
-{"type": "hello", "protocol": 1, "installation_id": "inst-7f3a", "node_id": "4c1e…"}
+{"type": "hello", "protocol": 1, "installation_id": "inst-7f3a", "node_id": "4c1e…", "features": ["addon-assets"]}
 ```
+
+`features` names what the node understands beyond the base protocol. A node without
+`addon-assets` in it does not answer the requests of [§4.7](#47-addon-requests).
 
 **`request`**, portal to node:
 
@@ -181,7 +184,8 @@ Every message is one WebSocket text frame holding one JSON object with a `type`.
 }
 ```
 
-`query` and `body` are optional. `path` must start with `/api/`.
+`query` and `body` are optional. `path` must start with `/api/`, or with `/addon-assets/` for
+the requests of [§4.7](#47-addon-requests).
 
 **`response`**, node to portal:
 
@@ -257,6 +261,67 @@ first attempt after becoming gateway is delayed by up to five seconds. A connect
 A portal can slow this further with `Retry-After` on a refused connection, or with `retire`.
 
 ---
+
+### 4.7 Addon requests
+
+A dashboard loads an addon's UI and calls the addon's backend under `/addon-assets/<name>/…`
+([§6.6](#66-addons)). What comes back is not a JSON document: it is JavaScript, CSS, images, or
+an answer streamed over time. These requests therefore use more of the message, and are answered
+in several messages.
+
+**Request.** As any request, plus two optional fields:
+
+```json
+{
+  "type": "request", "id": "r42", "method": "POST",
+  "path": "/addon-assets/openai-api/api/playground/chat/completions",
+  "query": "stream=1",
+  "token": "the user's token",
+  "headers": {"Content-Type": "application/json", "Accept": "text/event-stream"},
+  "body_b64": "eyJtb2RlbCI6ImRlbW8ifQ=="
+}
+```
+
+- `body_b64` is the request body, base64-encoded. `body` (a JSON value) still works for JSON.
+- Of `headers`, the node passes on `Content-Type`, `Accept`, `Last-Event-ID`, `If-None-Match`
+  and `If-Modified-Since`. Everything else is dropped, cookies included.
+
+**Answer.** One `response`, then any number of `response_part`:
+
+```json
+{"type": "response", "id": "r42", "status": 200, "headers": {"Content-Type": "text/event-stream"}, "body_b64": "ZGF0YTog…", "more": true}
+{"type": "response_part", "id": "r42", "body_b64": "ZGF0YTog…", "more": true}
+{"type": "response_part", "id": "r42", "body_b64": ""}
+```
+
+- `more: true` means further messages follow for this `id`. The last message has no `more`; its
+  `body_b64` can be empty. The answer's body is the decoded pieces in order.
+- `headers` carries `Content-Type`, `Content-Encoding`, `Cache-Control`, `ETag` and
+  `Last-Modified` when the addon sent them. Pass `Cache-Control` on to the browser unchanged:
+  the UI's files rely on it.
+- A piece holds at most 256 KiB before encoding. A streamed answer is sent piece by piece as
+  the addon produces it, so forward each message when it arrives.
+- A request the node refuses before passing it on (`401` or `403` for the token, `429`, `400`
+  for a `body_b64` that is not base64) is answered with a single `response` carrying `body`
+  (`{"message": …}`), as in §4.3. Everything else, including `404` for an addon that is not
+  installed and `502` for one whose UI is not running, comes in the form above with the reason
+  as text.
+
+**`cancel`**, portal to node, optional:
+
+```json
+{"type": "cancel", "id": "r42"}
+```
+
+Stops an addon request whose answer is no longer wanted, for example because the browser went
+away from a streamed answer. Send it; an open stream otherwise runs to its end.
+
+**Who may.** Any user of the installation with a role may make an addon request, whatever its
+method. What a user may do in an addon is the addon's decision: the node tells it who is asking
+([§6.6](#66-addons)).
+
+**Limits.** Up to 16 addon requests are answered at a time, apart from the 8 of the network's
+own API, so open streams cannot hold up the API. A further one is answered `429`.
 
 ## 5. User tokens
 
@@ -437,6 +502,53 @@ Placement result:
 `status` is `SCHEDULED` when a node took the instance, or `PENDING` when none has room right now;
 the network keeps trying, and `detail` says why it could not be placed.
 
+### 6.6 Addons
+
+A P2P network can run addons whose definition allows it (`scope` contains `p2p`). They are
+installed with their definition; the network has no marketplace. `P2P_ADDONS.md` describes them
+from the addon's side.
+
+| Method and path | Does | Answers |
+|---|---|---|
+| `GET /api/v1/addons` | Lists installed addons. | Array of addon |
+| `GET /api/v1/addons/{name}` | One addon. | Addon, or `404` |
+| `POST /api/v1/addons` | Installs the addon whose definition is the body. Needs `Admin`. | `201` with the addon; `400` with the reason as text; `409` if it is installed |
+| `DELETE /api/v1/addons/{name}` | Removes the addon's services. Needs `Admin`. | `{"message": …}`, or `404` |
+| `GET /api/v1/ui-addons` | The addons whose UI can be loaded now. | Array of `{"name", "version", "sdk"}` |
+| any method, `/addon-assets/{name}/{path}` | The addon's UI files, and its backend under `…/api/`. | See [§4.7](#47-addon-requests) |
+
+Addon:
+
+```json
+{
+  "_id": "openai-api",
+  "name": "openai-api",
+  "description": "An OpenAI-compatible endpoint.",
+  "status": "active",
+  "scope": ["root", "p2p"],
+  "ui": {"service": "ooa_ui", "sdk": "^0.1.0"},
+  "version": "1.4.0",
+  "applicationID": "openaiapi.addon",
+  "services": [
+    {"service_name": "ooa", "microserviceID": "openaiapi.addon.ooa.addon", "status": "RUNNING", "status_detail": ""},
+    {"service_name": "ooa_ui", "microserviceID": "openaiapi.addon.ooaui.addon", "status": "RUNNING", "status_detail": ""}
+  ],
+  "created_by": "ada@example.com",
+  "created_at": 1796133900
+}
+```
+
+- `status` is `active` (all services run), `installing` (one waits for a node; its
+  `status_detail` says why), `partially_active` or `failed`.
+- The addon's services are also ordinary services of the application `applicationID`, so they
+  appear in `GET /api/services`. A dashboard may want to show applications in the `addon`
+  namespace apart from the user's.
+- `GET /api/v1/ui-addons` and `/addon-assets/` are the two things a dashboard already uses
+  against a root orchestrator to load addon UIs; here they go through the relay instead of the
+  dashboard's own nginx. Map the dashboard's `/ui-addons` to `GET /api/v1/ui-addons`.
+- On every `/addon-assets/` request the node gives the addon `X-Oakestra-User` (the token's
+  `sub`) and `X-Oakestra-Roles` (comma-separated). The portal cannot set them.
+
 One case needs care. Creating a service already starts its first instance, because a P2P network
 cannot keep a service that runs nowhere. So that create-then-deploy works as on a root
 orchestrator, the **first** `POST …/instance` after a create does not add an instance; it answers
@@ -473,6 +585,8 @@ the ones a root orchestrator reports for a cluster; `mode` and `nodes` are speci
     "node_id": "4c1e…",
     "address": "192.168.1.11",
     "status": "active",
+    "hostname": "edge-1",
+    "architecture": "amd64",
     "self": true,
     "virtualization": ["docker"],
     "csi_drivers": [],
@@ -483,6 +597,7 @@ the ones a root orchestrator reports for a cluster; `mode` and `nodes` are speci
     "free_memory_mb": 4915,
     "gpu_cores": 0,
     "gpu_percent": 0,
+    "vram_mb": 0,
     "instances": [
       {"service_id": "myapp.prod.web.prod", "instance_number": 0, "status": "RUNNING"}
     ],
@@ -507,7 +622,9 @@ Node fields:
 
 | Field | Meaning |
 |---|---|
-| `node_id` | The node's UUID. |
+| `node_id` | The node's UUID. It is the value a `direct` constraint's `node` takes to pin a service to this node. |
+| `hostname`, `architecture` | Reported by the node itself. `""` for an unreachable node or one running a version that does not report them. Host names need not be unique. |
+| `vram_mb` | The node's GPU memory in total. `0` without GPUs, and for GPUs that share the host's memory. |
 | `address` | The node's IP address inside the network. |
 | `status` | `active`; `maintenance` (going down on purpose, its services stay where they are); or `unreachable` (a member of the network that did not answer the gateway). |
 | `self` | `true` for the gateway that answered this request. |
@@ -573,7 +690,7 @@ A dashboard written for a root orchestrator needs to allow for these:
 | Ownership | An application belongs to a user | None. Roles apply to the whole network. |
 | Metrics and logs | Fields of the service object | Node figures in `GET /api/clusters`; logs from the logs path. No per-instance metrics and no history. |
 | Errors | JSON with a `message` | Often plain text, relayed as a JSON string. Accept both. |
-| Plugins and add-ons | Supported | Not supported. |
+| Addons | Installed from the marketplace by the addons manager | Installed with their definition ([§6.6](#66-addons)); only addons whose `scope` contains `p2p`. No hooks. |
 
 ---
 

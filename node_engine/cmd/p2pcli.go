@@ -459,6 +459,85 @@ var (
 	}
 )
 
+// ---------- addons ----------
+
+var (
+	p2pAddonCmd = &cobra.Command{
+		Use:   "addons",
+		Short: "Install and inspect addons of the p2p network",
+	}
+
+	p2pAddonInstallCmd = &cobra.Command{
+		Use:   "install <definition.json>",
+		Short: "Install an addon from its definition (the one a marketplace takes); its scope must include p2p",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			definition, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			var addon struct {
+				Name     string `json:"name"`
+				Services []struct {
+					ServiceName    string `json:"service_name"`
+					MicroserviceID string `json:"microserviceID"`
+				} `json:"services"`
+			}
+			if err := ctrlPost("/api/v1/addons", definition, &addon); err != nil {
+				return err
+			}
+			fmt.Printf("Addon %s installed 🟢 — its services run as an application of the network:\n", addon.Name)
+			for _, s := range addon.Services {
+				fmt.Printf("  %-20s %s\n", s.ServiceName, s.MicroserviceID)
+			}
+			return nil
+		},
+	}
+
+	p2pAddonLsCmd = &cobra.Command{
+		Use:   "ls",
+		Short: "List the addons installed in the network",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var addons []struct {
+				Name      string                 `json:"name"`
+				Status    string                 `json:"status"`
+				UI        map[string]interface{} `json:"ui"`
+				CreatedBy string                 `json:"created_by"`
+				Services  []interface{}          `json:"services"`
+			}
+			if err := ctrlGet("/api/v1/addons", &addons); err != nil {
+				return err
+			}
+			if len(addons) == 0 {
+				fmt.Println("No addons installed.")
+				return nil
+			}
+			fmt.Printf("%-28s %-18s %-9s %-4s %s\n", "ADDON", "STATUS", "SERVICES", "UI", "INSTALLED BY")
+			for _, a := range addons {
+				ui := "no"
+				if a.UI != nil {
+					ui = "yes"
+				}
+				fmt.Printf("%-28s %-18s %-9d %-4s %s\n", a.Name, a.Status, len(a.Services), ui, a.CreatedBy)
+			}
+			return nil
+		},
+	}
+
+	p2pAddonRmCmd = &cobra.Command{
+		Use:   "rm <name>",
+		Short: "Remove an addon; what the addon deployed itself stays",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := ctrlDelete("/api/v1/addons/" + args[0]); err != nil {
+				return err
+			}
+			fmt.Printf("Addon %s removed 🟢\n", args[0])
+			return nil
+		},
+	}
+)
+
 func init() {
 	deployCmd.Flags().BoolVar(&deployLocal, "local", false, "Force placement on THIS node (skip sampling)")
 	servicesLogsCmd.Flags().IntVar(&logsTail, "tail", 100, "Number of log lines to fetch")
@@ -475,6 +554,10 @@ func init() {
 	rootCmd.AddCommand(revokeCmd)
 	rootCmd.AddCommand(drainCmd)
 	rootCmd.AddCommand(portalCmd)
+	rootCmd.AddCommand(p2pAddonCmd)
+	p2pAddonCmd.AddCommand(p2pAddonInstallCmd)
+	p2pAddonCmd.AddCommand(p2pAddonLsCmd)
+	p2pAddonCmd.AddCommand(p2pAddonRmCmd)
 	portalCmd.AddCommand(portalLinkCmd)
 	portalCmd.AddCommand(portalUnlinkCmd)
 	portalCmd.AddCommand(portalStatusCmd)
@@ -622,7 +705,7 @@ func ctrlDelete(path string) error {
 }
 
 func decodeCtrl(resp *http.Response, out interface{}) error {
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		body, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("control API error %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}

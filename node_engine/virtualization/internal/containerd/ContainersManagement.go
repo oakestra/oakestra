@@ -358,6 +358,15 @@ func (r *ContainerRuntime) containerCreationRoutine(
 		r.mountedVolumes[taskId] = mountedVolumes
 		r.channelLock.Unlock()
 	}
+	// ---- an addon's containers get the directory of the addon's API socket
+	if service.Addon != "" {
+		specOpts = append(specOpts, oci.WithMounts([]specs.Mount{{
+			Destination: model.AddonSocketMount,
+			Type:        "bind",
+			Source:      model.AddonSocketHostDir(service.Addon),
+			Options:     []string{"rbind", "rw"},
+		}}))
+	}
 	// ---- add resolve file with default google dns
 	resolvconfFile, err := getResolveConfFile()
 	if err != nil {

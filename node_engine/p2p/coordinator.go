@@ -40,6 +40,8 @@ type BidRequest struct {
 	Vgpus   int    `json:"vgpus,omitempty"`
 	// CSIDrivers lists the CSI driver of every volume the job mounts.
 	CSIDrivers []string `json:"csi_drivers,omitempty"`
+	// Node is the only member that may host the job, when it is pinned to one.
+	Node string `json:"node,omitempty"`
 }
 
 type BidResponse struct {
@@ -74,6 +76,7 @@ func newBidRequest(job DeployableService) BidRequest {
 		Memory:  job.Service.Memory,
 		Vcpus:   job.Service.Vcpus,
 		Vgpus:   job.Service.Vgpus,
+		Node:    job.Node,
 	}
 	for _, vol := range job.Service.Volumes {
 		if vol.CSIDriver != "" {
@@ -92,6 +95,9 @@ func (c *Controller) evaluateBid(req BidRequest) BidResponse {
 	// Accept SLA virtualization names ("container") as well as runtime ids ("docker").
 	req.Runtime = runtimeFor(req.Runtime)
 	var reasons []string
+	if req.Node != "" && req.Node != c.NodeUUID {
+		reasons = append(reasons, fmt.Sprintf("the service is pinned to node %s", req.Node))
+	}
 	if !slices.Contains(node.Technology, config.RuntimeType(req.Runtime)) {
 		reasons = append(reasons, fmt.Sprintf("runtime %q not supported (have %v)", req.Runtime, node.Technology))
 	}
@@ -178,6 +184,14 @@ func (c *Controller) ScheduleJob(job DeployableService, localOnly bool, generati
 		return "", unschedulable([]string{fmt.Sprintf("%s: %s", self.NodeUUID, self.Reason)})
 	}
 
+	if job.Node != "" {
+		// asking only the pinned member also keeps a node that does not know about
+		// pinning from bidding for the job
+		members = slices.DeleteFunc(slices.Clone(members), func(m MemberInfo) bool { return m.UUID != job.Node })
+		if len(members) == 0 {
+			return "", unschedulable([]string{fmt.Sprintf("%s: the service is pinned to this node, which is not a member of the network", job.Node)})
+		}
+	}
 	candidates, declined := c.shortlist(bidReq, members)
 	if len(candidates) == 0 {
 		return "", unschedulable(declined)

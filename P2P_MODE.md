@@ -585,7 +585,16 @@ for example after a CSI driver comes up, and re-advertises only if they changed.
 - the runtime is in the node's supported technologies;
 - every CSI driver the job's volumes need has been probed successfully on this node;
 - free memory ≥ requested memory (free = total × (1 − used%));
-- CPU cores ≥ requested vCPUs, and GPU cores ≥ requested vGPUs.
+- CPU cores ≥ requested vCPUs, and GPU cores ≥ requested vGPUs;
+- the job is not pinned to another node.
+
+**Pinning a service to a node.** A `direct` constraint in the SLA microservice,
+`{"type": "direct", "node": "<node UUID>"}`, pins the service: only that member is asked for a
+bid, and every node declines a job pinned elsewhere. `cluster`, if given, must be `p2p`; any other
+value is refused when the SLA is expanded, as are two direct constraints naming different nodes.
+A pinned service runs on its node or nowhere: while the node is away, lacks room or lacks a CSI
+driver, the service is parked as PENDING ([§10.4](#104-pending-jobs)) and never moves to another
+node, also on failover. Other constraint types are accepted and have no effect.
 
 The same function backs `NodeEngine members capacity`, which can evaluate a hypothetical job on
 every member and print each node's decline reason without deploying anything.
@@ -994,6 +1003,7 @@ root orchestrator; the only difference is that the first instance starts at crea
 | `NodeEngine services inspect <job>` | Registry view of one service: host, IPs, status, generation |
 | `NodeEngine drain [--maintenance <dur>]` | Undeploy everything local, or announce a maintenance window |
 | `NodeEngine revoke <node-uuid>` | Evict a member and rotate network keys |
+| `NodeEngine addons install <definition.json>` / `addons ls` / `addons rm <name>` | Install, list and remove addons ([§12.5](#125-addons)). |
 | `NodeEngine portal link <url> --installation <id> --code <code> [--cert sha256:…]` | Link the network to a portal its users manage it through ([§12.4](#124-linking-a-portal)). At first start the same is done with `--portal`, `--installation`, `--portal-code` and `--portal-cert`. |
 | `NodeEngine portal status` / `unlink` | Show the link and which node holds the connection, or remove the link from the whole network |
 | `NodeEngine config mode p2p\|cluster\|show` | Switch modes (see below) |
@@ -1058,6 +1068,24 @@ to implement, and the API it gets, is in [P2P_PORTAL.md](P2P_PORTAL.md); this is
 
 ---
 
+### 12.5 Addons
+
+A P2P network runs addons whose definition has `p2p` in its `scope`. An addon is installed with
+its definition (`NodeEngine addons install <file>`, or `POST /api/v1/addons`) and becomes an
+ordinary application, `<name>.addon`; its services carry the addon's mark in their custody
+records, which is the only record of the addon there is.
+
+- **Operating Oakestra.** Each node serves one UNIX socket per addon it hosts
+  (`/run/oakestra/addons/<name>/api.sock`) and mounts its directory into that addon's containers
+  only. The socket serves the application API, limited to what an addon may do
+  (`authorizeAddon`): read everything, deploy, and change or remove only what it deployed itself.
+- **UI.** `GET /api/v1/ui-addons` lists the addons with a UI; `/addon-assets/<name>/…` reaches
+  the UI container on the node that hosts it, at its address on that node's bridge, and is
+  handed there by any other node. Through a portal these requests are streamed (`streamPortal`).
+
+[P2P_ADDONS.md](P2P_ADDONS.md) has the full description; the code is in
+[addons.go](node_engine/p2p/addons.go).
+
 ## 13. Reference
 
 ### 13.1 Control API (`:50105`, mTLS)
@@ -1087,7 +1115,7 @@ to implement, and the API it gets, is in [P2P_PORTAL.md](P2P_PORTAL.md); this is
 ### 13.2 Placement wire types
 
 ```go
-BidRequest  { req_id, job_name, runtime, memory, vcpus, vgpus, csi_drivers[] }
+BidRequest  { req_id, job_name, runtime, memory, vcpus, vgpus, csi_drivers[], node }
 BidResponse { req_id, node_uuid, ok, free_mem_mb, vcpus, cpu_pct, vgpus, csi_drivers[], reason }
 AssignRequest  { job: DeployableService, generation }
 AssignResponse { ok, reason }

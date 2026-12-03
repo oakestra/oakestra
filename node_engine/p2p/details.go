@@ -25,6 +25,8 @@ type serviceDetail struct {
 	CreatedBy string          `json:"created_by,omitempty"`
 	RRIP      string          `json:"rr_ip,omitempty"`
 	RREpoch   int             `json:"rr_epoch,omitempty"`
+	// Addon is set when the service is part of an addon.
+	Addon *AddonInfo `json:"addon,omitempty"`
 	// Pending lists the instances parked because no node could take them, with the
 	// reason given at the most recent attempt (the one with the highest generation).
 	Pending       []int  `json:"pending,omitempty"`
@@ -66,6 +68,9 @@ func (d serviceDetail) merge(o serviceDetail) serviceDetail {
 	if d.CreatedBy == "" {
 		d.CreatedBy = o.CreatedBy
 	}
+	if d.Addon == nil {
+		d.Addon = o.Addon
+	}
 	if d.CreatedAt == 0 || (o.CreatedAt != 0 && o.CreatedAt < d.CreatedAt) {
 		d.CreatedAt = o.CreatedAt
 	}
@@ -93,7 +98,7 @@ func localDetails() map[string]serviceDetail {
 		d := serviceDetail{
 			JobName: rec.Job.JobName, Spec: rec.Job.Spec, AppDesc: rec.Job.AppDesc,
 			CreatedAt: rec.Job.CreatedAt, CreatedBy: rec.Job.CreatedBy,
-			RRIP: rec.Job.RRIP, RREpoch: rec.Job.RREpoch,
+			RRIP: rec.Job.RRIP, RREpoch: rec.Job.RREpoch, Addon: rec.Job.Addon,
 		}
 		if rec.Pending {
 			d.Pending = []int{rec.Job.Service.Instance}
@@ -178,9 +183,12 @@ func (c *Controller) serviceDetails() map[string]serviceDetail {
 type portalUserKey struct{}
 
 // callerOf says who a request to the API comes from, and whether they may change what
-// runs. A request that was not relayed by a portal comes from the CLI on a member
-// node, which may do everything.
+// runs. A request that was neither relayed by a portal nor made by an addon comes from
+// the CLI on a member node, which may do everything.
 func callerOf(r *http.Request) (name string, mayWrite bool) {
+	if addon, isAddon := r.Context().Value(addonCallerKey{}).(string); isAddon {
+		return addonCreatorPrefix + addon, true
+	}
 	user, relayed := r.Context().Value(portalUserKey{}).(PortalUser)
 	if !relayed {
 		return CreatedByCLI, true

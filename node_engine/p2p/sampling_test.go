@@ -249,3 +249,63 @@ func TestResolveDuplicatesStopsOnlyTheLoser(t *testing.T) {
 		}
 	}
 }
+
+// A pinned service is offered to its node alone, and stays unplaced without it.
+func TestScheduleJobPlacesAPinnedServiceOnItsNodeOnly(t *testing.T) {
+	c, bids, assigns := samplingNetwork(t, true)
+	job := unikernelJob()
+	job.Node = "peer4"
+	for range 5 {
+		host, err := c.ScheduleJob(job, false, 0)
+		if err != nil || host != "peer4" {
+			t.Fatalf("host = %q, err = %v; want peer4", host, err)
+		}
+	}
+	if bids.Load() != 5 || assigns.Load() != 5 {
+		t.Errorf("bids=%d assigns=%d; want one of each per placement", bids.Load(), assigns.Load())
+	}
+
+	job.Node = "gone"
+	_, err := c.ScheduleJob(job, false, 0)
+	if !errors.Is(err, ErrUnschedulable) || !strings.Contains(err.Error(), "gone: the service is pinned to this node") {
+		t.Fatalf("got %v; want unschedulable naming the missing node", err)
+	}
+	if bids.Load() != 5 {
+		t.Errorf("a member was asked for a service pinned elsewhere")
+	}
+
+	// a node declines a service pinned to another one, also in the check before it starts it
+	if bid := c.evaluateBid(BidRequest{Runtime: "docker", Node: "peer4"}); bid.Ok || !strings.Contains(bid.Reason, "pinned to node peer4") {
+		t.Errorf("bid = %+v; want declined as pinned elsewhere", bid)
+	}
+	if bid := c.evaluateBid(BidRequest{Runtime: "docker", Node: "self"}); !bid.Ok {
+		t.Errorf("own pinned service declined: %s", bid.Reason)
+	}
+}
+
+func TestDirectConstraintPinsTheService(t *testing.T) {
+	sla := func(constraints string) []byte {
+		return []byte(`{"applications":[{"application_name":"app","application_namespace":"ns","microservices":[
+			{"microservice_name":"web","microservice_namespace":"ns","constraints":` + constraints + `}]}]}`)
+	}
+	for constraints, want := range map[string]string{
+		`[]`: "",
+		`[{"type":"direct","cluster":"p2p","node":"n1"}]`:                               "n1",
+		`[{"type":"direct","node":"n1"},{"type":"latency","area":"munich"}]`:            "n1",
+		`[{"type":"direct","cluster":"p2p"}]`:                                           "",
+		`[{"type":"direct","cluster":"edge","node":"n1"}]`:                              "error",
+		`[{"type":"direct","node":"n1"},{"type":"direct","cluster":"p2p","node":"n2"}]`: "error",
+	} {
+		services, err := ExpandSLA(sla(constraints))
+		switch {
+		case want == "error":
+			if err == nil {
+				t.Errorf("%s accepted", constraints)
+			}
+		case err != nil:
+			t.Errorf("%s: %v", constraints, err)
+		case services[0].Node != want:
+			t.Errorf("%s: pinned to %q; want %q", constraints, services[0].Node, want)
+		}
+	}
+}
