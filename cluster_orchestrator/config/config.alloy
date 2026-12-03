@@ -67,7 +67,7 @@ loki.source.docker "oakestra" {
 
 loki.process "oakestra" {
 	stage.match {
-		selector = `{compose_service=~"system_manager|root_resource_abstractor|resource_abstractor|jwt_generator|root_addons_manager|root_addons_monitor|addons_manager|addons_monitor|marketplace_manager|cluster_manager|cluster_resource_abstractor|cluster_addons_manager|cluster_addons_monitor"}`
+		selector = `{compose_service=~"system_manager|root_resource_abstractor|resource_abstractor|jwt_generator|root_addons_manager|addons_manager|marketplace_manager|cluster_manager|cluster_resource_abstractor|cluster_addons_manager"}`
 
 		stage.json {
 			expressions = {
@@ -122,15 +122,6 @@ loki.process "oakestra" {
 	}
 
 	stage.match {
-		selector = `{compose_service=~"root_addons_monitor|addons_monitor"}`
-
-		stage.template {
-			source   = "schema_record"
-			template = `{{- if and .schema_header (eq .json_service "root_addons_monitor") -}}true{{- end -}}`
-		}
-	}
-
-	stage.match {
 		selector = `{compose_service="marketplace_manager"}`
 
 		stage.template {
@@ -163,15 +154,6 @@ loki.process "oakestra" {
 		stage.template {
 			source   = "schema_record"
 			template = `{{- if and .schema_header (eq .json_service "cluster_addons_manager") -}}true{{- end -}}`
-		}
-	}
-
-	stage.match {
-		selector = `{compose_service="cluster_addons_monitor"}`
-
-		stage.template {
-			source   = "schema_record"
-			template = `{{- if and .schema_header (eq .json_service "cluster_addons_monitor") -}}true{{- end -}}`
 		}
 	}
 
@@ -222,7 +204,7 @@ loki.process "oakestra" {
 	}
 
 	stage.match {
-		selector = `{compose_service=~"dashboard|root_addons_dashboard|cluster_addons_dashboard|addons_dashboard"}`
+		selector = `{compose_service=~"dashboard"}`
 
 		stage.regex {
 			expression = `^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} \[(?P<compat_level>debug|info|notice|warn|error|crit|alert|emerg)\] `
@@ -253,7 +235,7 @@ loki.process "oakestra" {
 	// Scope them to known application emitters so matching payload text from a
 	// database or observability component cannot create a false severity.
 	stage.match {
-		selector = `{compose_service=~"system_manager|root_scheduler|root_resource_abstractor|resource_abstractor|root_service_manager|jwt_generator|root_addons_manager|root_addons_monitor|addons_manager|addons_monitor|marketplace_manager|cluster_manager|cluster_scheduler|cluster_resource_abstractor|cluster_service_manager|cluster_addons_manager|cluster_addons_monitor"}`
+		selector = `{compose_service=~"system_manager|root_scheduler|root_resource_abstractor|resource_abstractor|root_service_manager|jwt_generator|root_addons_manager|addons_manager|marketplace_manager|cluster_manager|cluster_scheduler|cluster_resource_abstractor|cluster_service_manager|cluster_addons_manager"}`
 
 		stage.regex {
 			expression = "^\\[(?P<compat_level>[DIWEF])(?P<timestamp>\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}) [^:]+ [^:]+:\\d+\\] .+"

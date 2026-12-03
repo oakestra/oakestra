@@ -76,9 +76,6 @@ node_modules/
 /libraries/oakestra-utils/dist/
 /libraries/resource-abstractor-client/dist/
 
-# addons_engine/addons-dashboard build artifacts
-/addons_engine/addons-dashboard/dist/
-
 # go_node_engine build artifacts
 /go_node_engine/**/NodeEngine*
 /go_node_engine/**/nodeengined*

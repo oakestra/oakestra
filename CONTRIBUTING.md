@@ -31,7 +31,7 @@ Running `uv sync` installs all workspace packages and links shared libraries in 
 
 ### 2. Non-UV Python Services (Dedicated Subfolder Environments)
 
-Services that are not yet migrated to `uv` (`resource-abstractor`, `jwt-generator`, `addons_engine/*`, `marketplace-manager`) maintain their own `requirements.txt`.
+Services that are not yet migrated to `uv` (`resource-abstractor`, `jwt-generator`) maintain their own `requirements.txt`.
 
 > [!IMPORTANT]
 > **Do not install `requirements.txt` into the root `.venv`.**
