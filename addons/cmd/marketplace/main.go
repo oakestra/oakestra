@@ -24,6 +24,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/oakestra/oakestra/addons/internal/auth"
+	"github.com/oakestra/oakestra/addons/internal/logging"
 	"github.com/oakestra/oakestra/addons/internal/marketplace/api"
 	"github.com/oakestra/oakestra/addons/internal/marketplace/catalog"
 	"github.com/oakestra/oakestra/addons/internal/marketplace/registry"
@@ -35,8 +36,7 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(healthcheck())
 	}
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(log)
+	log := logging.Setup(os.Getenv, "marketplace_manager", "marketplace")
 	if err := run(log); err != nil {
 		log.Error("marketplace stopped", "error", err)
 		os.Exit(1)

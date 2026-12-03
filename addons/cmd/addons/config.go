@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log/slog"
 	"math"
 	"strconv"
 	"strings"
@@ -24,7 +23,6 @@ type config struct {
 	ReconcileInterval time.Duration
 	UpdateInterval    time.Duration
 	CORSOrigin        string
-	LogLevel          slog.Level
 	// StateDir holds the grant key and the instance id. It must be a volume of its own, not
 	// shared with Mongo or any addon.
 	StateDir string
@@ -81,12 +79,6 @@ func loadConfig(getenv func(string) string) (config, error) {
 		return c, fmt.Errorf("ADDON_CPU_LIMIT: %w", err)
 	}
 
-	c.LogLevel = slog.LevelInfo
-	if v := getenv("LOG_LEVEL"); v != "" {
-		if err := c.LogLevel.UnmarshalText([]byte(v)); err != nil {
-			return c, fmt.Errorf("LOG_LEVEL: %w", err)
-		}
-	}
 	return c, nil
 }
 

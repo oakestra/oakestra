@@ -59,7 +59,7 @@ func TestLoadConfigValues(t *testing.T) {
 
 func TestLoadConfigRejects(t *testing.T) {
 	for k, v := range map[string]string{
-		"ORCHESTRATION_PLANE": "edge", "ADDONS_MANAGER_PORT": "x", "RECONCILE_INTERVAL": "0", "UPDATE_CHECK_INTERVAL": "soon", "LOG_LEVEL": "loud",
+		"ORCHESTRATION_PLANE": "edge", "ADDONS_MANAGER_PORT": "x", "RECONCILE_INTERVAL": "0", "UPDATE_CHECK_INTERVAL": "soon",
 	} {
 		if _, err := loadConfig(env(map[string]string{k: v})); err == nil {
 			t.Errorf("%s=%s accepted", k, v)

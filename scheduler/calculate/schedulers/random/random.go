@@ -32,7 +32,7 @@ func (r Resources) ID() string { return r.BaseResources.ID }
 func (r Resources) ResourceConstraints() map[string]string {
 	constraints := make(map[string]string)
 	for _, c := range r.Constraints {
-		logger.DebugLogger().Printf("Constraint: %+v", c)
+		logger.DebugLogger("Constraint: %+v", c)
 		if c.Type == "direct" {
 			constraints["cluster_name"] = c.Cluster
 			constraints["node_name"] = c.Node
@@ -85,7 +85,7 @@ func (Scheduler) Calculate(job Resources, candidates []Resources) (Resources, er
 
 func filterRequirements(job Resources, candidates []Resources) []Resources {
 	return placement.Filter(candidates, func(c Resources) bool {
-		logger.DebugLogger().Printf("Filtering candidate: %v", c)
+		logger.DebugLogger("Filtering candidate: %v", c)
 		return meetsAllButGPU(job, c) && placement.MeetsGPURequirements(job.BaseResources, c.BaseResources)
 	})
 }

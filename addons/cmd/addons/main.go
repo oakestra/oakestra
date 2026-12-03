@@ -21,22 +21,22 @@ import (
 	"github.com/oakestra/oakestra/addons/internal/addons/store"
 	"github.com/oakestra/oakestra/addons/internal/addons/updates"
 	"github.com/oakestra/oakestra/addons/internal/auth"
+	"github.com/oakestra/oakestra/addons/internal/logging"
 )
 
 func main() {
-	if err := run(); err != nil {
-		slog.Error("addons engine stopped", "error", err)
+	logger := logging.Setup(os.Getenv, "addons_manager", "addons")
+	if err := run(logger); err != nil {
+		logger.Error("addons engine stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
+func run(logger *slog.Logger) error {
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
-	slog.SetDefault(logger)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

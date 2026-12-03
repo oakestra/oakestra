@@ -579,6 +579,15 @@ repo.
 Both services read their configuration from environment variables. The compose files in
 `root_orchestrator/` and `cluster_orchestrator/` set the ones that differ from the defaults.
 
+Both log to stdout in the Oakestra structured log schema (version 1, see
+`libraries/oakestra_logging`), so Alloy and Grafana treat them like the Python services. Two
+variables apply to both:
+
+| Variable | Default | |
+|---|---|---|
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`/`warning`, `error`, `fatal`/`critical`, in any case. Anything else logs a warning and uses `info`. |
+| `OAKESTRA_SERVICE_NAME` | `marketplace_manager`, `addons_manager` | The `service` field of every record. Compose sets the runtime role (`root_addons_manager`, `cluster_addons_manager`), which Alloy matches on. |
+
 ### marketplace manager
 
 | Variable | Default | |
@@ -607,7 +616,6 @@ Both services read their configuration from environment variables. The compose f
 | `ADDON_PIDS_LIMIT` | `1024` | Max processes per container. `0` turns the limit off. |
 | `ADDON_MEMORY_LIMIT` | `512m` | Memory per container, bytes with optional `k`, `m` or `g`, at least `6m`. `0` or `unlimited` turns it off. |
 | `ADDON_CPU_LIMIT` | `1` | CPUs per container, fractions allowed. `0` turns it off. |
-| `LOG_LEVEL` | `info` | |
 | `JWT_*` | | See [Token verification](#token-verification). |
 
 ### Token verification
