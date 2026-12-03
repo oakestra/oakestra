@@ -983,7 +983,9 @@ func (c *Controller) retryPending() {
 		host, err := c.ScheduleJob(rec.Job, false, gen)
 		if err != nil {
 			logger.InfoLogger().Printf("p2p: PENDING %s still not placed: %v", rec.Job.JobName, err)
-			if rec.Detail != err.Error() {
+			// Not when the instance was deleted while this attempt ran: saving the
+			// record again would bring it back.
+			if rec.Detail != err.Error() && HoldsCustody(rec.Job.JobName, rec.Job.Service.Instance) {
 				// the reason shown for the service follows the latest attempt
 				rec.Detail = err.Error()
 				_ = SaveCustody(rec)

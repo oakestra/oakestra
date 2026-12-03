@@ -63,13 +63,41 @@ func SaveCustody(rec CustodyRecord) error {
 	return os.WriteFile(path, data, 0o600)
 }
 
-// DeleteCustody removes the custody copy of one instance (on undeploy).
+// DeleteCustody removes the custody copy of one instance (on undeploy). It goes by
+// what the files hold, not by their names: a record written by an earlier version sits
+// under another file name, and would otherwise be loaded forever and never removed.
 func DeleteCustody(jobName string, instance int) {
 	custodyMu.Lock()
 	defer custodyMu.Unlock()
 	if path, err := custodyPath(jobName, instance); err == nil {
 		_ = os.Remove(path)
 	}
+	dir, err := custodyDir()
+	if err != nil {
+		return
+	}
+	files, _ := os.ReadDir(dir)
+	for _, f := range files {
+		path := filepath.Join(dir, f.Name())
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var rec CustodyRecord
+		if json.Unmarshal(data, &rec) == nil && rec.Job.JobName == jobName && rec.Job.Service.Instance == instance {
+			_ = os.Remove(path)
+		}
+	}
+}
+
+// HoldsCustody reports whether this node holds a custody record of the instance.
+func HoldsCustody(jobName string, instance int) bool {
+	for _, rec := range LoadCustody() {
+		if rec.Job.JobName == jobName && rec.Job.Service.Instance == instance {
+			return true
+		}
+	}
+	return false
 }
 
 // LoadCustody returns all custody records held by this node.
