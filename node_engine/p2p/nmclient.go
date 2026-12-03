@@ -23,6 +23,8 @@ type ServiceIPEntry struct {
 type InstanceEntry struct {
 	InstanceNumber int    `json:"instance_number"`
 	Status         string `json:"status"`
+	// StatusDetail is the host's explanation of the status, such as an exit code.
+	StatusDetail string `json:"status_detail,omitempty"`
 	// Generation is bumped every time this instance is (re)scheduled; when two nodes
 	// run the same instance, the higher generation is the more recent decision.
 	Generation    int              `json:"generation"`

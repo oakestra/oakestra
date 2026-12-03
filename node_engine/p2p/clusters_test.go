@@ -81,7 +81,7 @@ func TestClustersEndpointReportsTheNetworkAndItsNodes(t *testing.T) {
 func TestInstancesCarryTheClusterID(t *testing.T) {
 	c, _, _ := newSingleNodeMesh(t)
 	c.DeploySLA([]byte(scalingSLA), false)
-	services := c.buildServices()
+	services := c.buildServices(true)
 	if len(services) != 1 || len(services[0].InstanceList) != 1 || services[0].InstanceList[0].ClusterID != P2PClusterID {
 		t.Errorf("services: %+v", services)
 	}

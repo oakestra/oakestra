@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -54,7 +55,7 @@ type Controller struct {
 	stateMu sync.Mutex
 	// statuses holds the last reported status of each locally hosted instance, so an
 	// advertisement can carry every instance of a job this node hosts.
-	statuses map[instanceKey]string
+	statuses map[instanceKey]instanceStatus
 	// createdAwaitingDeploy marks services just created through the root-compatible
 	// API, whose first instance is already running; see apiInstanceDeployHandler.
 	createdAwaitingDeploy map[string]bool
@@ -63,7 +64,18 @@ type Controller struct {
 	announcedBlocks string
 	// portal is this node's part in the network's link to a portal; see portal.go.
 	portal portalRuntime
+	// details caches the network-wide service details; see details.go.
+	details detailsCache
 }
+
+// instanceStatus is the status of a hosted instance and the runtime's explanation of it.
+type instanceStatus struct {
+	status, detail string
+}
+
+// maxStatusDetail bounds the explanation of a status, since it is gossiped. It is far
+// above the length of a runtime error, which is meant to arrive whole.
+const maxStatusDetail = 4096
 
 // instanceKey identifies one instance of a job.
 type instanceKey struct {
@@ -91,7 +103,7 @@ func NewController(conf config.ConfFile, deploy func(model.Service) error, undep
 		scheme:      scheme,
 		roster:      newRosterVerifier(nm),
 		maintenance: map[string]int64{},
-		statuses:    map[instanceKey]string{},
+		statuses:    map[instanceKey]instanceStatus{},
 
 		createdAwaitingDeploy: map[string]bool{},
 	}, nil
@@ -125,6 +137,7 @@ func (c *Controller) Serve() error {
 	router.HandleFunc("/ctrl/assign", c.assignHandler).Methods("POST")
 	router.HandleFunc("/ctrl/custody", c.custodyHandler).Methods("POST")
 	router.HandleFunc("/ctrl/custody/{job}", c.custodyGetHandler).Methods("GET")
+	router.HandleFunc("/ctrl/details", c.detailsHandler).Methods("GET")
 	router.HandleFunc("/ctrl/custody/{job}/{instance}", c.custodyDeleteHandler).Methods("DELETE")
 	router.HandleFunc("/ctrl/scale", c.scaleHandler).Methods("POST")
 	router.HandleFunc("/ctrl/nodeleave", c.nodeLeaveHandler).Methods("POST")
@@ -224,10 +237,16 @@ func (c *Controller) deployHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, results)
 }
 
-// DeploySLA expands the SLA and schedules the first instance of every service. The
-// service's RR ServiceIP is fixed here, for as long as the service exists: every later
-// instance, and every failover, keeps it.
+// DeploySLA deploys an SLA on behalf of the node's own CLI; see DeploySLAAs.
 func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
+	return c.DeploySLAAs(sla, localOnly, CreatedByCLI)
+}
+
+// DeploySLAAs expands the SLA and schedules the first instance of every service,
+// recording who asked for it. The service's RR ServiceIP is fixed here, for as long as
+// the service exists: every later instance, and every failover, keeps it.
+func (c *Controller) DeploySLAAs(sla []byte, localOnly bool, createdBy string) []DeployResult {
+	defer c.details.invalidate()
 	services, err := ExpandSLA(sla)
 	if err != nil {
 		return []DeployResult{{Status: "ERROR", Detail: err.Error()}}
@@ -245,7 +264,7 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 	}
 	now := time.Now().Unix()
 	for _, job := range services {
-		job.CreatedAt = now
+		job.CreatedAt, job.CreatedBy = now, createdBy
 		app := appOf(job.JobName)
 		// RR ServiceIP: honour the SLA's rr_ip, else allocate from our block. A
 		// service every app may reach takes its address from the global range.
@@ -300,7 +319,7 @@ func (c *Controller) place(job DeployableService, localOnly bool) DeployResult {
 		res.Host, res.Status = host, "SCHEDULED"
 	case errors.Is(err, ErrUnschedulable):
 		// Park as PENDING on the HRW custodians instead of dropping.
-		c.parkPending(job, 0)
+		c.parkPending(job, 0, err.Error())
 		res.Status, res.Detail = "PENDING", err.Error()+" — parked, retried when capacity appears"
 	default:
 		res.Status, res.Detail, res.RRIP = "ERROR", err.Error(), ""
@@ -340,6 +359,7 @@ func (c *Controller) scaleHandler(w http.ResponseWriter, r *http.Request) {
 // Scale brings a service to the requested number of instances: it places new ones, or
 // removes the highest-numbered ones. Scaling to zero deletes the service.
 func (c *Controller) Scale(jobName string, replicas int) ScaleResult {
+	defer c.details.invalidate()
 	res := ScaleResult{JobName: jobName}
 	current := c.instancesOf(jobName)
 	if len(current) == 0 {
@@ -509,7 +529,7 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 	})
 
 	// Advertise into the gossip registry; the NetManager fills the namespace IP.
-	c.setStatus(job.JobName, job.Service.Instance, "RUNNING")
+	c.setStatus(job.JobName, job.Service.Instance, "RUNNING", "")
 	c.advertiseJob(job.JobName)
 
 	// The host is always one of its own custodians.
@@ -520,13 +540,16 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 }
 
 // setStatus records the status of a locally hosted instance for the next advertisement.
-func (c *Controller) setStatus(job string, instance int, status string) {
+func (c *Controller) setStatus(job string, instance int, status, detail string) {
+	if len(detail) > maxStatusDetail {
+		detail = strings.ToValidUTF8(detail[:maxStatusDetail], "") + "…"
+	}
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	if c.statuses == nil {
-		c.statuses = map[instanceKey]string{}
+		c.statuses = map[instanceKey]instanceStatus{}
 	}
-	c.statuses[instanceKey{job, instance}] = status
+	c.statuses[instanceKey{job, instance}] = instanceStatus{status, detail}
 }
 
 // advertiseJob publishes every instance of a job this node hosts as its registry entry
@@ -541,13 +564,14 @@ func (c *Controller) advertiseJob(jobName string) {
 		if rec.JobName != jobName {
 			continue
 		}
-		status := c.statuses[instanceKey{jobName, rec.Service.Instance}]
-		if status == "" {
-			status = "RUNNING"
+		reported := c.statuses[instanceKey{jobName, rec.Service.Instance}]
+		if reported.status == "" {
+			reported.status = "RUNNING"
 		}
 		entry.Instances = append(entry.Instances, InstanceEntry{
 			InstanceNumber: rec.Service.Instance,
-			Status:         status,
+			Status:         reported.status,
+			StatusDetail:   reported.detail,
 			Generation:     rec.Generation,
 			HostIP:         model.GetNodeInfo().Ip,
 			HostPort:       50103,
@@ -569,7 +593,9 @@ func (c *Controller) advertiseJob(jobName string) {
 	}
 }
 
-// ReportStatus propagates coarse app-status transitions into the registry.
+// ReportStatus propagates coarse app-status transitions into the registry. An instance
+// that is no longer running carries what the runtime says about it (its error, or how
+// the container exited), the same text a worker reports to its cluster orchestrator.
 // Wired as the runtime status callback in p2p mode.
 func (c *Controller) ReportStatus(svc model.Service) {
 	status := map[string]string{
@@ -584,7 +610,12 @@ func (c *Controller) ReportStatus(svc model.Service) {
 	records, _ := store.Load()
 	for _, rec := range records {
 		if rec.Service.Sname == svc.Sname && rec.Service.Instance == svc.Instance {
-			c.setStatus(rec.JobName, rec.Service.Instance, status)
+			// while it runs, the runtime's text is only startup progress
+			detail := svc.StatusDetail
+			if status == "RUNNING" {
+				detail = ""
+			}
+			c.setStatus(rec.JobName, rec.Service.Instance, status, detail)
 			c.advertiseJob(rec.JobName)
 			return
 		}
@@ -658,8 +689,9 @@ func (c *Controller) replicateCustody(rec CustodyRecord) {
 }
 
 // parkPending stores an unschedulable job on its custodians for automatic retry.
-func (c *Controller) parkPending(job DeployableService, generation int) {
-	rec := CustodyRecord{Job: job, Generation: generation, Pending: true}
+func (c *Controller) parkPending(job DeployableService, generation int, why string) {
+	defer c.details.invalidate()
+	rec := CustodyRecord{Job: job, Generation: generation, Pending: true, Detail: why}
 	_ = SaveCustody(rec)
 	c.replicateCustody(rec)
 	logger.InfoLogger().Printf("p2p: %s parked as PENDING (no capable node)", job.JobName)
@@ -727,7 +759,7 @@ func (c *Controller) handleNodeLeave(deadUUID string) {
 		if err == nil {
 			c.replicateCustody(CustodyRecord{Job: rec.Job, HostUUID: host, Generation: gen})
 		} else {
-			c.parkPending(rec.Job, gen)
+			c.parkPending(rec.Job, gen, err.Error())
 		}
 	}
 	// Membership changed: custodian sets shift — restore k live copies.
@@ -951,6 +983,12 @@ func (c *Controller) retryPending() {
 		host, err := c.ScheduleJob(rec.Job, false, gen)
 		if err != nil {
 			logger.InfoLogger().Printf("p2p: PENDING %s still not placed: %v", rec.Job.JobName, err)
+			if rec.Detail != err.Error() {
+				// the reason shown for the service follows the latest attempt
+				rec.Detail = err.Error()
+				_ = SaveCustody(rec)
+				c.replicateCustody(rec)
+			}
 			continue
 		}
 		logger.InfoLogger().Printf("p2p: PENDING %s placed on %s (gen %d)", rec.Job.JobName, host, gen)
@@ -988,7 +1026,7 @@ func (c *Controller) ReconcileP2P() {
 			logger.ErrorLogger().Printf("p2p reconcile: restore %s failed: %v", rec.JobName, err)
 			continue
 		}
-		c.setStatus(rec.JobName, rec.Service.Instance, "RUNNING")
+		c.setStatus(rec.JobName, rec.Service.Instance, "RUNNING", "")
 		c.advertiseJob(rec.JobName)
 		logger.InfoLogger().Printf("p2p reconcile: restored %s.%d (gen %d)", rec.JobName, rec.Service.Instance, rec.Generation)
 	}
@@ -1056,6 +1094,7 @@ func (c *Controller) undeployHandler(w http.ResponseWriter, r *http.Request) {
 // Undeploy removes one instance of a service from the network: it is stopped on its
 // host, withdrawn from the registry, and its custody dropped everywhere.
 func (c *Controller) Undeploy(job string, instance int) error {
+	defer c.details.invalidate()
 	records, _ := store.Load()
 	for _, rec := range records {
 		if rec.JobName == job && rec.Service.Instance == instance {
@@ -1090,12 +1129,15 @@ func (c *Controller) Undeploy(job string, instance int) error {
 		}
 	}
 
-	// Maybe it is only PENDING custody: drop it.
+	// Maybe it is only PENDING custody, here or on other nodes: drop it.
 	rrIP := ""
 	for _, rec := range LoadCustody() {
 		if rec.Job.JobName == job && rec.Job.Service.Instance == instance {
 			rrIP = rec.Job.RRIP
 		}
+	}
+	if rrIP == "" {
+		rrIP = c.serviceDetails()[job].RRIP
 	}
 	c.forget(job, instance, rrIP)
 	return nil
@@ -1242,15 +1284,24 @@ type apiService struct {
 	Status                string        `json:"status"`
 	RRip                  string        `json:"RR_ip"`
 	InstanceList          []apiInstance `json:"instance_list"`
+	// StatusDetail says why a service is PENDING or FAILED.
+	StatusDetail    string `json:"status_detail"`
+	ApplicationDesc string `json:"application_desc"`
+	CreatedAt       int64  `json:"created_at"`
+	CreatedBy       string `json:"created_by"`
+	// SLA is the microservice entry of the SLA the service was deployed with.
+	SLA json.RawMessage `json:"sla,omitempty"`
 }
 
 type apiInstance struct {
 	InstanceNumber int    `json:"instance_number"`
 	Status         string `json:"status"`
-	PublicIP       string `json:"publicip"`
-	HostIP         string `json:"host_ip"`
-	HostPort       int    `json:"host_port"`
-	WorkerID       string `json:"worker_id"`
+	// StatusDetail is the host's explanation of the status, such as an exit code.
+	StatusDetail string `json:"status_detail"`
+	PublicIP     string `json:"publicip"`
+	HostIP       string `json:"host_ip"`
+	HostPort     int    `json:"host_port"`
+	WorkerID     string `json:"worker_id"`
 	// ClusterID is always P2PClusterID: the network is the one cluster there is.
 	ClusterID string `json:"cluster_id"`
 }
@@ -1279,31 +1330,44 @@ func appIDOf(jobName string) (id, name, ns string) {
 	return jobName, jobName, ""
 }
 
-func (c *Controller) buildServices() []apiService {
+// newAPIService returns the root-shaped service a job name stands for, with no instances.
+func newAPIService(jobName string) *apiService {
+	appID, appName, appNs := appIDOf(jobName)
+	parts := strings.Split(jobName, ".")
+	msName, msNs := jobName, ""
+	if len(parts) == 4 {
+		msName, msNs = parts[2], parts[3]
+	}
+	return &apiService{
+		MicroserviceID: jobName, MicroserviceName: msName, MicroserviceNamespace: msNs,
+		ApplicationID: appID, ApplicationName: appName, ApplicationNamespace: appNs,
+		InstanceList: []apiInstance{},
+	}
+}
+
+// buildServices lists the network's services: those with instances in the registry,
+// and those accepted but parked because no node has room for them yet. Each carries
+// what it was deployed with, from its custody records; withEnvironment says whether
+// the caller may see the environment it was given.
+func (c *Controller) buildServices(withEnvironment bool) []apiService {
 	byJob := map[string]*apiService{}
 	order := []string{}
-	// custody (pending, not yet in the registry) surfaces as a CREATING service too
+	// why the instance a service takes its status from is not running
+	stopped := map[string]string{}
 	for _, e := range c.registrySnapshot() {
 		if len(e.Instances) == 0 {
 			// what a host leaves behind for a while after its last instance of the
 			// job is gone, so the removal spreads; not a service
 			continue
 		}
-		appID, appName, appNs := appIDOf(e.JobName)
-		parts := strings.Split(e.JobName, ".")
-		msName, msNs := e.JobName, ""
-		if len(parts) == 4 {
-			msName, msNs = parts[2], parts[3]
-		}
 		svc, ok := byJob[e.JobName]
 		if !ok {
-			svc = &apiService{
-				MicroserviceID: e.JobName, MicroserviceName: msName, MicroserviceNamespace: msNs,
-				ApplicationID: appID, ApplicationName: appName, ApplicationNamespace: appNs,
-				Status: "", InstanceList: []apiInstance{},
-			}
+			svc = newAPIService(e.JobName)
 			byJob[e.JobName] = svc
 			order = append(order, e.JobName)
+		}
+		if svc.CreatedAt == 0 || (e.CreatedAt != 0 && e.CreatedAt < svc.CreatedAt) {
+			svc.CreatedAt = e.CreatedAt
 		}
 		for _, inst := range e.Instances {
 			for _, sip := range inst.ServiceIP {
@@ -1312,16 +1376,59 @@ func (c *Controller) buildServices() []apiService {
 				}
 			}
 			svc.Status = inst.Status
+			delete(stopped, e.JobName)
+			if inst.Status == "FAILED" || inst.Status == "DEAD" {
+				why := inst.StatusDetail
+				if why == "" {
+					why = "its log has the reason"
+				}
+				stopped[e.JobName] = fmt.Sprintf("instance %d on node %s: %s", inst.InstanceNumber, e.NodeUUID, why)
+			}
 			svc.InstanceList = append(svc.InstanceList, apiInstance{
-				InstanceNumber: inst.InstanceNumber, Status: inst.Status,
+				InstanceNumber: inst.InstanceNumber, Status: inst.Status, StatusDetail: inst.StatusDetail,
 				PublicIP: inst.HostIP, HostIP: inst.HostIP, HostPort: inst.HostPort,
 				WorkerID: e.NodeUUID, ClusterID: P2PClusterID,
 			})
 		}
 	}
+
+	details := c.serviceDetails()
+	parked := []string{}
+	for job, d := range details {
+		if _, hosted := byJob[job]; !hosted && len(d.Pending) > 0 {
+			parked = append(parked, job)
+		}
+	}
+	sort.Strings(parked)
+	for _, job := range parked {
+		svc := newAPIService(job)
+		svc.Status = "PENDING"
+		svc.StatusDetail = details[job].PendingDetail
+		if svc.StatusDetail == "" {
+			svc.StatusDetail = "no node can take the service right now"
+		}
+		svc.StatusDetail += "; retried when capacity appears"
+		byJob[job] = svc
+		order = append(order, job)
+	}
+
 	out := make([]apiService, 0, len(order))
-	for _, j := range order {
-		out = append(out, *byJob[j])
+	for _, job := range order {
+		svc := byJob[job]
+		if why, known := stopped[job]; known {
+			svc.StatusDetail = why
+		}
+		if d, known := details[job]; known {
+			if svc.RRip == "" {
+				svc.RRip = d.RRIP
+			}
+			if d.CreatedAt != 0 {
+				svc.CreatedAt = d.CreatedAt
+			}
+			svc.ApplicationDesc, svc.CreatedBy = d.AppDesc, d.CreatedBy
+			svc.SLA = shownSLA(d.Spec, svc.RRip, withEnvironment)
+		}
+		out = append(out, *svc)
 	}
 	return out
 }
@@ -1329,7 +1436,7 @@ func (c *Controller) buildServices() []apiService {
 func (c *Controller) buildApplications() []apiApplication {
 	byApp := map[string]*apiApplication{}
 	order := []string{}
-	for _, svc := range c.buildServices() {
+	for _, svc := range c.buildServices(false) {
 		app, ok := byApp[svc.ApplicationID]
 		if !ok {
 			app = &apiApplication{
@@ -1338,6 +1445,9 @@ func (c *Controller) buildApplications() []apiApplication {
 			}
 			byApp[svc.ApplicationID] = app
 			order = append(order, svc.ApplicationID)
+		}
+		if app.ApplicationDesc == "" {
+			app.ApplicationDesc = svc.ApplicationDesc
 		}
 		app.Microservices = append(app.Microservices, svc.MicroserviceID)
 	}
@@ -1352,7 +1462,8 @@ func (c *Controller) buildApplications() []apiApplication {
 // applications in the root shape (the CLI matches by application_name).
 func (c *Controller) apiDeployHandler(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
-	results := c.DeploySLA(body, false)
+	createdBy, _ := callerOf(r)
+	results := c.DeploySLAAs(body, false, createdBy)
 
 	// Group the scheduling results into root-shaped applications.
 	byApp := map[string]*apiApplication{}
@@ -1397,7 +1508,8 @@ func (c *Controller) apiListApplicationsHandler(w http.ResponseWriter, r *http.R
 // apiGetServiceHandler (GET /api/service/{id}) returns a single service by job name.
 func (c *Controller) apiGetServiceHandler(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["id"]
-	for _, s := range c.buildServices() {
+	_, mayWrite := callerOf(r)
+	for _, s := range c.buildServices(mayWrite) {
 		if s.MicroserviceID == id {
 			writeJSON(w, s)
 			return
@@ -1422,6 +1534,12 @@ func (c *Controller) apiGetApplicationHandler(w http.ResponseWriter, r *http.Req
 // network keeps no record of a service that runs nowhere.
 func (c *Controller) removeService(jobName string) error {
 	instances := c.instancesOf(jobName)
+	// instances parked on other nodes, which this one holds no record of
+	for _, parked := range c.serviceDetails()[jobName].Pending {
+		if !slices.Contains(instances, parked) {
+			instances = append(instances, parked)
+		}
+	}
 	if len(instances) == 0 {
 		return fmt.Errorf("service %s not found", jobName)
 	}
@@ -1447,7 +1565,7 @@ func (c *Controller) apiDeleteServiceHandler(w http.ResponseWriter, r *http.Requ
 func (c *Controller) apiDeleteApplicationHandler(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["appID"]
 	removed := 0
-	for _, svc := range c.buildServices() {
+	for _, svc := range c.buildServices(false) {
 		if svc.ApplicationID != id {
 			continue
 		}
@@ -1518,7 +1636,8 @@ func (c *Controller) apiInstanceUndeployHandler(w http.ResponseWriter, r *http.R
 func (c *Controller) apiListServicesHandler(w http.ResponseWriter, r *http.Request) {
 	appID := strings.TrimPrefix(r.URL.Path, "/api/services")
 	appID = strings.Trim(appID, "/")
-	all := c.buildServices()
+	_, mayWrite := callerOf(r)
+	all := c.buildServices(mayWrite)
 	if appID == "" {
 		writeJSON(w, all)
 		return

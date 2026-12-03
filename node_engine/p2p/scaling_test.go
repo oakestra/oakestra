@@ -29,6 +29,8 @@ type registryNetManager struct {
 	entries map[string]RegistryEntry // by job name
 	// foreign holds what other nodes advertised, for tests that need a wider network
 	foreign []RegistryEntry
+	// others are the members besides "self"
+	others []MemberInfo
 }
 
 func newSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *[]model.Service) {
@@ -37,7 +39,9 @@ func newSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *[]model
 	nm := &registryNetManager{entries: map[string]RegistryEntry{}}
 	router := mux.NewRouter()
 	router.HandleFunc("/p2p/members", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, []MemberInfo{{UUID: "self", Addr: "127.0.0.1:7946"}})
+		nm.mu.Lock()
+		defer nm.mu.Unlock()
+		writeJSON(w, append([]MemberInfo{{UUID: "self", Addr: "127.0.0.1:7946"}}, nm.others...))
 	})
 	router.HandleFunc("/p2p/services", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, nm.snapshot())
@@ -77,7 +81,7 @@ func newSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *[]model
 			return nil
 		},
 		UndeployFn:            func(string, int) error { return nil },
-		statuses:              map[instanceKey]string{},
+		statuses:              map[instanceKey]instanceStatus{},
 		createdAwaitingDeploy: map[string]bool{},
 	}
 	return c, nm, deployed

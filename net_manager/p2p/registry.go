@@ -24,6 +24,8 @@ type ServiceIPEntry struct {
 type InstanceEntry struct {
 	InstanceNumber int    `json:"instance_number"`
 	Status         string `json:"status"` // RUNNING|DEAD|FAILED|COMPLETED
+	// StatusDetail is the host's explanation of the status, such as an exit code.
+	StatusDetail string `json:"status_detail,omitempty"`
 	// Generation is set by the NodeEngine each time it (re)schedules this instance.
 	Generation    int              `json:"generation"`
 	NamespaceIP   string           `json:"namespace_ip"`

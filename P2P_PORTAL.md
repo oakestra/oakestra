@@ -356,27 +356,69 @@ Service:
   "application_name": "myapp",
   "application_namespace": "prod",
   "status": "RUNNING",
+  "status_detail": "",
   "RR_ip": "10.30.7.1",
   "instance_list": [
     {
       "instance_number": 0,
       "status": "RUNNING",
+      "status_detail": "",
       "publicip": "192.168.1.11",
       "host_ip": "192.168.1.11",
       "host_port": 50103,
       "worker_id": "4c1e…",
       "cluster_id": "p2p"
     }
-  ]
+  ],
+  "application_desc": "Demo shop",
+  "created_at": 1796133900,
+  "created_by": "ada@example.com",
+  "sla": {
+    "microservice_name": "web",
+    "microservice_namespace": "prod",
+    "virtualization": "container",
+    "code": "docker.io/library/nginx:1.27",
+    "cmd": ["nginx", "-g", "daemon off;"],
+    "environment": ["API_URL=http://10.30.0.11:3000"],
+    "port": "8080:80/tcp",
+    "memory": 128,
+    "vcpus": 1,
+    "addresses": { "rr_ip": "10.30.7.1" }
+  }
 }
 ```
 
-- `status` values are `RUNNING`, `DEAD`, `FAILED` and `COMPLETED`. The service's `status` is the
-  status of one of its instances; read the instances for the full picture.
+- `status` values are `RUNNING`, `DEAD`, `FAILED`, `COMPLETED` and `PENDING`. The service's
+  `status` is the status of one of its instances; read the instances for the full picture.
 - `worker_id` is the UUID of the node hosting the instance, the same value as `node_id` in
   [§6.4](#64-the-network-and-its-nodes).
 - `RR_ip` is the address other services of the same application reach this one at.
-- A service that could not be placed yet is not listed until a node takes it.
+
+The network keeps what a service was deployed with, so a portal does not have to:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `sla` | object | The microservice entry of the SLA document the service was deployed with ([§6.5](#65-the-sla-document)), as it was submitted: keys the node does not know are kept, keys that were left out stay left out. The one change is `addresses.rr_ip`, which carries the address the service actually has. |
+| `application_desc` | string | `application_desc` of the SLA's application, `""` if it had none. |
+| `created_at` | integer | Unix seconds when the service was accepted. |
+| `created_by` | string | The `sub` of the user token the deployment was relayed with, or `"cli"` when it was made on a node. |
+| `status_detail` | string | Why the service is `PENDING` (what each node answered), or `FAILED` or `DEAD` (which instance, on which node, and what its host says, for example `instance 0 on node 4c1e…: Container failed to start: …`). `""` otherwise. |
+| `instance_list[].status_detail` | string | What the host says about an instance that is not running, in full: its error if it failed to start, or how the container exited (`Container exited with code 137`). It is the same text a worker reports to a cluster orchestrator. `""` while the instance runs. The instance's log ([§6.3](#63-instances)) has the rest. |
+
+- **The environment is shown only to users who may change what runs.** For a token without the
+  `Admin` or `Application_Provider` role, `sla` comes without its `environment` key, because
+  that is where credentials end up.
+- **`sla` can be missing.** These fields are read from the nodes that keep a copy of the
+  service's definition. If none of them answers within 3 seconds the service is still listed,
+  with `created_by` `""` and no `sla`; ask again. A service deployed by a node older than this
+  feature has no `sla` either.
+- **A service that could not be placed yet is listed too**, with `"status": "PENDING"`, an empty
+  `instance_list` and the reason in `status_detail`. The network retries by itself when a node
+  joins and every few minutes. `DELETE /api/service/{serviceID}` removes it like any other.
+- **Size.** Every listed service now carries its SLA entry, and one answer has to fit the 1 MiB
+  message limit ([§4.4](#44-limits-and-keepalive)). A network with thousands of services, or
+  very large environments, can exceed it; the node then answers `413`. List one application
+  at a time with `GET /api/services/{appID}` in that case.
 
 ### 6.3 Instances
 
@@ -524,7 +566,7 @@ A dashboard written for a root orchestrator needs to allow for these:
 |---|---|---|
 | Identifiers | Database ids | Names (`myapp.prod`, `myapp.prod.web.prod`) |
 | Empty application | Can exist | Cannot: an application exists while it has a service. Create it together with its first service. |
-| Service with no instance | Can exist | Cannot: creating a service starts instance 0, removing the last instance deletes it. |
+| Service with no instance | Can exist | Only while no node has room for it (`PENDING`): creating a service starts instance 0, removing the last instance deletes it. |
 | Updating | `PUT /api/application/{id}` | Not available. Delete and create again. |
 | Clusters | Several, each with its own manager | One, `p2p`, with a `nodes` list |
 | Users, organizations | Managed by the root | Not in the network at all: they belong to the portal and its identity provider. |

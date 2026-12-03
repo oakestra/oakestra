@@ -20,10 +20,12 @@ type SLA struct {
 }
 
 type SLAApplication struct {
-	Name          string            `json:"application_name"`
-	Namespace     string            `json:"application_namespace"`
-	Desc          string            `json:"application_desc"`
-	Microservices []SLAMicroservice `json:"microservices"`
+	Name      string `json:"application_name"`
+	Namespace string `json:"application_namespace"`
+	Desc      string `json:"application_desc"`
+	// Microservices are kept as submitted, so a service can later be shown with
+	// exactly what it was deployed with, keys unknown to this node included.
+	Microservices []json.RawMessage `json:"microservices"`
 }
 
 type SLAMicroservice struct {
@@ -75,7 +77,17 @@ type DeployableService struct {
 	// RREpoch counts how often the service was given a new address. Wherever two
 	// values of RRIP are seen for one service, the higher epoch is the current one.
 	RREpoch int `json:"rr_epoch,omitempty"`
+	// Spec is the microservice entry of the SLA the service was deployed with, as
+	// submitted. AppDesc is the description of its application, and CreatedBy who
+	// deployed it: a portal user, or CreatedByCLI.
+	Spec      json.RawMessage `json:"sla,omitempty"`
+	AppDesc   string          `json:"application_desc,omitempty"`
+	CreatedBy string          `json:"created_by,omitempty"`
 }
+
+// CreatedByCLI is who a service deployed on a node itself, not through a portal, was
+// created by.
+const CreatedByCLI = "cli"
 
 // ShouldReschedule reports whether the job may be moved on host death.
 func (d DeployableService) ShouldReschedule() bool {
@@ -114,7 +126,11 @@ func ExpandSLA(data []byte) ([]DeployableService, error) {
 		if app.Name == "" || app.Namespace == "" {
 			return nil, errors.New("application_name and application_namespace are required")
 		}
-		for _, ms := range app.Microservices {
+		for _, raw := range app.Microservices {
+			var ms SLAMicroservice
+			if err := json.Unmarshal(raw, &ms); err != nil {
+				return nil, fmt.Errorf("invalid SLA: microservice of %s.%s: %w", app.Name, app.Namespace, err)
+			}
 			if ms.Name == "" || ms.Namespace == "" {
 				return nil, errors.New("microservice_name and microservice_namespace are required")
 			}
@@ -126,6 +142,8 @@ func ExpandSLA(data []byte) ([]DeployableService, error) {
 				JobName:       jobName,
 				RRIP:          ms.Addresses.RRIP,
 				RestartPolicy: ms.RestartPolicy,
+				Spec:          raw,
+				AppDesc:       app.Desc,
 				Service: model.Service{
 					JobID:      jobName,
 					Sname:      jobName,

@@ -885,7 +885,9 @@ When placement finds no capable node, even after escalating to the whole shortli
 - **One retrier.** Only the primary live HRW custodian retries each pending job.
 - **Cheap retries.** A retry starts with the local shortlist, so while no member's capabilities
   match the job, retrying costs no network traffic at all.
-- PENDING jobs show up in `services ls` as `PENDING (unschedulable, retrying)`.
+- PENDING jobs show up in `services ls` as `PENDING (unschedulable, retrying)`, and in
+  `GET /api/services` as a service with status `PENDING`, no instances, and the reason of the
+  last attempt in `status_detail`. The reason is stored in the custody record (`detail`).
 
 ### 10.5 Planned maintenance
 
@@ -949,7 +951,7 @@ existing typed clients parse the responses unchanged:
 |---|---|
 | `POST/PUT /api/application` | Same as `/ctrl/deploy`: expand the SLA and place each service |
 | `GET /api/applications` | Applications synthesised from job names (`app.appns`) |
-| `GET /api/services[/{appID}]` | Services built from registry entries (`microserviceID` = full job name, `instance_list` from instances) |
+| `GET /api/services[/{appID}]` | Services built from registry entries (`microserviceID` = full job name, `instance_list` from instances), plus parked ones as `PENDING`. Each carries what it was deployed with (`sla`, `application_desc`, `created_at`, `created_by`), which is part of the custody records: the node merges its own with what the other members answer on `GET /ctrl/details` (3 s limit, result reused for 2 s). `sla.environment` is left out for a portal user who may only read. An instance that is not running carries what its host says in `status_detail` (the start error, or how the container exited), whole, in the registry entry. See [details.go](node_engine/p2p/details.go). |
 | `GET /api/service/{id}` | One service |
 | `POST /api/service/{id}/instance` | Adds one instance. The first call after a create is the instance the create already placed (see below). |
 | `DELETE /api/service/{id}/instance/{n}` | Removes that instance; removing the last one deletes the service |
@@ -1063,6 +1065,7 @@ to implement, and the API it gets, is in [P2P_PORTAL.md](P2P_PORTAL.md); this is
 | Endpoint | Caller | Purpose |
 |---|---|---|
 | `POST /ctrl/deploy` | CLI | Expand and schedule an SLA (coordinator role) |
+| `GET /ctrl/details` | Any member answering an API listing | What this node's custody records say about each service: SLA entry, creator, address, parked instances |
 | `POST /ctrl/bid` | Coordinator's placement probe | Evaluate a `BidRequest` against live free resources |
 | `POST /ctrl/assign` | Peer coordinator | Host the job (TOCTOU, IP alloc, deploy, persist, advertise) |
 | `POST /ctrl/custody` | Peer | Store a custody record |

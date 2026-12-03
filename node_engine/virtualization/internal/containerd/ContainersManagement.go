@@ -447,6 +447,7 @@ func (r *ContainerRuntime) containerCreationRoutine(
 	case <-*killChannel:
 		// kill requested
 		service.Status = model.SERVICE_DEAD
+		service.StatusDetail = "Container was stopped"
 		if model.GetNodeInfo().Overlay {
 			_ = requests.DetachNetworkFromTask(service.Sname, service.Instance)
 		}
@@ -462,6 +463,11 @@ func (r *ContainerRuntime) containerCreationRoutine(
 		service.Status = model.SERVICE_COMPLETED
 	} else {
 		service.Status = model.SERVICE_DEAD
+	}
+	// replaces the startup text, which no longer says anything about the container
+	service.StatusDetail = fmt.Sprintf("Container exited with code %d", exitStatus.ExitCode())
+	if err := exitStatus.Error(); err != nil {
+		service.StatusDetail += ": " + err.Error()
 	}
 
 	//detaching network

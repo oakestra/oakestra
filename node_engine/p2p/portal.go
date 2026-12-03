@@ -714,6 +714,7 @@ func (c *Controller) answerPortal(verifier *tokenVerifier, req portalMessage) po
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Oakestra-User", user.Name)
+	httpReq = httpReq.WithContext(context.WithValue(httpReq.Context(), portalUserKey{}, user))
 	rec := &responseRecorder{status: http.StatusOK}
 	c.portalRouter().ServeHTTP(rec, httpReq)
 	logger.InfoLogger().Printf("p2p portal: %s %s %s -> %d", user.Name, method, req.Path, rec.status)

@@ -21,6 +21,8 @@ type CustodyRecord struct {
 	HostUUID   string            `json:"host_uuid"`  // "" while pending (no host yet)
 	Generation int               `json:"generation"` // bumped on every (re)schedule
 	Pending    bool              `json:"pending"`
+	// Detail says why a pending instance could not be placed at the last attempt.
+	Detail string `json:"detail,omitempty"`
 }
 
 var custodyMu sync.Mutex
