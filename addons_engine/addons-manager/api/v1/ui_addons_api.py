@@ -1,9 +1,11 @@
-import logging
 import re
 
 from db import addons_db
 from flask_smorest import Blueprint
 from marshmallow import Schema, fields
+from oakestra_logging import get_logger
+
+logger = get_logger(__name__)
 
 uiaddonsblp = Blueprint("UI Addons Api", "ui_addons_api", url_prefix="/api/v1/ui-addons")
 
@@ -39,7 +41,12 @@ def _ui_addon_entry(addon):
     ui = addon.get("ui") or {}
 
     if not isinstance(name, str) or not ADDON_NAME_PATTERN.match(name):
-        logging.warning(f"Skipping UI addon {addon.get('_id')}: invalid name {name!r}")
+        logger.warning(
+            "Skipping UI addon with invalid name",
+            event_name="addon.ui.skipped_invalid_name",
+            addon_id=addon.get("_id"),
+            addon_name=name,
+        )
         return None
 
     service = next(
@@ -47,16 +54,22 @@ def _ui_addon_entry(addon):
         None,
     )
     if service is None or not service.get("image"):
-        logging.warning(
-            f"Skipping UI addon {name}: ui.service {ui.get('service')!r} "
-            "is not one of its services or has no image"
+        logger.warning(
+            "Skipping UI addon whose ui.service is not one of its services or has no image",
+            event_name="addon.ui.skipped_invalid_service",
+            addon_name=name,
+            ui_service=ui.get("service"),
         )
         return None
 
     # The marketplace requires sdk now, but older or hand-edited records may not have it.
     sdk = ui.get("sdk")
     if not isinstance(sdk, str) or not sdk:
-        logging.warning(f"Skipping UI addon {name}: missing ui.sdk")
+        logger.warning(
+            "Skipping UI addon without ui.sdk",
+            event_name="addon.ui.skipped_missing_sdk",
+            addon_name=name,
+        )
         return None
 
     return {"name": name, "version": image_version(service["image"]), "sdk": sdk}
@@ -73,7 +86,11 @@ def list_ui_addons():
         if entry is None:
             continue
         if entry["name"] in entries:
-            logging.warning(f"Skipping duplicate UI addon {entry['name']}")
+            logger.warning(
+                "Skipping duplicate UI addon",
+                event_name="addon.ui.skipped_duplicate",
+                addon_name=entry["name"],
+            )
             continue
         entries[entry["name"]] = entry
 

@@ -1,12 +1,13 @@
-import logging
-
 from addon_status import AddonStatusEnum
 from db import addons_db
 from flask import jsonify
 from flask.views import MethodView
 from flask_smorest import Blueprint, abort
 from marshmallow import INCLUDE, Schema, fields, validate
+from oakestra_logging import exception_context, get_logger
 from services import addons_service
+
+logger = get_logger(__name__)
 
 addonsblp = Blueprint("Addons Api", "addons_api", url_prefix="/api/v1/addons")
 
@@ -46,7 +47,12 @@ class AllAddonsController(MethodView):
         except addons_service.MarketplaceAddonNotFoundError:
             abort(404, message="Marketplace addon not found")
         except addons_service.MarketplaceUnavailableError as e:
-            logging.warning(f"Marketplace lookup for {marketplace_id} failed: {e}")
+            logger.warning(
+                "Marketplace lookup failed",
+                event_name="addon.marketplace.lookup_failed",
+                marketplace_id=marketplace_id,
+                **exception_context(e),
+            )
             abort(502, message="Marketplace is unavailable")
         except addons_service.UiAddonNameTakenError as e:
             abort(409, message=f"An addon with a UI named {e} is already installed.")
