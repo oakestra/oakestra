@@ -24,13 +24,6 @@ def verify_addon(addon_id, addon):
                 image=image,
                 image_id=pulled_image.id,
             )
-
-            logger.info(
-                "Addon verified", event_name="addon.verification.completed", addon_id=addon_id
-            )
-            marketplace_db.update_addon(
-                addon_id, {"status": marketplace_db.StatusEnum.APPROVED.value}
-            )
         except docker.errors.DockerException as exc:
             logger.warning(
                 "Failed to pull addon image",
@@ -53,6 +46,9 @@ def verify_addon(addon_id, addon):
                 image_id=image_id,
                 **exception_context(exc),
             )
+
+    logger.info("Addon verified", event_name="addon.verification.completed", addon_id=addon_id)
+    marketplace_db.update_addon(addon_id, {"status": marketplace_db.StatusEnum.APPROVED.value})
 
 
 def register_addon(addon):
