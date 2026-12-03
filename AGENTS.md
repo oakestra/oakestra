@@ -4,7 +4,7 @@
 
 Oakestra is a **lightweight orchestration platform for edge computing**. Unlike Kubernetes or K3s, which were designed for cloud-grade machines, Oakestra targets heterogeneous, resource-constrained edge devices. The entire root + cluster stack runs in ~1 GB RAM. A worker node needs only 100 MB RAM and 50 MB disk.
 
-The platform orchestrates containerised workloads (Docker, containerd) and unikernels across a two-level hierarchy: **root → clusters → workers**. Applications are described via SLA (Service Level Agreement) JSON documents that encode resource constraints, placement preferences, and networking requirements. The scheduler places each microservice on the best-fit worker using a pluggable algorithm (default: `bestCpuMemFit`).
+The platform orchestrates containerised workloads (Docker, containerd) and unikernels across a two-level hierarchy: **root → clusters → workers**. Applications are described via SLA (Service Level Agreement) JSON documents that encode resource constraints, placement preferences, and networking requirements. The scheduler places each microservice on the best-fit worker using a pluggable algorithm (default: `cpumemfit.Scheduler`).
 
 Current develop version: see `version.txt`.
 
@@ -25,9 +25,9 @@ oakestra/
 ├── scheduler/                  # Go – shared scheduler (used by both root & cluster)
 ├── resource-abstractor/        # Python/Flask – resource DB layer (used by both levels)
 ├── go_node_engine/             # Go – worker binary (NodeEngine)
-├── libraries/                  # Shared Python packages
-│   ├── oakestra_utils_library/ # Enums: statuses, scheduling states
-│   └── resource_abstractor_client/ # HTTP client for resource-abstractor
+├── libraries/                  # Shared Python packages (UV workspace members)
+│   ├── oakestra-utils/         # Enums: statuses, scheduling states (package: oakestra-utils)
+│   └── resource-abstractor-client/ # HTTP client for resource-abstractor (package: resource-abstractor-client)
 ├── addons_engine/              # Optional addons subsystem (root only)
 ├── addons_marketplace/         # Optional marketplace manager
 ├── csi/                        # Container Storage Interface driver
@@ -36,7 +36,7 @@ oakestra/
 │   ├── StartOakestraRoot.sh    # Root only
 │   ├── StartOakestraCluster.sh # Cluster only
 │   └── InstallOakestraWorker.sh# Worker binary installer
-├── run-a-cluster/              # Compose-based multi-machine deployment (root-orchestrator.yml + 1-DOC.yaml)
+├── run-a-cluster/              # Compose-based 1-DOC deployment (1-DOC.yaml + shared config)
 ├── hack/                       # Platform-specific workarounds (e.g. rpi4b-mongo override)
 └── SKILLS/
     └── troubleshoot-oakestra.md # AI troubleshooting skill (keep this in sync)
@@ -66,9 +66,13 @@ Root Orchestrator  (1 per deployment)
 | `root_resource_abstractor` | Python/Flask | 11011 | DB abstraction layer over mongo (port 10007). Exposes REST for reading/writing cluster and job resource data. |
 | `jwt_generator` | Go | 10011 | Issues RS256 key pairs. system_manager fetches the public key on startup. |
 | `root_redis` | Redis | 6379 (pw: `rootRedis`) | Job queue (asynq) for root_scheduler. |
+| `root_prometheus` | Prometheus 3.13.2 | 9090 (internal) | Stores Root-host and Root-container metrics locally with 7-day/1-GB retention. |
+| `root_node_exporter` | node_exporter 1.12.1 | 9100 (internal) | Exposes Root-host CPU, memory, filesystem, disk, and network metrics. |
+| `root_docker_state_exporter` | Docker exporter 0.7.0 | 8080 (internal) | Supplies container state and automatic restart counters; expected replicas come from Compose inventory through node_exporter. |
+| `root_cadvisor` | cAdvisor 0.60.5 | 8081 (loopback) | Exposes per-container resources for Oakestra-labelled Root containers and a host-local diagnostic UI. |
 | `grafana` | Grafana | 3000 | Dashboards. |
 | `loki` | Loki | 3100 | Log aggregation. |
-| `promtail` | Promtail | — | Ships Docker container logs to Loki via docker socket. |
+| `alloy` | Grafana Alloy 1.17.0 | 12345 (loopback) | Discovers Root containers, ships opted-in stdout/stderr to the Root-local Loki, and exposes its diagnostic UI locally. |
 | `oakestra-frontend-container` | nginx | 80 | Dashboard SPA. Connects to system_manager via `API_ADDRESS` env var. |
 | `root_addons_manager` | Python | 11101 | Manages installed addons (optional, disable with override-no-addons.yml). |
 | `root_addons_monitor` | Python | — | Monitors running addon containers via docker socket. |
@@ -90,10 +94,13 @@ Root Orchestrator  (1 per deployment)
 | `cluster_addons_manager` | Python | 11201 | Cluster-level addons manager (optional, disable with override-no-addons.yml). |
 | `cluster_addons_monitor` | Python | — | Monitors running addon containers via docker socket at cluster level. |
 | `cluster_addons_dashboard` | Python | 11203 | Cluster addons UI. |
-| `prometheus` | Prometheus | 10009 (→9090) | Scrapes cluster_manager metrics. |
+| `cluster_prometheus` | Prometheus 3.13.2 | 9090 (internal) | Stores Cluster-host, Cluster-container, and cluster_manager metrics locally with 7-day/1-GB retention. |
+| `cluster_node_exporter` | node_exporter 1.12.1 | 9100 (internal) | Exposes Cluster-host CPU, memory, filesystem, disk, and network metrics. |
+| `cluster_docker_state_exporter` | Docker exporter 0.7.0 | 8080 (internal) | Supplies Cluster container lifecycle observations for Grafana alerts. |
+| `cluster_cadvisor` | cAdvisor 0.60.5 | 8082 (loopback) | Exposes per-container resources for Oakestra-labelled Cluster containers and a host-local diagnostic UI. |
 | `cluster_grafana` | Grafana | 3001 | Cluster dashboards. |
 | `cluster_loki` | Loki | 3101 | Cluster log aggregation. |
-| `cluster_promtail` | Promtail | — | Ships Docker logs to cluster_loki. |
+| `cluster_alloy` | Grafana Alloy 1.17.0 | 12346 (loopback) | Discovers Cluster containers, ships opted-in stdout/stderr to that Cluster's local Loki, and exposes its diagnostic UI locally. |
 
 ### Worker Node — binaries
 
@@ -140,7 +147,7 @@ export OVERRIDE_FILES="override-no-addons.yml,override-network-host.yml"
 | `override-no-network.yml` | Disables the network plugin (root/cluster service managers). |
 | `override-no-addons.yml` | Removes addons subsystem from root. |
 | `override-no-dashboard.yml` | Removes frontend dashboard from root. |
-| `override-no-observe.yml` | Removes Grafana/Loki/Promtail/Prometheus. |
+| `override-no-observe.yml` | Removes Grafana, Loki, Alloy, Prometheus, node_exporter, cAdvisor, and docker_state_exporter. |
 | `override-mosquitto-auth.yml` | Enables MQTT authentication (workers need credentials). |
 | `override-images-only.yml` | Forces pre-built images, skips local builds. |
 | `override-local-service-manager.yml` | Builds service manager from local source. |
@@ -160,22 +167,49 @@ export OVERRIDE_FILES="override-no-addons.yml,override-network-host.yml"
 | Databases | MongoDB 8.0, Redis | — |
 | Messaging | Eclipse Mosquitto 2.0 (MQTT) | — |
 | Networking | oakestra-net (external Go repo) | — |
-| Observability | Grafana, Loki 2.9.2, Promtail 2.9.2, Prometheus | — |
+| Observability | Grafana, Loki 2.9.2, Alloy 1.17.0, Prometheus 3.13.2, node_exporter 1.12.1, cAdvisor 0.60.5 | — |
+| Python logging | structlog 26.1.0 + standard-library bridge | JSON schema v1, stdout only |
+
+---
+
+## Python Dependency Management: UV vs. Legacy
+
+| Component                    | Status               | Dependency Manager                                           | Local Env / Build Notes                                                                                              |
+|------------------------------|----------------------|--------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------|
+| `system-manager-python`      | **Migrated to `uv`** | UV workspace member (`pyproject.toml`)                       | Docker build context is repo root (`../`). Managed via `uv sync` (with `--all-packages` flag if run from repo root). |
+| `cluster-manager`            | **Migrated to `uv`** | UV workspace member (`pyproject.toml`)                       | Docker build context is repo root (`../`). Managed via `uv sync` (with `--all-packages` flag if run from repo root). |
+| `oakestra-utils`             | **Migrated to `uv`** | UV workspace member (`libraries/oakestra-utils`)             | Installed into `.venv` in editable mode via `uv sync` (with `--all-packages` flag if run from repo root).            |
+| `resource-abstractor-client` | **Migrated to `uv`** | UV workspace member (`libraries/resource-abstractor-client`) | Installed into `.venv` in editable mode via `uv sync` (with `--all-packages` flag if run from repo root).            |
+| `resource-abstractor`        | *Not yet migrated*   | `requirements.txt` (pip)                                     | Isolated build context. Requires dedicated subfolder `.venv` for local uncontainerized dev.                          |
+| `jwt-generator`              | *Not yet migrated*   | `requirements.txt` (pip)                                     | Isolated build context. Requires dedicated subfolder `.venv` for local uncontainerized dev.                          |
+| `addons-manager`             | *Not yet migrated*   | `requirements.txt` (pip)                                     | Isolated build context. Requires dedicated subfolder `.venv` for local uncontainerized dev.                          |
+| `addons-monitor`             | *Not yet migrated*   | `requirements.txt` (pip)                                     | Isolated build context. Requires dedicated subfolder `.venv` for local uncontainerized dev.                          |
+| `marketplace-manager`        | *Not yet migrated*   | `requirements.txt` (pip)                                     | Isolated build context. Requires dedicated subfolder `.venv` for local uncontainerized dev.                          |
+
+> [!IMPORTANT]
+> **CI Pipelines and Docker Container Builds** build each service in an isolated environment and are unaffected by mixed dependency managers.
+> **Local Uncontainerized Development**: Running `uv sync --all-packages` manages packages strictly according to `uv.lock` and will uninstall untracked pip packages from the root `.venv`. When running/debugging non-uv modules locally without Docker, **always** use dedicated secondary virtual environments in their respective subdirectories (e.g., `resource-abstractor/.venv`). Never run `pip install -r requirements.txt` into the root `.venv`.
 
 ---
 
 ## Development Commands
 
-### Python services (system_manager, cluster_manager, resource-abstractor, etc.)
+### Python services
 
 ```bash
-# Install deps for a service (example: system_manager)
-pip install -r root_orchestrator/system-manager-python/requirements.txt
+# Sync all uv workspace services (system_manager, cluster_manager, shared libraries)
+uv sync --all-packages
 
-# Run tests
-pytest root_orchestrator/system-manager-python/tests/
+# Run tests (no containers needed: external deps are faked, see the service README).
+# system_manager needs its test group and the generated protos.
+(cd root_orchestrator/system-manager-python && uv sync --package system-manager --group test \
+  && uv run --no-sync -m grpc_tools.protoc -Isrc --python_out=src --grpc_python_out=src \
+       --pyi_out=src src/system_manager/proto/cluster_registration.proto \
+  && uv run --no-sync pytest)
+(cd root_orchestrator/jwt-generator && pip install -r requirements.txt -r requirements-test.txt && pytest)
+
+# Run tests for resource-abstractor (non-uv, uses its local venv / pip)
 pytest resource-abstractor/tests/
-# Note: cluster_manager has no unit tests currently
 
 # Lint (ruff is configured in pyproject.toml at repo root; line-length=100)
 ruff check .
@@ -220,19 +254,27 @@ export OAKESTRA_VERSION=develop
 
 ## Shared Libraries
 
-- `libraries/oakestra_utils_library` — Python enums for job statuses (`DeploymentStatus`, `PositiveSchedulingStatus`, `NegativeSchedulingStatus`). Imported by system_manager and cluster_manager.
-- `libraries/resource_abstractor_client` — Python HTTP client for resource-abstractor. Reads `RESOURCE_ABSTRACTOR_URL` and `RESOURCE_ABSTRACTOR_PORT` from env.
+- `libraries/oakestra-utils` — Python enums for job statuses (`DeploymentStatus`, `PositiveSchedulingStatus`, `NegativeSchedulingStatus`). Package name: `oakestra-utils`, module: `oakestra_utils`.
+- `libraries/resource-abstractor-client` — Python HTTP client for resource-abstractor. Package name: `resource-abstractor-client`, module: `resource_abstractor_client`.
+- `libraries/oakestra_logging` — Structured JSON logging configuration, schema, and Gunicorn logger for Python services.
 
-**These libraries are always built from this repo's local `libraries/` folder — never fetched from a remote git repo.** Consumers wire them in as follows:
-- **Docker builds** — the service's `docker-compose.yml` exposes `libraries/` as a named build context (`additional_contexts: libraries=../libraries`); the Dockerfile does `COPY --from=libraries . /libraries` and `pip install`s them. CI (`docker/build-push-action`) passes the same via `build-contexts: libraries=./libraries`.
-- **Local dev / tests** — `pip install ./libraries/oakestra_utils_library ./libraries/resource_abstractor_client` (the VS Code `install-*-dependencies` tasks already do this). The `requirements.txt` files no longer list the libraries.
+**These libraries are workspace members in the root `pyproject.toml`.**
+- **Docker builds** — `system_manager` and `cluster_manager` use the repository root as the build context and install workspace packages with `uv sync`. Other consumers use the local `libraries/` BuildKit context, configured in Compose and CI.
+- **Local dev / tests** — Running `uv sync --all-packages` installs the workspace packages into the root `.venv` in editable mode.
 
 ---
 
 ## Gotchas
 
 - **Host networking breaks container DNS.** When using `override-network-host.yml`, containers can't resolve each other by name — set all env vars to IPs, not container names.
-- **Shared libraries are always local.** `oakestra_utils_library` and `resource_abstractor_client` are built from this repo's `libraries/` folder (see the Shared Libraries section) — there is no `LIB_BRANCH` build arg any more, and nothing is fetched from a remote git repo. Edit the code in `libraries/` and rebuild; changes take effect immediately, no push required. Docker builds need BuildKit/Buildx (named build contexts) — already the default in the compose files, CI, and VS Code tasks.
+- **Docker build contexts for UV services.** `system-manager-python` and `cluster-manager` require the repository root build context (`context: ../` in `docker-compose.yml`) so that the uv workspace root (`pyproject.toml`, `uv.lock`, `libraries/`) is accessible during image builds.
+- **Local venv isolation.** Do not mix `pip install -r requirements.txt` for non-uv services inside the root `.venv`, as subsequent `uv sync [--all-packages]` invocations will clean untracked packages. Use a subfolder virtual environment for non-uv services when running outside of Docker.
+- **Container lifecycle inventory.** Startup generates expected replicas from resolved Compose JSON with host Python 3. Manual Compose deployments must regenerate `config/container-inventory/containers.prom` with the same project, profiles, and overrides after topology changes. Missing or invalid inventory is an alert condition; see `docs/container-alerts.md`. 1-DOC uses one `docker_state_exporter`; standalone names are `root_docker_state_exporter` and `cluster_docker_state_exporter`. Its private Docker socket access is privileged despite the read-only mount.
+- **Metrics compatibility.** The metrics stack requires rootful Linux Docker Engine 25+ on AMD64 or ARM64. Core Oakestra can run on older supported Docker versions with `override-no-observe.yml`.
+- **Metrics stay local.** Standalone Root and Cluster Prometheus instances store only their host's data. 1-DOC uses one exporter pair and one Prometheus for the shared physical host. cAdvisor container series use `cluster_id` and `compose_service`; host-wide series use `host_scope`.
+- **Host network counters need the host network namespace.** node_exporter has host networking but no host PID namespace or capabilities. Its listener is restricted to the private metrics-network gateway and must not be changed to `0.0.0.0`.
+- **Metrics mounts are sensitive.** cAdvisor receives read-only host, Docker socket, and containerd socket mounts. The containerd socket is required when Docker uses its containerd snapshotter. Read-only socket access still exposes privileged daemon metadata, so cAdvisor's diagnostic UI is loopback-only; Prometheus and node_exporter remain internal in normal deployments.
+- **Structured Python logs.** The JSON shape is fixed in `libraries/oakestra_logging`. Use `LOG_LEVEL` only for verbosity and `OAKESTRA_SERVICE_NAME` for the runtime role. Do not log complete request bodies, credentials, users, SLAs, MQTT payloads, or database records.
 - **eventlet monkey-patching.** Both `system_manager` and `cluster_manager` use eventlet. Monkey-patching must happen before Flask/pymongo imports — don't reorder the top of entry-point files.
 - **Scheduler is the same binary for root and cluster** — differentiated only by env vars (`SCHEDULER_TYPE`, Redis URL/password). Keep deployment-specific logic out of the binary.
 
@@ -242,7 +284,7 @@ export OAKESTRA_VERSION=develop
 
 1. **Lightweight first.** The whole orchestrator stack targets ~1 GB RAM. Avoid pulling in heavy dependencies or adding services without strong justification.
 2. **Two-level hierarchy is intentional.** Root handles multi-cluster global placement; cluster handles per-worker placement. Keep concerns separated — root doesn't talk to workers directly, cluster doesn't bypass root for scheduling decisions.
-3. **Pluggable scheduling.** The scheduler binary is shared between root and cluster, differing only via env vars. New algorithms should implement the `interfaces.Algorithm` interface in `scheduler/calculate/schedulers/`.
+3. **Pluggable scheduling.** The scheduler binary is shared between root and cluster, differing only via env vars. New algorithms should implement the `placement.Algorithm` interface in `scheduler/calculate/schedulers/placement/`.
 4. **Stateless services, stateful DBs.** Services (schedulers, managers) are designed to restart cleanly. State lives in MongoDB and Redis. Don't add in-process state that survives restarts without an explicit persistence story.
 5. **Override-based configuration.** Don't bake deployment-specific config into docker-compose.yml. Add a new `override-*.yml` file instead.
 6. **The network plugin is external.** `oakestra-net` (`root_service_manager`, `cluster_service_manager`) is a separate repository. Changes to network behavior need PRs there, not here.

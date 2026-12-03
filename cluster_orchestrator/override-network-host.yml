@@ -69,19 +69,33 @@ services:
 
 
   prometheus:
-    network_mode: host
+    ports:
+      - 127.0.0.1:10009:9090
+    volumes:
+      - ./prometheus/prometheus-host.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      - host.docker.internal:host-gateway
 
 
-  # Observability stack (Grafana, Loki, Promtail)
+  # Observability stack (Grafana, Loki, Alloy)
   cluster_grafana:
     network_mode: host
+    environment:
+      - PROMETHEUS_URL=http://127.0.0.1:10009
 
   cluster_loki:
     network_mode: host
 
   
-  cluster_promtail:
+  cluster_alloy:
     network_mode: host
+    environment:
+      - LOKI_URL=http://127.0.0.1:3101/loki/api/v1/push
+    command:
+      - run
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=127.0.0.1:12346
+      - /etc/alloy/config.alloy
   
   cluster_addons_manager:
     network_mode: host

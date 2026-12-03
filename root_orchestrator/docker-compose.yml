@@ -5,21 +5,22 @@ x-logging: &default-logging
     max-file: "1"
     tag: "{{.Name}}"
 
+x-root-log-labels: &root-log-labels
+  oakestra.logging.collector: root
+  oakestra.cluster.id: root
+  logging_jobname: containerlogs
+
 services:
 
   # System Manager REST API of Root Orchestrator
   system_manager:
     image: system_manager
     build:
-      context: system-manager-python/
-      additional_contexts:
-        # Oakestra shared libraries are built from the repo-local libraries/ folder.
-        - libraries=../libraries
+      context: ../
+      dockerfile: root_orchestrator/system-manager-python/Dockerfile
     hostname: system_manager
     container_name: system_manager
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    labels: *root-log-labels
     expose:
       - "10000"
       - "50052"
@@ -33,8 +34,9 @@ services:
       - root_service_manager
       - jwt_generator
     environment:
+      - OAKESTRA_SERVICE_NAME=system_manager
       - ROOT_MONGO_URL=mongo
-      - LOG_LEVEL=INFO
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - ROOT_MONGO_PORT=10007
       - ROOT_SCHEDULER_URL=root_scheduler
       - ROOT_SCHEDULER_PORT=10004
@@ -48,35 +50,41 @@ services:
 
   # MongoDB in Root Orchestrator
   mongo_root:
-    image: mongo:8.0
+    image: mongo:8.0.32
     container_name: mongo
     hostname: mongo
+    labels: *root-log-labels
     ports:
       - "10007:10007"
     expose:
       - "10007"
     volumes:
       - 'mongodb_data:/data/db'
+    # Check oakestra pr #586 for details on why this is needed.
+    environment:
+      - GLIBC_TUNABLES=glibc.pthread.rseq=1
     command: mongod --port 10007
 
   # root-level network mongoDB
   mongo_rootnet:
-    image: mongo:8.0
+    image: mongo:8.0.32
     container_name: mongo_net
     hostname: mongo_net
+    labels: *root-log-labels
     ports:
       - "10008:10008"
     volumes:
       - 'mongodb_net_data:/data/db'
+  # Check oakestra pr #586 for details on why this is needed.
+    environment:
+      - GLIBC_TUNABLES=glibc.pthread.rseq=1
     command: mongod --port 10008
 
   # Root Manager
   root_service_manager:
     image: ghcr.io/oakestra/oakestra-net/root-service-manager:latest
     container_name: root_service_manager
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    labels: *root-log-labels
     hostname: root_service_manager
     expose:
       - "10099"
@@ -99,46 +107,245 @@ services:
     image: redis
     hostname: root_redis
     container_name: root_redis
+    labels: *root-log-labels
     ports:
       - "6379:6379"
     command: redis-server --requirepass rootRedis
+
+  prometheus:
+    image: prom/prometheus:v3.13.2-distroless
+    container_name: root_prometheus
+    hostname: root_prometheus
+    labels: *root-log-labels
+    expose:
+      - "9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/container-lifecycle-rules.yml:/etc/prometheus/container-lifecycle-rules.yml:ro
+      - root_prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    depends_on:
+      - node_exporter
+      - cadvisor
+    extra_hosts:
+      - host.metrics.internal=${ROOT_METRICS_GATEWAY:-172.30.250.1}
+    networks:
+      - default
+      - metrics
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging: *default-logging
+
+  docker_state_exporter:
+    image: ghcr.io/davidborzek/docker-exporter:0.7.0@sha256:62824ac948a3c5555e92b2f5c319a2eac71f116a76ca3c3e345604943a349525
+    container_name: root_docker_state_exporter
+    hostname: root_docker_state_exporter
+    labels: *root-log-labels
+    user: "0:0"
+    command:
+      - --container-label=com.docker.compose.service
+      - --container-label=com.docker.compose.project
+      - --container-label=oakestra.cluster.id
+      - --container-label=oakestra.logging.collector
+      - --container-label=oakestra.monitoring.ignore
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - metrics
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 64m
+    memswap_limit: 64m
+    cpus: 0.25
+    pids_limit: 128
+    restart: unless-stopped
+    logging: *default-logging
+
+  node_exporter:
+    image: quay.io/prometheus/node-exporter:v1.12.1
+    container_name: root_node_exporter
+    hostname: root_node_exporter
+    labels: *root-log-labels
+    network_mode: host
+    command:
+      - --path.procfs=/host/proc
+      - --path.sysfs=/host/sys
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/containers/storage/.+)($$|/)
+      - --web.listen-address=${ROOT_METRICS_GATEWAY:-172.30.250.1}:9100
+      - --web.max-requests=5
+      - --collector.textfile.directory=/etc/node_exporter/textfile
+    volumes:
+      - ./config/container-inventory:/etc/node_exporter/textfile:ro
+      - type: bind
+        source: /proc
+        target: /host/proc
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /sys
+        target: /host/sys
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /
+        target: /host
+        read_only: true
+        bind:
+          propagation: rslave
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging: *default-logging
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.60.5
+    container_name: root_cadvisor
+    hostname: root_cadvisor
+    labels: *root-log-labels
+    ports:
+      - "127.0.0.1:8081:8080"
+    command:
+      - --docker_only=true
+      - --store_container_labels=false
+      - --whitelisted_container_labels=com.docker.compose.service,oakestra.cluster.id,oakestra.logging.collector
+      - --enable_metrics=cpu,disk,diskIO,memory,network
+      - --housekeeping_interval=10s
+      - --max_housekeeping_interval=15s
+      - --storage_duration=1m
+    volumes:
+      - type: bind
+        source: /
+        target: /rootfs
+        read_only: true
+        bind:
+          propagation: rslave
+      - type: bind
+        source: /sys
+        target: /sys
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CONTAINERD_SOCKET:-/run/containerd/containerd.sock}
+        target: ${CONTAINERD_SOCKET:-/run/containerd/containerd.sock}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${DOCKER_ROOT_DIR:-/var/lib/docker}
+        target: ${DOCKER_ROOT_DIR:-/var/lib/docker}
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /dev/disk
+        target: /dev/disk
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging: *default-logging
 
   # Observability Stack
   grafana:
     image: grafana/grafana
     hostname: grafana
     container_name: grafana
+    labels:
+      <<: *root-log-labels
+      oakestra.logging.enabled: "false"
     ports:
       - 3000:3000
+    environment:
+      - PROMETHEUS_URL=http://root_prometheus:9090
+      - OAKESTRA_ALERT_CONTACT_POINT=${OAKESTRA_ALERT_CONTACT_POINT:-Oakestra Alert Webhook}
+      - OAKESTRA_ALERT_WEBHOOK_URL=${OAKESTRA_ALERT_WEBHOOK_URL:-http://127.0.0.1:65535/oakestra-alerts}
+      - OAKESTRA_ALERT_EMAIL_TO=${OAKESTRA_ALERT_EMAIL_TO:-alerts@example.invalid}
+      - GF_SMTP_ENABLED=${OAKESTRA_ALERT_SMTP_ENABLED:-false}
+      - GF_SMTP_HOST=${OAKESTRA_ALERT_SMTP_HOST:-localhost:25}
+      - GF_SMTP_USER=${OAKESTRA_ALERT_SMTP_USER:-}
+      - GF_SMTP_PASSWORD=${OAKESTRA_ALERT_SMTP_PASSWORD:-}
+      - GF_SMTP_FROM_ADDRESS=${OAKESTRA_ALERT_SMTP_FROM_ADDRESS:-oakestra-alerts@example.invalid}
+      - GF_SMTP_FROM_NAME=${OAKESTRA_ALERT_SMTP_FROM_NAME:-Oakestra Alerts}
+      - GF_SMTP_SKIP_VERIFY=${OAKESTRA_ALERT_SMTP_SKIP_VERIFY:-false}
     volumes:
       - ./config/grafana-datasources.yml:/etc/grafana/provisioning/datasources/datasources.yaml
       - ./config/grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/dashboards.yaml
+      - ./config/alerts/grafana-rules.yml:/etc/grafana/provisioning/alerting/oakestra-rules.yml:ro
+      - ./config/alerts/grafana-container-rules.yml:/etc/grafana/provisioning/alerting/oakestra-containers.yml:ro
+      - ./config/alerts/grafana-resource-rules.yml:/etc/grafana/provisioning/alerting/oakestra-resources.yml:ro
+      - ./config/alerts/grafana-contact-point.yml:/etc/grafana/provisioning/alerting/oakestra-contact-point.yml:ro
       - ./config/dashboards:/var/lib/grafana/dashboards
     logging: *default-logging
 
   loki:
     container_name: loki
     image: grafana/loki:2.9.2
+    labels:
+      <<: *root-log-labels
+      oakestra.logging.enabled: "false"
     ports:
-      - 3100:3100
+      - 127.0.0.1:3100:3100
     volumes:
       - ./config/loki.yml:/etc/loki/config.yml
-      - ./config/alerts/rules.yml:/etc/loki/rules/fake/rules.yml
+      - loki_data:/tmp
 
     command: -config.file=/etc/loki/config.yml
     #logging:
     #  driver: none
 
-  promtail:
-    image: grafana/promtail:2.9.2
-    container_name: promtail
+  alloy:
+    image: grafana/alloy:v1.17.0
+    container_name: alloy
+    labels:
+      <<: *root-log-labels
+      oakestra.logging.enabled: "false"
+    ports:
+      - 127.0.0.1:12345:12345
+    environment:
+      - ALLOY_COLLECTOR_ID=root
+      - LOKI_URL=http://loki:3100/loki/api/v1/push
     volumes:
-      - ./config/promtail.yml:/etc/promtail/config.yml
-      - /var/lib/docker/containers:/var/lib/docker/containers:ro
-      - /var/run/docker.sock:/var/run/docker.sock
+      - ./config/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy_data:/var/lib/alloy/data
     command:
-      - '--config.file=/etc/promtail/config.yml'
-      - '--server.enable-runtime-reload'
+      - run
+      - --storage.path=/var/lib/alloy/data
+      - --server.http.listen-addr=0.0.0.0:12345
+      - /etc/alloy/config.alloy
     depends_on:
       - loki
     logging: *default-logging
@@ -149,6 +356,7 @@ services:
       - '80:80'
     restart: unless-stopped
     container_name: oakestra-frontend-container
+    labels: *root-log-labels
     environment:
       - API_ADDRESS=${SYSTEM_MANAGER_URL}:10000
 
@@ -157,9 +365,7 @@ services:
     image: root_scheduler
     build: ../scheduler/
     container_name: root_scheduler
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    labels: *root-log-labels
     hostname: root_scheduler
     expose:
       - "10004"
@@ -180,17 +386,20 @@ services:
 
   root_resource_abstractor:
     image: resource_abstractor
-    build: ../resource-abstractor/
+    build:
+      context: ../resource-abstractor/
+      additional_contexts:
+        - libraries=../libraries
     container_name: root_resource_abstractor
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    labels: *root-log-labels
     hostname: root_resource_abstractor
     expose:
       - "11011"
     ports:
       - "11011:11011"
     environment:
+      - OAKESTRA_SERVICE_NAME=root_resource_abstractor
+      - LOG_LEVEL=${LOG_LEVEL:-WARNING}
       - RESOURCE_ABSTRACTOR_PORT=11011
       - MONGO_URL=mongo
       - MONGO_PORT=10007
@@ -200,14 +409,20 @@ services:
 
   jwt_generator:
     image: jwt_generator
-    build: jwt-generator/
+    build:
+      context: jwt-generator/
+      additional_contexts:
+        - libraries=../libraries
     container_name: jwt_generator
     hostname: jwt_generator
+    labels: *root-log-labels
     expose:
       - "10011"
     ports:
       - "10011:10011"
     environment:
+      - OAKESTRA_SERVICE_NAME=jwt_generator
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - JWT_GENERATOR_PORT=10011
     logging: *default-logging
 
@@ -215,11 +430,14 @@ services:
   root_addons_manager:
     image: addons_manager
     container_name: root_addons_manager
-    build: ../addons_engine/addons-manager/
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    build:
+      context: ../addons_engine/addons-manager/
+      additional_contexts:
+        - libraries=../libraries
+    labels: *root-log-labels
     environment:
+      - OAKESTRA_SERVICE_NAME=root_addons_manager
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - ADDONS_MANAGER_PORT=11101
       - ADDONS_ENGINE_MONGO_URL=mongo
       - ADDONS_ENGINE_MONGO_PORT=10007
@@ -234,13 +452,16 @@ services:
   root_addons_monitor:
     image: addons_monitor
     container_name: root_addons_monitor
-    build: ../addons_engine/addons-monitor/
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    build:
+      context: ../addons_engine/addons-monitor/
+      additional_contexts:
+        - libraries=../libraries
+    labels: *root-log-labels
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
+      - OAKESTRA_SERVICE_NAME=root_addons_monitor
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - ADDONS_MANAGER_ADDR=http://root_addons_manager:11101
       - ORCHESTRATION_PLANE=root
       - DEFAULT_PROJECT_NAME=root_orchestrator
@@ -252,9 +473,7 @@ services:
     image: addons_dashboard
     container_name: root_addons_dashboard
     build: ../addons_engine/addons-dashboard/
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    labels: *root-log-labels
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
@@ -275,11 +494,12 @@ services:
   # Marketplace
   marketplace_manager:
     image: marketplace_manager
-    build: ../addons_marketplace/marketplace-manager/
+    build:
+      context: ../addons_marketplace/marketplace-manager/
+      additional_contexts:
+        - libraries=../libraries
     container_name: marketplace_manager
-    labels:
-      logging: "promtail"
-      logging_jobname: "containerlogs"
+    labels: *root-log-labels
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     expose:
@@ -287,6 +507,8 @@ services:
     ports:
       - "11102:11102"
     environment:
+      - OAKESTRA_SERVICE_NAME=marketplace_manager
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - ADDON_MARKETPLACE_PORT=11102
       - ADDON_MARKETPLACE_MONGO_URL=mongo
       - ADDON_MARKETPLACE_MONGO_PORT=10007
@@ -299,7 +521,19 @@ volumes:
     driver: local
   mongodb_net_data:
     driver: local
+  alloy_data:
+    driver: local
+  loki_data:
+    driver: local
+  root_prometheus_data:
+    driver: local
 
 networks:
   default:
     name: oakestra
+  metrics:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ROOT_METRICS_SUBNET:-172.30.250.0/24}
+          gateway: ${ROOT_METRICS_GATEWAY:-172.30.250.1}
