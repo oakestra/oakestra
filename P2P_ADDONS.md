@@ -97,7 +97,7 @@ for a node, `partially_active` or `failed` when some or all have stopped.
 | a service | A container service `<name>.addon.<service_name>.addon`, names reduced to letters and digits. |
 | `image`, `command`, `environment` | Unchanged. `command` is split on spaces. |
 | `ports` `{"8080/tcp": "8095"}` | Container port 8080 published on port 8095 of the node hosting the service. |
-| a named volume `"ooa_data:/data"` | A volume of the `csi.oakestra.io/hostpath` driver at `/mnt/oakestra/hostpath/addons/<name>/ooa_data` on the hosting node. |
+| a named volume `"ooa_data:/data"` | A volume of the `csi.oakestra.io/hostpath` driver at `/mnt/oakestra/hostpath/addons/<name>/ooa_data` on the hosting node, writable by any user of the addon's containers. |
 | a host path volume `"/var/run/docker.sock:…"` | **Refused.** |
 | `networks`, `labels` | Ignored. |
 | `root_<service>` or `cluster_<service>` in an environment value | Replaced by that service's address in the network. A bare `<service>` is replaced only where it is a URL's host (`http://ooa:8081`). |

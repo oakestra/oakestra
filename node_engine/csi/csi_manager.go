@@ -112,6 +112,16 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 	mv.TargetPath = targetPath
 	logger.InfoLogger().Printf("[CSI] Published volume %s at %s", vol.VolumeID, targetPath)
 
+	// An addon's named volume stands in for a Docker named volume, which takes the owner
+	// of the image's directory. The driver creates it owned by root instead, so an image
+	// that runs as another user could not write its own data. Only the addon's containers
+	// ever get this directory, so it is opened to any user.
+	if service.Addon != "" {
+		if err := os.Chmod(targetPath, 0o777); err != nil { //nolint:gosec // see above
+			logger.ErrorLogger().Printf("[CSI] Could not make addon volume %s writable: %v", vol.VolumeID, err)
+		}
+	}
+
 	return mv, nil
 }
 
