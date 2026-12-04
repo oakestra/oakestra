@@ -1208,7 +1208,9 @@ func (c *Controller) forget(job string, instance int, rrIP string) {
 // stopLocal stops a locally hosted instance and releases everything it held here: the
 // runtime instance, the persisted record, its registry advertisement and its instance IP.
 func (c *Controller) stopLocal(rec store.Record) error {
-	if err := c.UndeployFn(rec.Service.Sname, rec.Service.Instance); err != nil {
+	// An instance that exited or never started keeps its record but has nothing left to
+	// stop. Failing here would leave that record, and the service, impossible to remove.
+	if err := c.UndeployFn(rec.Service.Sname, rec.Service.Instance); err != nil && !errors.Is(err, model.ErrInstanceNotRunning) {
 		return err
 	}
 	_ = store.Remove(rec.Service.Sname, rec.Service.Instance)

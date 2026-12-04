@@ -266,7 +266,7 @@ func (r *ContainerRuntime) Undeploy(service string, instance int) error {
 		return nil
 	}
 	logger.ErrorLogger().Printf("Unable to undeploy service %s instance %d: not found", service, instance)
-	return fmt.Errorf("service not found")
+	return model.ErrInstanceNotRunning
 }
 
 func (r *ContainerRuntime) containerCreationRoutine(

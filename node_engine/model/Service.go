@@ -1,5 +1,7 @@
 package model
 
+import "errors"
+
 // VolumeRequest describes a CSI volume that must be mounted for this service.
 type VolumeRequest struct {
 	// VolumeID is a unique user-defined identifier for the volume claim
@@ -52,6 +54,10 @@ const (
 	// AddonSocketName is the socket's file name.
 	AddonSocketName = "api.sock"
 )
+
+// ErrInstanceNotRunning is returned by a runtime asked to stop an instance it does not
+// run, for example a container that already exited or failed to start.
+var ErrInstanceNotRunning = errors.New("service not found")
 
 // AddonSocketRoot is the host directory holding one directory per addon.
 var AddonSocketRoot = "/run/oakestra/addons"
