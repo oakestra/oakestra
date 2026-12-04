@@ -382,7 +382,7 @@ Identifiers are names, not database ids:
 |---|---|---|
 | `GET /api/applications` | Lists the applications that have at least one service. | Array of application |
 | `GET /api/application/{appID}` | One application. | Application, or `404` |
-| `POST /api/application` | Creates the services in an SLA document ([§6.5](#65-the-sla-document)). | Array of the applications that were created or extended |
+| `POST /api/application` | Creates the services in an SLA document ([§6.5](#65-the-sla-document)). It answers as soon as a node accepted each service, before the instances run. A service that exists already is left as it is and still listed in the answer, so a request that was cut off can be sent again. | Array of the applications that were created or extended |
 | `DELETE /api/application/{appID}` | Removes every service of the application. | `{"message": …}`, or `404` |
 
 Application:
@@ -453,8 +453,13 @@ Service:
 }
 ```
 
-- `status` values are `RUNNING`, `DEAD`, `FAILED`, `COMPLETED` and `PENDING`. The service's
-  `status` is the status of one of its instances; read the instances for the full picture.
+- `status` values are `CREATING`, `RUNNING`, `DEAD`, `FAILED`, `COMPLETED` and `PENDING`. They
+  are the names a root orchestrator uses, except `PENDING`, which a service has while no node can
+  take it. The service's `status` is the status of one of its instances; read the instances for
+  the full picture.
+- `CREATING` means a node accepted the instance and is preparing it: pulling the image, fetching
+  its volumes, creating the container. This can take many minutes for a large image or model.
+  It ends in `RUNNING`, or in `FAILED` with the reason in `status_detail`.
 - `worker_id` is the UUID of the node hosting the instance, the same value as `node_id` in
   [§6.4](#64-the-network-and-its-nodes).
 - `RR_ip` is the address other services of the same application reach this one at.
@@ -468,7 +473,7 @@ The network keeps what a service was deployed with, so a portal does not have to
 | `created_at` | integer | Unix seconds when the service was accepted. |
 | `created_by` | string | The `sub` of the user token the deployment was relayed with, or `"cli"` when it was made on a node. |
 | `status_detail` | string | Why the service is `PENDING` (what each node answered), or `FAILED` or `DEAD` (which instance, on which node, and what its host says, for example `instance 0 on node 4c1e…: Container failed to start: …`). `""` otherwise. |
-| `instance_list[].status_detail` | string | What the host says about an instance that is not running, in full: its error if it failed to start, or how the container exited (`Container exited with code 137`). It is the same text a worker reports to a cluster orchestrator. `""` while the instance runs. The instance's log ([§6.3](#63-instances)) has the rest. |
+| `instance_list[].status_detail` | string | What the host says about an instance that is not running, in full: that it is being prepared (`CREATING`), its error if it failed to start, or how the container exited (`Container exited with code 137`). It is the same text a worker reports to a cluster orchestrator. `""` while the instance runs. The instance's log ([§6.3](#63-instances)) has the rest. |
 
 - **The environment is shown only to users who may change what runs.** For a token without the
   `Admin` or `Application_Provider` role, `sla` comes without its `environment` key, because
@@ -500,7 +505,9 @@ Placement result:
 ```
 
 `status` is `SCHEDULED` when a node took the instance, or `PENDING` when none has room right now;
-the network keeps trying, and `detail` says why it could not be placed.
+the network keeps trying, and `detail` says why it could not be placed. `SCHEDULED` does not mean
+the instance runs: it is `CREATING` until its node has prepared it, so follow the service's
+status afterwards.
 
 ### 6.6 Addons
 

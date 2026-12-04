@@ -73,11 +73,12 @@ func newSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *[]model
 	}
 	deployed := &[]model.Service{}
 	c := &Controller{
-		NodeUUID: "self",
-		ipam:     ipam,
-		peers:    http.DefaultClient,
-		scheme:   "http",
-		nm:       &NMClient{http: http.DefaultClient, base: srv.URL},
+		NodeUUID:  "self",
+		ipam:      ipam,
+		peers:     http.DefaultClient,
+		scheme:    "http",
+		nm:        &NMClient{http: http.DefaultClient, base: srv.URL},
+		runInline: true,
 		DeployFn: func(svc model.Service) error {
 			*deployed = append(*deployed, svc)
 			return nil

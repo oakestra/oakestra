@@ -419,7 +419,7 @@ One entry per **(job, hosting node)**:
   "instances": [{
     "instance_number": 0,
     "generation":   3,                   // bumped each time this instance is (re)scheduled; higher wins
-    "status":       "RUNNING",           // RUNNING | DEAD | FAILED | COMPLETED (transitions only)
+    "status":       "RUNNING",           // CREATING | RUNNING | DEAD | FAILED | COMPLETED (transitions only)
     "namespace_ip": "10.18.0.5",         // filled in by the hosting NetManager
     "host_ip":      "192.168.1.11",
     "host_port":    50103,
@@ -522,6 +522,9 @@ shortest. For each job:
    member has room, never just because the sample was unlucky.
 9. **Outcome**:
    - success: replicate custody to the job's custodian set ([§10.1](#101-custodianship)), result `SCHEDULED`.
+     A node accepted the instance; it is not running yet (see [§8.5](#85-host-flow-handleassign)).
+   - the service exists already: nothing is placed, result `EXISTS`. A client whose request was cut
+     off can therefore ask again.
    - no capable node: **park as PENDING** ([§10.4](#104-pending-jobs)), result `PENDING` with every
      node's decline reason, including the members ruled out by the shortlist.
 
@@ -604,13 +607,30 @@ every member and print each node's decline reason without deploying anything.
 1. **TOCTOU re-check**: evaluate the bid again, because capacity may have gone since bidding.
 2. Allocate the **instance ServiceIP** from the **host's own** block. The host is the node that
    actually runs the workload, so its block is the single source of uniqueness.
-3. Deploy through the runtime. On failure, free the IP and refuse.
-4. Persist to `deployments.json` with the generation (`desired_state: running`).
-5. Advertise to the registry with status `RUNNING`.
-6. Save a custody record for itself. The host is always one of its own custodians.
+3. Persist to `deployments.json` with the generation (`desired_state: running`), so a restart
+   in the middle of the next steps picks the instance up again.
+4. Save a custody record for itself. The host is always one of its own custodians.
+5. Advertise to the registry with status `CREATING`, and accept the assign.
+6. Deploy through the runtime **in the background**, then advertise `RUNNING`, or `FAILED` with
+   the runtime's reason.
 
-Runtime status changes afterwards (`DEAD`, `FAILED`, `COMPLETED`) are re-advertised by
-`ReportStatus`, which the daemon wires in as the runtime status callback.
+The assign is answered before the instance runs because preparing it can take many minutes:
+pulling an image, or a CSI driver that downloads the volume's content (a model of tens of
+gigabytes). Whoever asked for the service gets an answer at once and follows the instance's
+status. The consequence is that an instance that cannot be started stays on the node that
+accepted it, listed as `FAILED`, like one whose container exited. It is not offered to another
+node: the bid already checked what a node can know in advance (runtime, room, CSI drivers), and
+what is left (an image that does not exist, a volume that cannot be fetched) fails the same way
+everywhere.
+
+Undeploying an instance that is still being created removes it at once; if the runtime starts
+its container afterwards, the host stops it again.
+
+The statuses are the deployment statuses of the root orchestrator
+(`libraries/oakestra-utils`, `types/statuses.py`), defined for the node engine in
+[statuses.go](node_engine/p2p/statuses.go): `CREATING`, `RUNNING`, `FAILED`, `DEAD` and
+`COMPLETED`. Runtime status changes after the start (`DEAD`, `FAILED`, `COMPLETED`) are
+re-advertised by `ReportStatus`, which the daemon wires in as the runtime status callback.
 
 The registry holds one entry per (job, node), so a node always advertises **all** the instances
 of a job it hosts in one entry (`advertiseJob`), rebuilt from its deployment store.

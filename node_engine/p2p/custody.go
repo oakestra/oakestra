@@ -183,7 +183,7 @@ func PrimaryLiveCustodian(jobName string, liveUUIDs []string, deadUUID string) s
 func (r CustodyRecord) String() string {
 	state := "hosted@" + r.HostUUID
 	if r.Pending {
-		state = "PENDING"
+		state = StatusPending
 	}
 	return fmt.Sprintf("%s.%d gen=%d %s", r.Job.JobName, r.Job.Service.Instance, r.Generation, state)
 }

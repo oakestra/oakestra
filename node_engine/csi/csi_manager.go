@@ -58,6 +58,11 @@ func UnmountVolumes(mounted []MountedVolume) {
 // internal helpers
 // ---------------------------------------------------------------------------
 
+// publishTimeout bounds staging and publishing one volume. A driver may download the
+// volume's content while publishing (a model of tens of gigabytes), and one that is cut
+// short discards what it has, so the limit has to cover a slow first download.
+const publishTimeout = time.Hour
+
 func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume, error) {
 	reg := GetRegistry()
 	plugin, err := reg.Get(vol.CSIDriver)
@@ -65,7 +70,7 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 		return MountedVolume{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), publishTimeout)
 	defer cancel()
 
 	mv := MountedVolume{

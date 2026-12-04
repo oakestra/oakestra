@@ -341,7 +341,7 @@ func (c *Controller) InstallAddon(def AddonDefinition, createdBy string) ([]Depl
 	}
 	results := c.deployServices(jobs, false, createdBy, connectAddonServices)
 	for _, res := range results {
-		if res.Status == "ERROR" {
+		if res.Status == ResultError {
 			// an addon with a service missing is of no use: take back what was placed
 			_ = c.RemoveAddon(def.Name)
 			return results, fmt.Errorf("addon %s: %s: %s", def.Name, res.JobName, res.Detail)
@@ -424,9 +424,9 @@ func (c *Controller) addons() map[string]*apiAddon {
 		running, stopped := 0, 0
 		for _, s := range addon.Services {
 			switch s.Status {
-			case "RUNNING":
+			case StatusRunning:
 				running++
-			case "FAILED", "DEAD":
+			case StatusFailed, StatusDead:
 				stopped++
 			}
 		}
@@ -531,7 +531,7 @@ func (c *Controller) apiUIAddonsHandler(w http.ResponseWriter, _ *http.Request) 
 		}
 		// listed once its UI can be served
 		for _, s := range addon.Services {
-			if s.ServiceName == addon.UI.Service && s.Status == "RUNNING" {
+			if s.ServiceName == addon.UI.Service && s.Status == StatusRunning {
 				out = append(out, uiAddon{Name: addon.Name, Version: addon.Version, SDK: addon.UI.SDK})
 			}
 		}
@@ -580,7 +580,7 @@ func (c *Controller) addonAssetsHandler(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		for _, inst := range e.Instances {
-			if inst.Status != "RUNNING" {
+			if inst.Status != StatusRunning {
 				continue
 			}
 			if e.NodeUUID == c.NodeUUID && inst.NamespaceIP != "" {
