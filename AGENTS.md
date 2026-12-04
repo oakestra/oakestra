@@ -21,13 +21,16 @@ oakestra/
 ├── cluster_orchestrator/       # Cluster-level services (docker-compose)
 │   ├── docker-compose.yml
 │   ├── override-*.yml
-│   └── cluster-manager/       # Python/Flask – cluster API + MQTT client
+│   └── cluster-manager/       # Python/Flask – cluster API, messaging via oakestra_messaging
 ├── scheduler/                  # Go – shared scheduler (used by both root & cluster)
 ├── resource-abstractor/        # Python/Flask – resource DB layer (used by both levels)
 ├── go_node_engine/             # Go – worker binary (NodeEngine)
-├── libraries/                  # Shared Python packages (UV workspace members)
+│   └── clusterlink/            # Control topics + status/resource/node reporting, via oakestra_messaging_go
+├── libraries/                  # Shared Python packages (UV workspace members) and one shared Go module
 │   ├── oakestra-utils/         # Enums: statuses, scheduling states (package: oakestra-utils)
-│   └── resource-abstractor-client/ # HTTP client for resource-abstractor (package: resource-abstractor-client)
+│   ├── resource-abstractor-client/ # HTTP client for resource-abstractor (package: resource-abstractor-client)
+│   ├── oakestra_messaging/     # Python pub/sub interface hiding the transport (package: oakestra-messaging)
+│   └── oakestra_messaging_go/  # Go pub/sub interface hiding the transport (excluded from the UV workspace)
 ├── addons_engine/              # Optional addons subsystem (root only)
 ├── addons_marketplace/         # Optional marketplace manager
 ├── csi/                        # Container Storage Interface driver
@@ -38,6 +41,8 @@ oakestra/
 │   └── InstallOakestraWorker.sh# Worker binary installer
 ├── run-a-cluster/              # Compose-based 1-DOC deployment (1-DOC.yaml + shared config)
 ├── hack/                       # Platform-specific workarounds (e.g. rpi4b-mongo override)
+├── testdata/
+│   └── mqtt_contract/          # Golden MQTT payloads shared by the cluster_manager and NodeEngine test suites
 └── SKILLS/
     └── troubleshoot-oakestra.md # AI troubleshooting skill (keep this in sync)
 ```
@@ -83,14 +88,14 @@ Root Orchestrator  (1 per deployment)
 
 | Container | Language | Ports | Role |
 |---|---|---|---|
-| `cluster_manager` | Python/Flask + eventlet | 10100 (REST), 10101 | Registers with root via gRPC. Receives jobs from root, dispatches via MQTT to workers. Runs background job every 15s to push aggregated resource info to system_manager. |
+| `cluster_manager` | Python/Flask + eventlet | 10100 (REST), 10101 | Registers with root via gRPC. Receives jobs from root, dispatches to workers through the `oakestra_messaging` bus (MQTT on the wire today, hidden behind the interface). Runs background job every 15s to push aggregated resource info to system_manager. |
 | `cluster_mongo` | MongoDB 8.0 | 10107 | Cluster-level job and node state. |
 | `cluster_mongo_net` | MongoDB 8.0 | 10108 | Cluster-level network state. |
 | `cluster_service_manager` | Go (oakestra-net repo) | 10110 | Cluster-level network plugin. Talks to root_service_manager and workers via MQTT. |
 | `cluster_scheduler` | Go | 10105 | Picks which worker to place a job on. Same binary as root_scheduler; different env vars. |
 | `cluster_resource_abstractor` | Python/Flask | 11012 | Same binary as root; points at cluster_mongo. |
 | `cluster_redis` | Redis | 6479 (pw: `clusterRedis`) | Job queue for cluster_scheduler. |
-| `mqtt` | Eclipse Mosquitto 2.0 | 10003 | Broker for cluster↔worker communication. Has a built-in healthcheck. |
+| `mqtt` | NATS 2.14 (MQTT mode) | 10003 (MQTT), 8222 (HTTP monitoring) | Broker for cluster↔worker communication. MQTT compatibility mode with JetStream enabled. Health probed at http://mqtt:8222/healthz. |
 | `cluster_addons_manager` | Python | 11201 | Cluster-level addons manager (optional, disable with override-no-addons.yml). |
 | `cluster_addons_monitor` | Python | — | Monitors running addon containers via docker socket at cluster level. |
 | `cluster_addons_dashboard` | Python | 11203 | Cluster addons UI. |
@@ -106,7 +111,7 @@ Root Orchestrator  (1 per deployment)
 
 | Binary | Repo | Role |
 |---|---|---|
-| `NodeEngine` | This repo (`go_node_engine/`) | Runs on Linux workers. Connects to cluster via MQTT (10003). Receives deployment commands, manages containers/unikernels/VMs. Exposes CLI: `NodeEngine status`, `NodeEngine conf`, `NodeEngine logs`, `NodeEngine stop`. |
+| `NodeEngine` | This repo (`go_node_engine/`) | Runs on Linux workers. Connects to the cluster through `go_node_engine/clusterlink`, which talks to the `oakestra_messaging_go` bus (MQTT on the wire today, port 10003). Receives deployment commands, manages containers/unikernels/VMs. Exposes CLI: `NodeEngine status`, `NodeEngine conf`, `NodeEngine logs`, `NodeEngine stop`. |
 | `NetManager` | `github.com/oakestra/oakestra-net` | Handles P2P overlay networking between workers (port 50103). Paired with NodeEngine. |
 
 ---
@@ -148,7 +153,7 @@ export OVERRIDE_FILES="override-no-addons.yml,override-network-host.yml"
 | `override-no-addons.yml` | Removes addons subsystem from root. |
 | `override-no-dashboard.yml` | Removes frontend dashboard from root. |
 | `override-no-observe.yml` | Removes Grafana, Loki, Alloy, Prometheus, node_exporter, cAdvisor, and docker_state_exporter. |
-| `override-mosquitto-auth.yml` | Enables MQTT authentication (workers need credentials). |
+| `override-mosquitto-auth.yml` | ~~Removed~~ Previously enabled MQTT/TLS auth via Mosquitto. NATS TLS auth is a planned follow-up. |
 | `override-images-only.yml` | Forces pre-built images, skips local builds. |
 | `override-local-service-manager.yml` | Builds service manager from local source. |
 | `override-custom-service-manager-version.yml` | Pins `oakestra-net` service manager images to a specific version (e.g. `alpha-v0.4.403`). Useful for testing against a particular `oakestra-net` release. |
@@ -160,12 +165,12 @@ export OVERRIDE_FILES="override-no-addons.yml,override-network-host.yml"
 | Layer | Language/Framework | Key deps |
 |---|---|---|
 | system_manager | Python 3.10, Flask, flask-smorest, flask-socketio, eventlet | grpc, pymongo, flask-jwt-extended |
-| cluster_manager | Python 3.10, Flask, flask-smorest, flask-socketio, eventlet | grpc, paho-mqtt, apscheduler, prometheus_client |
+| cluster_manager | Python 3.10, Flask, flask-smorest, flask-socketio, eventlet | grpc, oakestra_messaging (internal lib; paho-mqtt lives inside it), apscheduler, prometheus_client |
 | resource-abstractor | Python 3.10, Flask | pymongo, resource_abstractor_client (internal lib) |
 | root/cluster scheduler | Go 1.24 | gin, asynq (Redis-backed task queue) |
-| NodeEngine | Go | paho-mqtt, cobra CLI |
+| NodeEngine | Go | oakestra_messaging_go (internal module; paho-mqtt lives inside it), cobra CLI |
 | Databases | MongoDB 8.0, Redis | — |
-| Messaging | Eclipse Mosquitto 2.0 (MQTT) | — |
+| Messaging | NATS 2.14 in MQTT compatibility mode | — |
 | Networking | oakestra-net (external Go repo) | — |
 | Observability | Grafana, Loki 2.9.2, Alloy 1.17.0, Prometheus 3.13.2, node_exporter 1.12.1, cAdvisor 0.60.5 | — |
 | Python logging | structlog 26.1.0 + standard-library bridge | JSON schema v1, stdout only |
@@ -211,9 +216,24 @@ uv sync --all-packages
 # Run tests for resource-abstractor (non-uv, uses its local venv / pip)
 pytest resource-abstractor/tests/
 
+# cluster_manager: workerlink characterization tests (see src/cluster_manager/tests/README.md)
+(cd cluster_orchestrator/cluster-manager && uv sync --package cluster-manager --group test \
+  && uv run --no-sync -m grpc_tools.protoc -Isrc --python_out=src --grpc_python_out=src \
+       --pyi_out=src src/cluster_manager/proto/cluster_registration.proto \
+  && uv run --no-sync pytest)
+# Broker-backed integration tests run only when OAKESTRA_TEST_MQTT_ADDR=host:port points at a live MQTT broker
+
+# oakestra_messaging: shared pub/sub library tests (unit tests need no broker)
+(cd libraries/oakestra_messaging && uv run --package oakestra-messaging --with pytest pytest)
+# CI also runs this against both paho-mqtt 1.6.1 and 2.1.0
+
 # Lint (ruff is configured in pyproject.toml at repo root; line-length=100)
 ruff check .
 ```
+
+`MESSAGING_BACKEND` selects the transport for cluster_manager and NodeEngine. It defaults to
+`mqtt` (the only valid value today); any other value makes both processes exit at startup instead
+of running with a broken transport.
 
 ### Go services (scheduler, NodeEngine)
 
@@ -224,8 +244,13 @@ cd scheduler && go build ./...
 # Build NodeEngine
 cd go_node_engine && go build -o NodeEngine .
 
-# Run Go tests
+# Run Go tests (the full go_node_engine tree only builds on Linux; the clusterlink package also builds on macOS)
 go test ./...
+cd go_node_engine && go test -race ./clusterlink/
+# Broker-backed MQTT integration tests run only when OAKESTRA_TEST_MQTT_ADDR=host:port is set
+
+# oakestra_messaging_go: shared pub/sub module tests
+cd libraries/oakestra_messaging_go && go vet ./... && go test -race ./...
 ```
 
 ### Local stack (full root + cluster on one machine)
@@ -257,10 +282,15 @@ export OAKESTRA_VERSION=develop
 - `libraries/oakestra-utils` — Python enums for job statuses (`DeploymentStatus`, `PositiveSchedulingStatus`, `NegativeSchedulingStatus`). Package name: `oakestra-utils`, module: `oakestra_utils`.
 - `libraries/resource-abstractor-client` — Python HTTP client for resource-abstractor. Package name: `resource-abstractor-client`, module: `resource_abstractor_client`.
 - `libraries/oakestra_logging` — Structured JSON logging configuration, schema, and Gunicorn logger for Python services.
+- `libraries/oakestra_messaging` — Python pub/sub interface (`MessageBus`, `MqttBus`, `InMemoryBus`, `Dispatcher`, `from_env`) that hides the transport behind `MessageBus`. Package name: `oakestra-messaging`. Used by cluster_manager in `clients/workerlink.py`; `oakestra-net`'s cluster_service_manager consumes the same package over git (see `libraries/README.md`).
 
-**These libraries are workspace members in the root `pyproject.toml`.**
+**These Python libraries are workspace members in the root `pyproject.toml`.**
 - **Docker builds** — `system_manager` and `cluster_manager` use the repository root as the build context and install workspace packages with `uv sync`. Other consumers use the local `libraries/` BuildKit context, configured in Compose and CI.
 - **Local dev / tests** — Running `uv sync --all-packages` installs the workspace packages into the root `.venv` in editable mode.
+
+- `libraries/oakestra_messaging_go` — Go pub/sub interface (module `github.com/oakestra/oakestra/libraries/oakestra_messaging_go`, root package `messaging`, subpackages `mqtt` and `memory`) with the same purpose as the Python library, for Go endpoints (NodeEngine today, `oakestra-net`'s NetManager as well). It is excluded from the UV workspace. Two consumption modes:
+  - **NodeEngine (`go_node_engine/`, in this repo)** requires the module and adds a local `replace ... => ../libraries/oakestra_messaging_go` in `go.mod`, so it always builds against the working tree's copy with no publish step.
+  - **`oakestra-net` (separate repo)** has no local checkout to replace against, so it pins a pseudo-version (`go get github.com/oakestra/oakestra/libraries/oakestra_messaging_go@<branch-or-commit>`) before a tag exists, or a tag afterwards. Tag format is `libraries/oakestra_messaging_go/vX.Y.Z` (a subdirectory module tag, not a bare `vX.Y.Z`, which would collide with tags on the root `oakestra` module).
 
 ---
 
@@ -277,6 +307,9 @@ export OAKESTRA_VERSION=develop
 - **Structured Python logs.** The JSON shape is fixed in `libraries/oakestra_logging`. Use `LOG_LEVEL` only for verbosity and `OAKESTRA_SERVICE_NAME` for the runtime role. Do not log complete request bodies, credentials, users, SLAs, MQTT payloads, or database records.
 - **eventlet monkey-patching.** Both `system_manager` and `cluster_manager` use eventlet. Monkey-patching must happen before Flask/pymongo imports — don't reorder the top of entry-point files.
 - **Scheduler is the same binary for root and cluster** — differentiated only by env vars (`SCHEDULER_TYPE`, Redis URL/password). Keep deployment-specific logic out of the binary.
+- **`MESSAGING_BACKEND` fails fast on an unknown value.** cluster_manager exits and NodeEngine's `nodeengined` exits fatally at startup rather than falling back to a default, so a typo surfaces immediately instead of running with no transport.
+- **Never run `go get -u` against `oakestra_messaging_go` from `oakestra-net`.** With no tag yet published there, `-u` resolves "latest" to whatever commit currently sits at the tip of the tracked branch, which can silently pull in unrelated changes and bump every other dependency. Pin with `go get ...@<branch-or-commit-or-tag>` or use `go mod download`.
+- **Message handlers must not rely on exceptions/panics propagating.** The `Dispatcher` in both messaging libraries catches a handler that raises (Python) or panics (Go), logs it, and keeps delivering to other handlers and later messages — a malformed payload no longer kills the network thread, but it also means a handler bug won't crash the process the way it used to.
 
 ---
 

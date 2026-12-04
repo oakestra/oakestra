@@ -207,6 +207,8 @@ line. If Python application lines are plain text, verify the image version and t
 | Service status `NoGpuCapacity` | The SLA asks for `vgpus`/`vram` (setting `vram` alone implies 1 GPU) and no candidate has that many GPUs with at least `vram` MiB free on each. Check the worker's `gpu_vram_free` (free MiB per GPU) and `vgpus` in `cluster_mongo` (`docker exec cluster_mongo mongosh --port 10107 candidates --quiet --eval "db.candidates.find({}, {candidate_name:1, vgpus:1, gpu_vram_free:1}).forEach(printjson)"`); both empty/0 means `nvidia-smi` is missing or failing on the worker (STEP 9.7) |
 | `Oakestra Alert Webhook` with `127.0.0.1:65535: connect: connection refused` (Grafana log) | Alerting is evaluating, but the intentionally inactive webhook placeholder is still in use; set `OAKESTRA_ALERT_WEBHOOK_URL` and recreate Grafana |
 | `Oakestra Alert Email` with `SMTP not configured` or SMTP connection/authentication errors (Grafana log) | Email was selected without a working SMTP transport; set `OAKESTRA_ALERT_EMAIL_TO` and the `OAKESTRA_ALERT_SMTP_*` variables, then recreate Grafana |
+| `unsupported MESSAGING_BACKEND` (cluster_manager or NodeEngine log, then exit) | `MESSAGING_BACKEND` is set to something other than `mqtt`. The process refuses to start rather than run without a transport - unset the var or fix the typo. |
+| `connect timed out waiting for subscriptions` (cluster_manager or NodeEngine log, then exit) | Broker is reachable but never acked the initial subscriptions within 10s - usually an ACL misconfiguration on the MQTT broker. The service now fails startup instead of running deaf (connected but never receiving messages). Check the NATS `mqtt` block in `nats.conf` (auth/ACLs) and the client's credentials. |
 
 ---
 
@@ -240,6 +242,10 @@ docker exec cluster_service_manager env 2>/dev/null | grep -E "ROOT_SERVICE_MANA
 - `CLUSTER_ADDRESS` must be non-empty in cluster_manager and must be the **IP/hostname at which the ROOT can reach this cluster manager** (typically the cluster host's default-route IP). It must NOT be `localhost`, `127.0.0.1`, `0.0.0.0`, or a Docker-internal address like `172.17.x.x` / `172.19.x.x` (those are the docker bridge gateway and not routable from the root). In 1-DOC deployments, `CLUSTER_ADDRESS` should equal `SYSTEM_MANAGER_URL`.
 - `REDIS_ADDR` must match `redis://:rootRedis@root_redis:6379` (root) or `redis://:clusterRedis@cluster_redis:6479` (cluster)
 - `CLUSTER_LOCATION` format: `latitude,longitude,radius` (e.g., `48.1,11.6,1000`)
+- `MESSAGING_BACKEND` (cluster_manager and NodeEngine) — optional, defaults to `mqtt`, currently the
+  only valid value. Any other value makes the process exit at startup with `unsupported
+  MESSAGING_BACKEND ...` instead of running without a transport. Unless you are deliberately
+  testing the fail-fast path, leave it unset.
 
 ---
 
@@ -342,20 +348,37 @@ docker exec cluster_redis redis-cli -p 6479 -a clusterRedis llen "asynq:{schedul
 
 ## STEP 6 — MQTT Broker Diagnostics (Cluster)
 
+The broker is NATS 2.14 running in MQTT-compatibility mode (image `nats:2.14`).
+It does NOT show a Docker health status (scratch-based image, no in-container
+healthcheck). Use the NATS HTTP monitoring endpoint instead.
+
 ```bash
-# Check MQTT health (has a built-in healthcheck)
-docker inspect mqtt --format '{{.State.Health.Status}}' 2>/dev/null
+# Check the NATS server is up and accepting connections (from another container)
+docker exec cluster_manager curl -sf http://mqtt:8222/healthz || echo "WARN: NATS not healthy"
 
-# Check MQTT is accepting connections
-docker exec mqtt mosquitto_sub -h localhost -p 10003 -t '$SYS/#' -C 1 --timeout 5 2>/dev/null | head -5 || echo "WARN: MQTT not accepting connections"
+# From the host (8222 is not published externally, use docker network)
+docker run --rm --network oakestra curlimages/curl -sf http://mqtt:8222/healthz
 
-# Check MQTT logs for refused connections or auth errors
-docker logs mqtt 2>&1 | tail -50 | grep -iE "error|refused|disconnect|auth"
+# Check MQTT logs for startup messages (look for "Listening for MQTT clients on port 10003")
+docker logs mqtt 2>&1 | tail -50
+
+# Check for MQTT connection errors in NATS logs
+docker logs mqtt 2>&1 | tail -50 | grep -iE "error|refused|disconnect|auth|mqtt"
+
+# Verify JetStream is enabled (required for MQTT QoS 1 + sessions)
+docker logs mqtt 2>&1 | grep -i jetstream
 ```
 
-If MQTT is not healthy, `cluster_manager` and `cluster_service_manager` cannot communicate with worker NodeEngines. This blocks all deployment.
+If the NATS container is not running, `cluster_manager` and `cluster_service_manager`
+cannot communicate with worker NodeEngines. This blocks all deployment.
 
-Check if `override-mosquitto-auth.yml` is being used — if so, authentication credentials must be provided; without them, workers cannot connect.
+NATS runs in anonymous mode by default (no credentials needed). MQTT TLS auth is
+not yet configured; if you see auth errors, verify no auth override is being applied.
+`cluster_manager`, `cluster_service_manager`, `NodeEngine`, and `NetManager` all reach MQTT through
+the shared oakestra messaging interface (`oakestra_messaging` / `oakestra_messaging_go`) rather
+than talking to paho directly; on the wire it is still plain MQTT, so the diagnostics above are
+unaffected, but note that an unreadable TLS cert path now fails startup outright instead of
+silently falling back to a plaintext connection.
 
 ---
 
@@ -824,9 +847,28 @@ docker volume rm <volume_name>
 ```bash
 # Check firewall on cluster machine for port 10003
 sudo ufw allow 10003/tcp
-# Verify MQTT is listening externally (not just 127.0.0.1)
+# Verify MQTT (NATS) is listening externally (not just 127.0.0.1)
 ss -tlnp sport = :10003
+# Check NATS is healthy inside the oakestra docker network
+docker exec cluster_manager curl -sf http://mqtt:8222/healthz || echo "NATS not healthy"
+# Check NATS logs for MQTT listener startup
+docker logs mqtt 2>&1 | grep -i "10003"
 ```
+
+### Fix: cluster_manager or NodeEngine exits with `unsupported MESSAGING_BACKEND`
+```bash
+# Check the current value
+docker exec cluster_manager env | grep ^MESSAGING_BACKEND=
+```
+Unset the var, or set it to `mqtt` (the only supported value today), then restart the container /
+NodeEngine service.
+
+### Fix: cluster_manager or NodeEngine exits with `connect timed out waiting for subscriptions`
+The broker accepted the TCP/TLS connection but never acked the initial subscriptions within 10s.
+1. Confirm the broker is actually healthy (STEP 6).
+2. Check the `mqtt` block in `nats.conf` for auth or permissions. A client that connects but is
+   denied a SUBSCRIBE will hang exactly like this.
+3. If auth is configured there, verify the connecting client's credentials.
 
 ### Fix: Docker socket permission denied
 ```bash

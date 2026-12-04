@@ -9,6 +9,8 @@ members = [
     "root_orchestrator/system-manager-python",
     "libraries/*",
 ]
+# Go module, not a Python package
+exclude = ["libraries/oakestra_messaging_go"]
 
 [tool.ruff]
 line-length = 100

@@ -11,7 +11,7 @@ from resource_abstractor_client import job_operations
 
 from ..clients import job_management
 from ..clients.job_management import deploy_job
-from ..clients.mqtt_client import mqtt_publish_edge_deploy
+from ..clients.workerlink import publish_deploy, undeploy_instance
 from ..ext_requests.network_manager_requests import network_notify_deployment
 from ..models.job import Job
 
@@ -86,7 +86,7 @@ class ServiceController(MethodView):
         instance_number = int(instance_number)
 
         try:
-            job_management.delete_job_instance(job_id, instance_number, erase=True)
+            undeploy_instance(job_id, instance_number, erase=True)
         except Exception:
             logger.exception(
                 "Failed to delete service",
@@ -148,5 +148,5 @@ class SchedulingController(MethodView):
         network_notify_deployment(job)
 
         # publish job
-        mqtt_publish_edge_deploy(node_id, job, instance_number)
+        publish_deploy(node_id, job, instance_number)
         return Response(json_util.dumps({"status": "ok"}), mimetype="application/json")
