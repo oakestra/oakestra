@@ -4,11 +4,11 @@ services:
     pull_policy: always
 
   mongo_root:
-    image: mongo:8.0
+    image: mongo:8.0.32
     pull_policy: always
 
   mongo_rootnet:
-    image: mongo:8.0
+    image: mongo:8.0.32
     pull_policy: always
 
   root_service_manager:
@@ -19,6 +19,18 @@ services:
     image: redis
     pull_policy: always
 
+  prometheus:
+    image: prom/prometheus:v3.13.2-distroless
+    pull_policy: always
+
+  node_exporter:
+    image: quay.io/prometheus/node-exporter:v1.12.1
+    pull_policy: always
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.60.5
+    pull_policy: always
+
   grafana:
     image: grafana/grafana
     pull_policy: always
@@ -27,8 +39,8 @@ services:
     image: grafana/loki:2.9.2
     pull_policy: always
 
-  promtail:
-    image: grafana/promtail:2.9.2
+  alloy:
+    image: grafana/alloy:v1.17.0
     pull_policy: always
     
   root_scheduler:
@@ -57,5 +69,9 @@ services:
 
   jwt_generator:
     image: ghcr.io/oakestra/oakestra/jwt-generator:latest
+    pull_policy: always
+
+  dashboard:
+    image: ghcr.io/oakestra/dashboard:latest
     pull_policy: always
     

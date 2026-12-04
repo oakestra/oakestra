@@ -1,29 +1,28 @@
-# Shared libraries
+### Shared Libraries
 
-This folder holds the packages shared across Oakestra services: two plain
-Python libraries (`oakestra_utils_library`, `resource_abstractor_client`), a
-Python pub/sub library (`oakestra_messaging`), and a Go pub/sub module
-(`oakestra_messaging_go`).
+The Python libraries in this directory (`oakestra-utils`, `resource-abstractor-client`, `oakestra-logging`, and `oakestra-messaging`) are members of the root `uv` workspace defined in [pyproject.toml](../pyproject.toml).
 
-## Python libraries
+#### Local Development:
+Run `uv sync --all-packages` from the repository root to install the shared libraries in editable mode into the workspace `.venv`:
 
-### In-repo consumers (system_manager, cluster_manager, resource-abstractor)
+```bash
+uv sync --all-packages
+```
 
-These are never fetched from git for services that live in this repo:
+#### In Docker builds:
+The service Dockerfiles copy `pyproject.toml`, `uv.lock`, and `libraries/` into the build container and install dependencies via `uv sync`.
 
-- **Docker builds** use the `libraries` named build context (see each
-  service's `docker-compose.yml` and `Dockerfile`) instead of a pip install
-  from a URL.
-- **Local dev / tests**:
-  ```py
-  pip install ./libraries/oakestra_utils_library ./libraries/resource_abstractor_client ./libraries/oakestra_messaging
-  ```
-  or, for editable installs while working on a library itself:
-  ```py
-  pip install -e .
-  ```
+## Available libraries
 
-### Cross-repo consumers (e.g. oakestra-net)
+- `oakestra_utils_library` contains shared status and scheduling types.
+- `resource_abstractor_client` contains the Resource Abstractor HTTP client.
+- `oakestra_logging` defines the versioned structured JSON logging contract used by Python
+  orchestrator services. See its [README](./oakestra_logging/README.md) for API and schema details.
+- `oakestra_messaging` is the Python pub/sub interface that hides the cluster-to-worker transport.
+  See its [README](./oakestra_messaging/README.md).
+- `oakestra_messaging_go` is the Go counterpart (a Go module, excluded from the `uv` workspace).
+
+## Cross-repo consumers (e.g. oakestra-net)
 
 A repo that does not have this checkout available installs a library
 straight from git by adding it to `requirements.txt`:

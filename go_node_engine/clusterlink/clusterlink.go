@@ -51,7 +51,7 @@ func ClientID(id string) string {
 // finished subscribing.
 func Init(b messaging.Bus, id string, runtimeManager RuntimeProvider) {
 	if nodeID != "" {
-		logger.InfoLogger().Printf("clusterlink already initialized no need for any further initialization")
+		logger.InfoLogger("clusterlink already initialized no need for any further initialization")
 		return
 	}
 
@@ -61,34 +61,34 @@ func Init(b messaging.Bus, id string, runtimeManager RuntimeProvider) {
 	if err := bus.Subscribe(fmt.Sprintf("nodes/%s/control/deploy", nodeID), func(msg messaging.Message) {
 		deployHandler(msg, runtimeManager)
 	}); err != nil {
-		logger.ErrorLogger().Printf("ERROR: unable to subscribe to control/deploy: %v", err)
+		logger.ErrorLogger("ERROR: unable to subscribe to control/deploy: %v", err)
 	}
 	if err := bus.Subscribe(fmt.Sprintf("nodes/%s/control/delete", nodeID), func(msg messaging.Message) {
 		deleteHandler(msg, runtimeManager)
 	}); err != nil {
-		logger.ErrorLogger().Printf("ERROR: unable to subscribe to control/delete: %v", err)
+		logger.ErrorLogger("ERROR: unable to subscribe to control/delete: %v", err)
 	}
 }
 
 func publish(suffix string, payload string) {
 	if bus == nil {
-		logger.ErrorLogger().Printf("ERROR: clusterlink publish called before Init: %s", suffix)
+		logger.ErrorLogger("ERROR: clusterlink publish called before Init: %s", suffix)
 		return
 	}
 	topic := fmt.Sprintf("nodes/%s/%s", nodeID, suffix)
-	logger.InfoLogger().Printf("MQTT - publish to - %s - the payload - %s", topic, payload)
+	logger.InfoLogger("MQTT - publish to - %s - the payload - %s", topic, payload)
 	if err := bus.Publish(topic, []byte(payload)); err != nil {
-		logger.ErrorLogger().Printf("ERROR: MQTT PUBLISH: %s", err)
+		logger.ErrorLogger("ERROR: MQTT PUBLISH: %s", err)
 	}
 }
 
 func deployHandler(msg messaging.Message, runtimeManager RuntimeProvider) {
-	logger.InfoLogger().Printf("Received deployment request with payload: %s", string(msg.Payload))
+	logger.InfoLogger("Received deployment request with payload: %s", string(msg.Payload))
 	service := model.Service{}
 	err := json.Unmarshal(msg.Payload, &service)
-	logger.InfoLogger().Printf("%+v", service)
+	logger.InfoLogger("%+v", service)
 	if err != nil {
-		logger.ErrorLogger().Printf("ERROR: unable to unmarshal cluster orch request: %v", err)
+		logger.ErrorLogger("ERROR: unable to unmarshal cluster orch request: %v", err)
 		return
 	}
 	// Without this, a long image pull looks like a dead worker to the cluster.
@@ -103,7 +103,7 @@ func deployHandler(msg messaging.Message, runtimeManager RuntimeProvider) {
 		err = runtime.Deploy(service, ReportServiceStatus)
 		service.Status = model.SERVICE_CREATED
 		if err != nil {
-			logger.ErrorLogger().Printf("ERROR during app deployment: %v", err)
+			logger.ErrorLogger("ERROR during app deployment: %v", err)
 			service.StatusDetail = err.Error()
 			service.Status = model.SERVICE_FAILED
 		}
@@ -112,18 +112,18 @@ func deployHandler(msg messaging.Message, runtimeManager RuntimeProvider) {
 }
 
 func deleteHandler(msg messaging.Message, runtimeManager RuntimeProvider) {
-	logger.InfoLogger().Printf("Received undeployment request with payload: %s", string(msg.Payload))
+	logger.InfoLogger("Received undeployment request with payload: %s", string(msg.Payload))
 	service := model.Service{}
 	err := json.Unmarshal(msg.Payload, &service)
 	if err != nil {
-		logger.ErrorLogger().Printf("ERROR: unable to unmarshal cluster orch request: %v", err)
+		logger.ErrorLogger("ERROR: unable to unmarshal cluster orch request: %v", err)
 		return
 	}
 	go func() {
 		runtime := runtimeManager.GetRuntime(model.RuntimeType(service.Runtime))
 		err = runtime.Undeploy(service.Sname, service.Instance)
 		if err != nil {
-			logger.ErrorLogger().Printf("Unable to undeploy application: %s", err.Error())
+			logger.ErrorLogger("Unable to undeploy application: %s", err.Error())
 			return
 		}
 		service.Status = model.SERVICE_UNDEPLOYED
@@ -156,7 +156,7 @@ func ReportServiceStatus(service model.Service) {
 	}
 	jsonmsg, err := json.Marshal(reportStatusStruct)
 	if err != nil {
-		logger.ErrorLogger().Printf("ERROR: unable to report service status: %v", err)
+		logger.ErrorLogger("ERROR: unable to report service status: %v", err)
 	}
 	publish("job", string(jsonmsg))
 }
@@ -165,7 +165,7 @@ func ReportServiceStatus(service model.Service) {
 func ReportServiceResources(services []model.Resources) {
 	jsonmsg, err := json.Marshal(ServiceResources{Services: services})
 	if err != nil {
-		logger.ErrorLogger().Printf("ERROR: unable to report services resources: %v", err)
+		logger.ErrorLogger("ERROR: unable to report services resources: %v", err)
 	}
 	publish("jobs/resources", string(jsonmsg))
 }
@@ -174,7 +174,7 @@ func ReportServiceResources(services []model.Resources) {
 func ReportNodeInformation(node model.Node) {
 	data, err := json.Marshal(node)
 	if err != nil {
-		logger.ErrorLogger().Printf("ERROR: error gathering node info")
+		logger.ErrorLogger("ERROR: error gathering node info")
 	}
 	publish("information", string(data))
 }

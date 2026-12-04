@@ -274,6 +274,7 @@ func TestIntegration_ReportNodeInformation_MatchesContract(t *testing.T) {
 		MemoryMB:        8192,
 		DiskInfo:        map[string]string{"/": "50"},
 		NetworkInfo:     map[string]string{"eth0": "10.0.0.7"},
+		GpuVramFree:     []float64{},
 		Technology:      []model.RuntimeType{model.CONTAINER_RUNTIME},
 		SupportedAddons: []model.AddonType{},
 		CSIDrivers:      []config.CSIDriverType{},

@@ -87,12 +87,12 @@ pytest                              # unit tests only, integration tests are ski
 
 # broker-backed integration tests need a live broker:
 docker run -d --rm --name oakestra-test-mqtt -p 11883:10003 \
-  -v "$PWD/../../cluster_orchestrator/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
-  eclipse-mosquitto:2.0
+  -v "$PWD/../../cluster_orchestrator/nats/nats.conf:/etc/nats/nats.conf:ro" \
+  nats:2.14-alpine -c /etc/nats/nats.conf
 OAKESTRA_TEST_MQTT_ADDR=127.0.0.1:11883 pytest -m integration -v
 docker stop oakestra-test-mqtt
 ```
 
 CI (`.github/workflows/messaging_library_tests.yml`) runs the full suite,
-including integration tests against a Mosquitto container, under both
+including integration tests against a NATS container (MQTT compatibility mode), under both
 paho-mqtt 1.6.1 and 2.1.0.

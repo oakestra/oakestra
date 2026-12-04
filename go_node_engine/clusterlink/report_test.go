@@ -92,6 +92,7 @@ func TestReportNodeInformation_KeySetIncludesUntaggedFields(t *testing.T) {
 		GpuTemp:         0,
 		GpuMemUsage:     0,
 		GpuTotMem:       0,
+		GpuVramFree:     []float64{},
 		Technology:      []model.RuntimeType{model.CONTAINER_RUNTIME},
 		SupportedAddons: []model.AddonType{},
 		CSIDrivers:      []config.CSIDriverType{},
@@ -114,7 +115,7 @@ func TestReportNodeInformation_KeySetIncludesUntaggedFields(t *testing.T) {
 
 	var asMap map[string]any
 	assert.NilError(t, json.Unmarshal(calls[0].Payload, &asMap))
-	assert.Equal(t, len(asMap), 26)
+	assert.Equal(t, len(asMap), 27)
 }
 
 func TestStatusConstants_MatchContract(t *testing.T) {

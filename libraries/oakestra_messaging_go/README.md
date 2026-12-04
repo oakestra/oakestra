@@ -82,8 +82,8 @@ points at a live broker:
 ```sh
 docker run -d --rm --name oakestra-test-mqtt \
   -p 11883:10003 \
-  -v "$PWD/../../cluster_orchestrator/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" \
-  eclipse-mosquitto:2.0
+  -v "$PWD/../../cluster_orchestrator/nats/nats.conf:/etc/nats/nats.conf:ro" \
+  nats:2.14-alpine -c /etc/nats/nats.conf
 OAKESTRA_TEST_MQTT_ADDR=127.0.0.1:11883 go test -race -run Integration ./mqtt/
 docker stop oakestra-test-mqtt
 ```
