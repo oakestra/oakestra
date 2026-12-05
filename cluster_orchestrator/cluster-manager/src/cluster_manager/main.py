@@ -150,6 +150,7 @@ def register_with_system_manager():
 
 start_http_server(10001)  # start prometheus server
 
+
 REGISTER_TIMEOUT_SECONDS = 10.0
 
 
