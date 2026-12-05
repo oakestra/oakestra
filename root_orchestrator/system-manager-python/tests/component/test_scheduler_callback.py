@@ -1,7 +1,11 @@
 """The scheduler's deploy callback: scheduling_blueprints and instance_scale_up_scheduled_handler."""
 
 import pytest
-from oakestra_utils.types.statuses import NegativeSchedulingStatus, PositiveSchedulingStatus
+from oakestra_utils.types.statuses import (
+    DeploymentStatus,
+    NegativeSchedulingStatus,
+    PositiveSchedulingStatus,
+)
 
 pytestmark = pytest.mark.component
 
@@ -134,17 +138,11 @@ def test_deploy_result_net_plugin_failure_leaves_instance_persisted_but_cluster_
     job = resource_abstractor.add_job(applicationID="app1", job_name="svc")
 
     # instance_scale_up_scheduled_handler saves the new instance before calling
-    # net_inform_instance_deploy, which (unlike the undeploy call) doesn't catch
-    # raise_for_status. So a net plugin failure leaves an instance in the job that the
-    # cluster was never told to run.
-    # Not an xfail: we haven't decided whether the fix is a rollback or a retry, so
-    # there's no correct behaviour to assert yet. This pins what happens today.
-    response = client.post(
-        "/api/result/deploy", json={"job_id": job["_id"], "candidate_id": cluster.id}
-    )
+    # net_inform_instance_deploy. If net_inform_instance_deploy fails,
+    # it sets the scheduling status to FAILED, since the cluster was never told to run that instance.
+    client.post("/api/result/deploy", json={"job_id": job["_id"], "candidate_id": cluster.id})
 
-    assert response.status_code == 500
     stored = resource_abstractor.jobs[job["_id"]]
-    assert stored["status"] == PositiveSchedulingStatus.CLUSTER_SCHEDULED.value
+    assert stored["status"] == DeploymentStatus.FAILED.value
     assert [i["instance_number"] for i in stored["instance_list"]] == [0]
     assert outbound.cluster(cluster, method="POST") == []

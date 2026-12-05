@@ -22,7 +22,7 @@ def cluster_request_status(cluster_id):
         )
 
 
-def cluster_request_to_deploy(cluster_id, job_id, instance_number):
+def cluster_request_to_deploy(cluster_id, job_id, instance_number) -> bool:
     request_logger = logger.bind(
         cluster_id=cluster_id,
         job_id=job_id,
@@ -32,12 +32,12 @@ def cluster_request_to_deploy(cluster_id, job_id, instance_number):
     cluster = candidate_operations.get_candidate_by_id(cluster_id)
     if cluster is None:
         request_logger.error("Cluster not found", event_name="cluster.not_found")
-        return
+        return False
 
     job = job_operations.get_job_instance(job_id, instance_number)
     if job is None:
         request_logger.error("Job not found", event_name="job.not_found")
-        return
+        return False
 
     try:
         request_logger.debug(
@@ -61,11 +61,13 @@ def cluster_request_to_deploy(cluster_id, job_id, instance_number):
             event_name="cluster.deploy.requested",
         )
         requests.post(cluster_addr, json=job, timeout=10)
+        return True
     except Exception:
         request_logger.exception(
             "Cluster deployment request failed",
             event_name="cluster.deploy.failed",
         )
+        return False
 
 
 def cluster_request_to_delete_job(job_id, instance_number):

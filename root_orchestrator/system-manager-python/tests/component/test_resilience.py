@@ -105,7 +105,7 @@ def test_scheduler_callback_persists_instance_when_cluster_manager_unreachable(
     assert response.get_data(as_text=True) == "ok"
 
     persisted = resource_abstractor.jobs[job["_id"]]
-    assert persisted["status"] == "CLUSTER_SCHEDULED"
+    assert persisted["status"] == "FAILED"
     assert len(persisted["instance_list"]) == 1
     assert persisted["instance_list"][0]["cluster_id"] == cluster.id
 
