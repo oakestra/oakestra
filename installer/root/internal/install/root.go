@@ -75,7 +75,9 @@ func (i *Installer) Run(ctx context.Context, options Options) (err error) {
 	staged := iotools.NewStagedFiles()
 	defer func() { err = errors.Join(err, staged.Close()) }()
 
-	if err := compose.StageProjectFiles(ctx, i.logger, staged, version, projectName, projectDir); err != nil {
+	prometheusFiles := compose.ProjectTarTarget(projectName, projectDir, `prometheus/.+`)
+	prometheusFiles.Optional = true
+	if err := compose.StageProjectFiles(ctx, i.logger, staged, version, projectName, projectDir, prometheusFiles); err != nil {
 		return err
 	}
 

@@ -15,42 +15,82 @@ import (
 )
 
 type TarTarget interface {
-	match(name string) (dstPath string, perm os.FileMode)
+	match(name string) tarDestination
 	pattern() string
+	isOptional() bool
+}
+
+type tarDestination struct {
+	path        string
+	perm        os.FileMode
+	makeParents bool
+	parentsPerm os.FileMode
 }
 
 type ExactTarTarget struct {
 	TarName string
 	DstPath string
 	DstPerm os.FileMode
+
+	// MakeDstParents creates missing parent directories with DstParentsPerm during staging.
+	MakeDstParents bool
+	DstParentsPerm os.FileMode
+
+	// Optional allows the target to match no regular files.
+	Optional bool
 }
 
-func (e ExactTarTarget) match(name string) (string, os.FileMode) {
+func (e ExactTarTarget) match(name string) tarDestination {
 	if e.TarName != name {
-		return "", 0
+		return tarDestination{}
 	}
-	return e.DstPath, e.DstPerm
+	return tarDestination{
+		path:        e.DstPath,
+		perm:        e.DstPerm,
+		makeParents: e.MakeDstParents,
+		parentsPerm: e.DstParentsPerm,
+	}
 }
 
 func (e ExactTarTarget) pattern() string {
 	return e.TarName
 }
 
+func (e ExactTarTarget) isOptional() bool {
+	return e.Optional
+}
+
 type RegexpTarTarget struct {
 	TarNameRegex    *regexp.Regexp
 	DstPathTemplate string
 	DstPerm         os.FileMode
+
+	// MakeDstParents creates missing parent directories with DstParentsPerm during staging.
+	MakeDstParents bool
+	DstParentsPerm os.FileMode
+
+	// Optional allows the target to match no regular files.
+	Optional bool
 }
 
-func (r RegexpTarTarget) match(name string) (string, os.FileMode) {
+func (r RegexpTarTarget) match(name string) tarDestination {
 	if !r.TarNameRegex.MatchString(name) {
-		return "", 0
+		return tarDestination{}
 	}
-	return r.TarNameRegex.ReplaceAllString(name, r.DstPathTemplate), r.DstPerm
+	return tarDestination{
+		path:        r.TarNameRegex.ReplaceAllString(name, r.DstPathTemplate),
+		perm:        r.DstPerm,
+		makeParents: r.MakeDstParents,
+		parentsPerm: r.DstParentsPerm,
+	}
 }
 
 func (r RegexpTarTarget) pattern() string {
 	return r.TarNameRegex.String()
+}
+
+func (r RegexpTarTarget) isOptional() bool {
+	return r.Optional
 }
 
 // ExtractTar extracts regular files from an uncompressed TAR archive.
@@ -141,11 +181,17 @@ func (s *StagedFiles) readTar(ctx context.Context, reader io.Reader, targets []T
 
 		name := filepath.Clean(header.Name)
 		for index, target := range targets {
-			dstPath, perm := target.match(name)
-			if dstPath == "" {
+			destination := target.match(name)
+			if destination.path == "" {
 				continue
 			}
-			if err := s.Prepare(ctx, dstPath, perm, tarReader); err != nil {
+			if destination.makeParents {
+				parent := filepath.Dir(destination.path)
+				if err := s.fs.MkdirAll(parent, destination.parentsPerm); err != nil {
+					return fmt.Errorf("create destination directory %q: %w", parent, err)
+				}
+			}
+			if err := s.Prepare(ctx, destination.path, destination.perm, tarReader); err != nil {
 				return err
 			}
 			matched[index] = true
@@ -154,7 +200,7 @@ func (s *StagedFiles) readTar(ctx context.Context, reader io.Reader, targets []T
 	}
 
 	for index, target := range targets {
-		if !matched[index] {
+		if !matched[index] && !target.isOptional() {
 			return fmt.Errorf("missing regular file matching %q", target.pattern())
 		}
 	}

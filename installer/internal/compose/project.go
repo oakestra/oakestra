@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"regexp"
 
@@ -16,31 +15,21 @@ import (
 
 var oakestraImage = regexp.MustCompile(`(?m)(ghcr\.io/oakestra/[a-zA-Z0-9/_.-]+):latest(["']?[ \t]*(?:#[^\r\n]*)?\r?$)`)
 
-func prepareDirectories(projectDir string, extraConfigPaths []string) error {
-	dirs := []string{
-		projectDir,
-		filepath.Join(projectDir, "config", "alerts"),
-		filepath.Join(projectDir, "config", "dashboards"),
+// ProjectTarTarget matches a relative path pattern inside repoDir and preserves the matched path under projectDir.
+func ProjectTarTarget(repoDir, projectDir, pathPattern string) iotools.RegexpTarTarget {
+	archivePrefix := `^[^/]+/` + regexp.QuoteMeta(repoDir) + "/"
+	return iotools.RegexpTarTarget{
+		TarNameRegex:    regexp.MustCompile(archivePrefix + "(" + pathPattern + ")$"),
+		DstPathTemplate: filepath.Join(projectDir, "${1}"),
+		DstPerm:         0o644,
+		MakeDstParents:  true,
+		DstParentsPerm:  0o755,
 	}
-	for _, configPath := range extraConfigPaths {
-		dirs = append(dirs, filepath.Dir(filepath.Join(projectDir, configPath)))
-	}
-
-	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create installation directory %q: %w", dir, err)
-		}
-	}
-
-	return nil
 }
 
 // StageProjectFiles prepares the Compose files and supporting configuration from an Oakestra release.
-func StageProjectFiles(ctx context.Context, logger *slog.Logger, staged *iotools.StagedFiles, version, repoDir, projectDir string, extraConfigPaths ...string) error {
-	if err := prepareDirectories(projectDir, extraConfigPaths); err != nil {
-		return err
-	}
-
+// The first matching target owns each archive file, with standard targets evaluated before extras.
+func StageProjectFiles(ctx context.Context, logger *slog.Logger, staged *iotools.StagedFiles, version, repoDir, projectDir string, extraTarTargets ...iotools.TarTarget) error {
 	tempDir, err := iotools.CreateLargeTempDir("compose")
 	if err != nil {
 		return err
@@ -53,26 +42,11 @@ func StageProjectFiles(ctx context.Context, logger *slog.Logger, staged *iotools
 		return fmt.Errorf("download Oakestra release %s: %w", version, err)
 	}
 
-	archivePrefix := `^[^/]+/` + regexp.QuoteMeta(repoDir) + "/"
 	targets := []iotools.TarTarget{
-		iotools.RegexpTarTarget{
-			TarNameRegex:    regexp.MustCompile(archivePrefix + `docker-compose\.yml$`),
-			DstPathTemplate: filepath.Join(projectDir, "docker-compose.yml"),
-			DstPerm:         0o644,
-		},
-		iotools.RegexpTarTarget{
-			TarNameRegex:    regexp.MustCompile(archivePrefix + `(config/(?:alerts/|dashboards/)?[a-zA-Z0-9_-]+\.(?:yml|yaml|alloy|json))$`),
-			DstPathTemplate: filepath.Join(projectDir, "$1"),
-			DstPerm:         0o644,
-		},
+		ProjectTarTarget(repoDir, projectDir, `docker-compose\.yml`),
+		ProjectTarTarget(repoDir, projectDir, `config/(?:alerts/|dashboards/)?[a-zA-Z0-9_-]+\.(?:yml|yaml|alloy|json)`),
 	}
-	for _, configPath := range extraConfigPaths {
-		targets = append(targets, iotools.RegexpTarTarget{
-			TarNameRegex:    regexp.MustCompile(archivePrefix + regexp.QuoteMeta(configPath) + "$"),
-			DstPathTemplate: filepath.Join(projectDir, configPath),
-			DstPerm:         0o644,
-		})
-	}
+	targets = append(targets, extraTarTargets...)
 
 	if err := staged.StageTarGzip(ctx, archivePath, targets...); err != nil {
 		return err

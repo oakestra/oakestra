@@ -78,7 +78,13 @@ func (i *Installer) Run(ctx context.Context, options Options) (err error) {
 	staged := iotools.NewStagedFiles()
 	defer func() { err = errors.Join(err, staged.Close()) }()
 
-	if err := compose.StageProjectFiles(ctx, i.logger, staged, version, projectName, projectDir, "mosquitto/mosquitto.conf", "prometheus/prometheus.yml"); err != nil {
+	prometheusFiles := compose.ProjectTarTarget(projectName, projectDir, `prometheus/.+`)
+	prometheusFiles.Optional = true
+	if err := compose.StageProjectFiles(ctx, i.logger, staged, version, projectName, projectDir,
+		compose.ProjectTarTarget(projectName, projectDir, `mosquitto/mosquitto\.conf`),
+		compose.ProjectTarTarget(projectName, projectDir, `prometheus/prometheus\.yml`),
+		prometheusFiles,
+	); err != nil {
 		return err
 	}
 
