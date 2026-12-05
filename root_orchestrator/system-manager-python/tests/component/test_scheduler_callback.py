@@ -1,7 +1,10 @@
 """The scheduler's deploy callback: scheduling_blueprints and instance_scale_up_scheduled_handler."""
 
 import pytest
-from oakestra_utils.types.statuses import NegativeSchedulingStatus, PositiveSchedulingStatus
+from oakestra_utils.types.statuses import (
+    NegativeSchedulingStatus,
+    PositiveSchedulingStatus,
+)
 
 pytestmark = pytest.mark.component
 
@@ -48,7 +51,8 @@ def test_two_consecutive_deploy_results_produce_instance_0_then_1(
 
     for _ in range(2):
         response = client.post(
-            "/api/result/deploy", json={"job_id": job["_id"], "candidate_id": cluster.id}
+            "/api/result/deploy",
+            json={"job_id": job["_id"], "candidate_id": cluster.id},
         )
         assert response.status_code == 200
 
@@ -85,7 +89,8 @@ def test_deploy_result_reaches_cluster_at_its_advertised_address(
     job = resource_abstractor.add_job(applicationID="app1", job_name="svc")
 
     response = client.post(
-        "/api/result/deploy", json={"job_id": job["_id"], "candidate_id": candidate["_id"]}
+        "/api/result/deploy",
+        json={"job_id": job["_id"], "candidate_id": candidate["_id"]},
     )
 
     assert response.status_code == 200
@@ -110,12 +115,6 @@ def test_deploy_result_failure_status_updates_job_without_scheduling(
     assert outbound.net_plugin() == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="bug: blueprints/scheduling_blueprints.py calls convert_to_status(status) for the "
-    "failure-status branch with nothing catching the ValueError it raises for a name it "
-    "doesn't recognise, so a malformed client status crashes with 500 instead of a clean 4xx",
-)
 def test_deploy_result_unknown_status_string_rejected_cleanly(client, resource_abstractor):
     job = resource_abstractor.add_job(applicationID="app1", job_name="svc", status="REQUESTED")
 
