@@ -15,15 +15,6 @@ SLA_DIR = Path(__file__).resolve().parents[1] / "service_level_agreements"
 CORRECT_SLAS = sorted(SLA_DIR.glob("sla_correct_*.json"))
 FLAWED_SLAS = sorted(SLA_DIR.glob("sla_flawed_*.json"))
 
-# sla_flawed_1 and sla_flawed_3 both omit "sla_version", which crashes the parser
-# before it ever gets to validate the rest of the document (see the xfail test below).
-FLAWED_SLAS_WITHOUT_SLA_VERSION = {"sla_flawed_1", "sla_flawed_3"}
-FLAWED_SLAS_REJECTED_BY_SCHEMA = [
-    p for p in FLAWED_SLAS if p.stem not in FLAWED_SLAS_WITHOUT_SLA_VERSION
-]
-FLAWED_SLAS_MISSING_SLA_VERSION = [
-    p for p in FLAWED_SLAS if p.stem in FLAWED_SLAS_WITHOUT_SLA_VERSION
-]
 
 APP_WITH_ONE_SERVICE = {
     "sla_version": "v2.0",
@@ -72,9 +63,8 @@ def test_create_application_with_correct_sla_registers_app_and_jobs(
     assert len(resource_abstractor.jobs) == len(expected_microservices)
 
 
-@pytest.mark.parametrize(
-    "sla_path", FLAWED_SLAS_REJECTED_BY_SCHEMA, ids=[p.stem for p in FLAWED_SLAS_REJECTED_BY_SCHEMA]
-)
+# sla_flawed_1 and sla_flawed_3 omit "sla_version" and must get the same 422 as the rest.
+@pytest.mark.parametrize("sla_path", FLAWED_SLAS, ids=[p.stem for p in FLAWED_SLAS])
 def test_create_application_with_flawed_sla_rejected_without_side_effects(
     client, admin_headers, resource_abstractor, outbound, sla_path
 ):
@@ -86,30 +76,6 @@ def test_create_application_with_flawed_sla_rejected_without_side_effects(
     assert resource_abstractor.apps == {}
     assert resource_abstractor.jobs == {}
     assert outbound.net_plugin() == []
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "bug: sla/versioned_sla_parser.py:19 indexes json_data['sla_version'] before "
-        "validating the document, so an SLA missing that key raises an unhandled "
-        "KeyError instead of the 422 every other malformed SLA gets"
-    ),
-)
-@pytest.mark.parametrize(
-    "sla_path",
-    FLAWED_SLAS_MISSING_SLA_VERSION,
-    ids=[p.stem for p in FLAWED_SLAS_MISSING_SLA_VERSION],
-)
-def test_create_application_missing_sla_version_rejected_cleanly(
-    client, admin_headers, resource_abstractor, sla_path
-):
-    sla = _load(sla_path)
-
-    response = client.post("/api/application/", json=sla, headers=admin_headers)
-
-    assert response.status_code == 422
-    assert resource_abstractor.apps == {}
 
 
 def test_create_application_duplicate_name_and_namespace_conflicts(
