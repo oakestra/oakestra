@@ -54,11 +54,11 @@ class ApplicationController(MethodView):
         try:
             current_user = get_jwt_identity()
             result, code = get_user_app(current_user, appid)
-            if code != 200:
-                abort(code, result)
-            return result
         except Exception as e:
             return abort(404, message=str(e))
+        if code != 200:
+            abort(code, message=result["message"])
+        return result
 
     @jwt_required()
     def delete(self, appid, *args, **kwargs):
@@ -116,7 +116,7 @@ class MultipleApplicationControllerUser(Resource):
             abort(401, message="Unauthorized")
         result, code = get_user_apps(current_user)
         if code != 200:
-            abort(code, result)
+            abort(code, message=result["message"])
 
         return jsonify(result)
 
@@ -132,6 +132,6 @@ class MultipleApplicationController(Resource):
     def get(self, *args, **kwargs):
         result, code = get_all_applications()
         if code != 200:
-            abort(code, result)
+            abort(code, message=result["message"])
 
         return jsonify(result)

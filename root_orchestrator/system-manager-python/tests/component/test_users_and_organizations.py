@@ -274,6 +274,20 @@ def test_admin_creates_lists_updates_deletes_organization(client, admin_headers,
     assert mongo.organizations.find_one({"_id": ObjectId(org_id)}) is None
 
 
+def test_organization_delete_connection_error_returns_message(client, admin_headers, monkeypatch):
+    from system_manager.blueprints import organization_blueprints
+
+    def unreachable(organization_id):
+        raise ConnectionError("database unreachable")
+
+    monkeypatch.setattr(organization_blueprints, "delete_organization", unreachable)
+
+    response = client.delete("/api/organization/000000000000000000000000", headers=admin_headers)
+
+    assert response.status_code == 404
+    assert response.get_json()["message"] == "database unreachable"
+
+
 def test_organization_create_rejects_non_admin(client, create_user):
     headers = create_user("plain_user")
 
