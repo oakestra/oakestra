@@ -11,13 +11,16 @@ from oakestra_utils.types.statuses import (
     convert_to_status,
 )
 
-from ..app_config import SYSTEM_MANAGER_ADDR
+from ..app_config import RUNTIME_CONFIG, SYSTEM_MANAGER_ADDR
 from ..clients import job_management, resource_aggregation
 from ..clients.my_prometheus_client import prometheus_set_metrics
 from ..models.job import Job, JobInstance
 from .scheduler_requests import scheduler_request_deploy
 
 logger = get_logger(__name__)
+
+# Runs inside the scheduling callback, so it must not hold up the deploy for long.
+PLACEMENT_REPORT_TIMEOUT = 3
 
 
 def send_aggregated_info_to_sm(
@@ -93,6 +96,34 @@ def send_aggregated_info(assigned_cluster_id: str, data: Any) -> None:
             "System Manager resource update failed",
             event_name="system_manager.resources.update_failed",
             cluster_id=assigned_cluster_id,
+        )
+
+
+def report_instance_placement(job_id: str, instance_number: int, worker_id: str) -> None:
+    """Tell the root which worker an instance was placed on, ahead of the periodic report.
+
+    Workers ask for pull credentials seconds after the deploy command, long before the root
+    would learn the worker from the next report. Best effort: the periodic report carries the
+    same worker_id, so a failure here only delays it.
+    """
+    cluster_id = RUNTIME_CONFIG.assigned_cluster_id
+    if cluster_id is None:
+        return
+    try:
+        response = requests.post(
+            f"{SYSTEM_MANAGER_ADDR}/api/information/{cluster_id}/placement",
+            json={"job_id": job_id, "instance_number": instance_number, "worker_id": worker_id},
+            timeout=PLACEMENT_REPORT_TIMEOUT,
+        )
+        response.raise_for_status()
+    except requests.exceptions.RequestException:
+        logger.warning(
+            "Reporting instance placement to the System Manager failed",
+            event_name="system_manager.placement.report_failed",
+            cluster_id=cluster_id,
+            job_id=job_id,
+            instance_number=instance_number,
+            worker_id=worker_id,
         )
 
 

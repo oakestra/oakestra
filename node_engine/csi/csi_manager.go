@@ -7,6 +7,7 @@ import (
 	"go_node_engine/model"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	csipb "github.com/container-storage-interface/spec/lib/go/csi"
@@ -18,7 +19,28 @@ const (
 
 	// oakPublishBase is the per-instance publish directory root.
 	oakPublishBase = "/var/lib/oakestra/csi/publish"
+
+	// Reserved VolumeContext keys. They tell a plugin which workload it is
+	// publishing for, so it can make per-workload decisions (a secrets
+	// plugin authorizes on them).
+	contextJobName  = "oakestra.io/job-name"
+	contextInstance = "oakestra.io/instance"
+	contextNodeID   = "oakestra.io/node-id"
 )
+
+// volumeContext returns the driver config of vol plus the reserved identity
+// keys. The config comes from the user's SLA, so the reserved keys always
+// overwrite it: a plugin must be able to trust them.
+func volumeContext(service model.Service, vol model.VolumeRequest, nodeID string) map[string]string {
+	ctx := make(map[string]string, len(vol.Config)+3)
+	for k, v := range vol.Config {
+		ctx[k] = v
+	}
+	ctx[contextJobName] = service.Sname
+	ctx[contextInstance] = strconv.Itoa(service.Instance)
+	ctx[contextNodeID] = nodeID
+	return ctx
+}
 
 // MountedVolume records the paths produced by a successful CSI mount sequence.
 type MountedVolume struct {
@@ -68,6 +90,8 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
+	volCtx := volumeContext(service, vol, model.GetNodeInfo().Id)
+
 	mv := MountedVolume{
 		VolumeID:   vol.VolumeID,
 		DriverName: plugin.DriverName,
@@ -84,7 +108,7 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 			VolumeId:          vol.VolumeID,
 			StagingTargetPath: stagingPath,
 			VolumeCapability:  defaultVolumeCapability(),
-			VolumeContext:     vol.Config,
+			VolumeContext:     volCtx,
 		})
 		if err != nil {
 			return MountedVolume{}, fmt.Errorf("NodeStageVolume: %w", err)
@@ -104,7 +128,7 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 		TargetPath:        targetPath,
 		VolumeCapability:  defaultVolumeCapability(),
 		Readonly:          false,
-		VolumeContext:     vol.Config,
+		VolumeContext:     volCtx,
 	})
 	if err != nil {
 		return mv, fmt.Errorf("NodePublishVolume: %w", err)

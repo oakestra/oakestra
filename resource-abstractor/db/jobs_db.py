@@ -110,46 +110,51 @@ def append_job_instance(job_id, instance_number, job_data):
     )
 
 
+# Only the keys present in job_data are written, so a partial payload (for example just a
+# worker_id) leaves status, resources and the rest of the instance as they are.
 def update_job_instance(job_id, instance_number, job_data):
     job_data.pop("_id", None)
 
-    current_time = datetime.now(timezone.utc).isoformat()
-    cpu_update = {"value": job_data.get("cpu_percent"), "timestamp": current_time}
-    memory_update = {"value": job_data.get("memory_percent"), "timestamp": current_time}
-
-    return db.mongo_jobs.find_one_and_update(
-        {
-            "_id": ObjectId(job_id),
-            "instance_list": {"$elemMatch": {"instance_number": int(instance_number)}},
-        },
-        {
-            "$push": {
-                "instance_list.$.cpu_history": {
-                    "$each": [cpu_update],
-                    "$slice": -100,
-                },
-                "instance_list.$.memory_history": {
-                    "$each": [memory_update],
-                    "$slice": -100,
-                },
-            },
-            "$set": {
-                "instance_list.$.cpu_percent": job_data.get("cpu_percent"),
-                "instance_list.$.memory_percent": job_data.get("memory_percent"),
-                "instance_list.$.publicip": job_data.get("publicip"),
-                "instance_list.$.disk": job_data.get("disk"),
-                "instance_list.$.status": job_data.get("status"),
-                "instance_list.$.status_detail": job_data.get(
-                    "status_detail", job_data.get("status_detail", "No extra information")
-                ),
-                "instance_list.$.logs": job_data.get("logs", ""),
-                "instance_list.$.worker_id": job_data.get("worker_id"),
-                "instance_list.$.host_ip": job_data.get("host_ip"),
-                "instance_list.$.host_port": job_data.get("host_port"),
-                "instance_list.$.last_modified_timestamp": job_data.get("last_modified_timestamp"),
-            },
-        },
+    fields = (
+        "cpu_percent",
+        "memory_percent",
+        "publicip",
+        "disk",
+        "status",
+        "status_detail",
+        "logs",
+        "host_ip",
+        "host_port",
+        "last_modified_timestamp",
     )
+    to_set = {f"instance_list.$.{key}": job_data[key] for key in fields if key in job_data}
+    # A report built before the placement was known carries worker_id null; it must not erase
+    # the worker the root already learned from the cluster.
+    if job_data.get("worker_id") is not None:
+        to_set["instance_list.$.worker_id"] = job_data["worker_id"]
+
+    update = {}
+    if to_set:
+        update["$set"] = to_set
+    current_time = datetime.now(timezone.utc).isoformat()
+    history = {
+        f"instance_list.$.{name}_history": {
+            "$each": [{"value": job_data[f"{name}_percent"], "timestamp": current_time}],
+            "$slice": -100,
+        }
+        for name in ("cpu", "memory")
+        if f"{name}_percent" in job_data
+    }
+    if history:
+        update["$push"] = history
+
+    query = {
+        "_id": ObjectId(job_id),
+        "instance_list": {"$elemMatch": {"instance_number": int(instance_number)}},
+    }
+    if not update:
+        return db.mongo_jobs.find_one(query)
+    return db.mongo_jobs.find_one_and_update(query, update)
 
 
 def create_job(job_data):

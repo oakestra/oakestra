@@ -44,6 +44,57 @@ Flags:
 Use "NodeEngine [command] --help" for more information about a command.
 ```
 
+## Private images: image credential providers
+
+A service that pulls a private image names a registry credential in its SLA with
+`image_pull_secret`. The job carries only that reference. Before the pull, the NodeEngine runs
+an exec image credential provider (the shape of the kubelet's `CredentialProviderConfig`) and
+pulls with the credential it answers. Providers are listed in `/etc/oakestra/conf.json` under
+`image_credential_providers`:
+
+```json
+"image_credential_providers": [
+  {
+    "name": "ocm",
+    "path": "/usr/local/bin/ocm-csi",
+    "args": ["image-credential", "--state-dir", "/etc/oakestra/secrets-csi"],
+    "apiVersion": "credentialprovider.oakestra.io/v1",
+    "matchImages": ["registry.example.com", "*.registry.example.com:5000/team"]
+  }
+]
+```
+
+Manage them with `NodeEngine config credential-provider` (`add`, `remove`, `list`) and restart
+the NodeEngine to apply a change. Arguments for the provider go after `--`, so that its own
+flags are not read as NodeEngine flags. For the
+[Oakestra Credentials Manager](https://github.com/robertjndw/oakestra-credentials-manager) provider:
+
+```sh
+sudo NodeEngine config credential-provider add ocm /usr/local/bin/ocm-csi \
+  --match-image registry.example.com \
+  -- image-credential --state-dir /etc/oakestra/secrets-csi
+```
+
+- `--match-image` (repeatable, required) uses the kubelet's rules: globs per dot-separated part
+  of the host (`*.example.com` matches `a.example.com`, not `a.b.example.com`), an exact port,
+  and an optional path prefix. Images without a host count as `docker.io/library/...`. The first
+  configured provider that matches is asked.
+- `--api-version` is `credentialprovider.oakestra.io/v1` (default; sends the image, job name,
+  instance and worker id, and accepts a short-lived registry token) or
+  `credentialprovider.kubelet.k8s.io/v1` (sends only the image and accepts a username and
+  password, for the kubelet's ECR, Artifact Registry or ACR plugins).
+
+A job with `image_pull_secret` pulls only with the provider's answer: no host docker config and
+no anonymous fallback. It fails when no provider matches its image, when the provider exits
+non-zero (its stderr line becomes the status detail), returns no credential, or does not answer
+within 30 s. Answers are kept in memory for at most their `cacheDuration` and never past a
+token's expiry; on a 401 the provider is asked again and the pull retried once. Such a job also
+goes to the registry when the image is already on the node, and images it pulls are labelled
+`io.oakestra.pulled-with-credential`. A job without `image_pull_secret` never runs a labelled
+image from the local store: it pulls it anonymously, which only succeeds if the image is public.
+Jobs without `image_pull_secret` otherwise pull as before. Only the containerd runtime supports
+`image_pull_secret` so far.
+
 ## How to configure additional OCI runtimes
 
 Containerd (the default NodeEngine container runtime) allows any OCI-compliant runtime to be used as a plugin. This means that you can use any OCI-compliant runtime with Oakestra, including:

@@ -144,6 +144,9 @@ name rather than a path):
 ]
 ```
 
+`config` keys starting with `oakestra.io/` are reserved: the node engine sets them itself, and the
+system manager rejects an SLA that uses one.
+
 ---
 
 ## CSI RPCs implemented

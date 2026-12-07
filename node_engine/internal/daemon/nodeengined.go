@@ -4,6 +4,7 @@ import (
 	"go_node_engine/addons"
 	"go_node_engine/cmd"
 	"go_node_engine/config"
+	"go_node_engine/credentialprovider"
 	"go_node_engine/csi"
 	"go_node_engine/jobs"
 	"go_node_engine/logger"
@@ -67,6 +68,8 @@ func main() {
 		logger.InfoLogger("CSI driver available: %s (%s)", driver.Name, driver.Endpoint)
 	}
 	defer csiReg.StopAll()
+
+	credentialprovider.Init(configs.ImageCredentialProviders)
 
 	//Startup Addons
 	for _, addon := range configs.Addons {

@@ -31,6 +31,31 @@ def update_job_status(
     return job_operations.update_job_status(job_id, status, status_detail)
 
 
+def record_instance_worker(
+    cluster_id: str, job_id: str, instance_number: int, worker_id: str
+) -> bool:
+    """Store the worker a cluster placed an instance on, ahead of the cluster's periodic report.
+
+    Only instances the root scheduled on that same cluster are accepted. The write is a partial
+    instance update so status and resource fields are left alone.
+    """
+    job = job_operations.get_job_by_id(job_id)
+    if job is None:
+        return False
+
+    for instance in job.get("instance_list") or []:
+        if instance.get("instance_number") == instance_number:
+            if instance.get("cluster_id") != cluster_id:
+                return False
+            return (
+                job_operations.update_job_instance(
+                    job_id, instance_number, {"worker_id": worker_id}
+                )
+                is not None
+            )
+    return False
+
+
 def update_job_status_and_instances(
     job_id: str,
     status: Status,

@@ -153,3 +153,95 @@ def test_list_clusters_when_resource_abstractor_down_returns_clean_error(
 
     assert response.status_code == 500
     assert response.get_json().get("message") == "Getting clusters failed"
+
+
+# ---------------------------------------------------------------------------- placement
+
+
+def _scheduled_job(resource_abstractor, cluster, **instance_fields):
+    return resource_abstractor.add_job(
+        applicationID="app1",
+        job_name="svc",
+        status="CLUSTER_SCHEDULED",
+        instance_list=[
+            {
+                "instance_number": 0,
+                "cluster_id": cluster.id,
+                "status": "CLUSTER_SCHEDULED",
+                "cpu_percent": "7",
+                **instance_fields,
+            }
+        ],
+    )
+
+
+def _placement(job, worker_id="worker1", instance_number=0):
+    return {"job_id": job["_id"], "instance_number": instance_number, "worker_id": worker_id}
+
+
+def test_placement_sets_worker_and_keeps_other_instance_fields(
+    client, resource_abstractor, make_cluster
+):
+    cluster = make_cluster()
+    job = _scheduled_job(resource_abstractor, cluster)
+
+    response = client.post(f"/api/information/{cluster.id}/placement", json=_placement(job))
+
+    assert response.status_code == 200
+    instance = resource_abstractor.jobs[job["_id"]]["instance_list"][0]
+    assert instance["worker_id"] == "worker1"
+    assert instance["cluster_id"] == cluster.id
+    assert instance["status"] == "CLUSTER_SCHEDULED"
+    assert instance["cpu_percent"] == "7"
+
+
+def test_report_without_worker_keeps_placed_worker(client, resource_abstractor, make_cluster):
+    cluster = make_cluster()
+    job = _scheduled_job(resource_abstractor, cluster, worker_id="worker1")
+    body = {
+        "jobs": [
+            {
+                "_id": job["_id"],
+                "status": "NODE_SCHEDULED",
+                "instance_list": [
+                    {"instance_number": 0, "status": "NODE_SCHEDULED", "worker_id": None}
+                ],
+            }
+        ]
+    }
+
+    response = client.post(f"/api/information/{cluster.id}", json=body)
+
+    assert response.status_code == 200
+    assert resource_abstractor.jobs[job["_id"]]["instance_list"][0]["worker_id"] == "worker1"
+
+
+def test_placement_from_another_cluster_is_refused(client, resource_abstractor, make_cluster):
+    cluster = make_cluster()
+    other = make_cluster()
+    job = _scheduled_job(resource_abstractor, cluster)
+
+    response = client.post(f"/api/information/{other.id}/placement", json=_placement(job))
+
+    assert response.status_code == 404
+    assert "worker_id" not in resource_abstractor.jobs[job["_id"]]["instance_list"][0]
+
+
+@pytest.mark.parametrize("body", [{}, {"job_id": "x", "instance_number": "0", "worker_id": "w"}])
+def test_placement_malformed_body_returns_400(client, make_cluster, body):
+    cluster = make_cluster()
+
+    response = client.post(f"/api/information/{cluster.id}/placement", json=body)
+
+    assert response.status_code == 400
+
+
+def test_placement_of_unknown_instance_returns_404(client, resource_abstractor, make_cluster):
+    cluster = make_cluster()
+    job = _scheduled_job(resource_abstractor, cluster)
+
+    response = client.post(
+        f"/api/information/{cluster.id}/placement", json=_placement(job, instance_number=3)
+    )
+
+    assert response.status_code == 404

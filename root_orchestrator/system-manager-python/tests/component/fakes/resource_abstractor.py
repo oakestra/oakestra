@@ -84,6 +84,7 @@ INSTANCE_UPDATE_FIELDS = (
     "publicip",
     "disk",
     "status",
+    "status_detail",
     "logs",
     "worker_id",
     "host_ip",
@@ -334,8 +335,8 @@ class FakeResourceAbstractor:
             return 404, {"message": "Not Found"}
         data = self._body(request)
         for field in INSTANCE_UPDATE_FIELDS:
-            instance[field] = data.get(field)
-        instance["status_detail"] = data.get("status_detail", "No extra information")
+            if field in data and not (field == "worker_id" and data[field] is None):
+                instance[field] = data[field]
         return 200, copy.deepcopy(job)
 
     def _delete_instance(self, request, id, n):

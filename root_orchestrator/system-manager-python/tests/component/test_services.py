@@ -69,6 +69,47 @@ def test_add_service_creates_job_and_updates_app(
     assert deploy_calls[0].json["deployment_descriptor"]["applicationID"] == app_id
 
 
+def test_add_service_keeps_image_pull_secret(
+    client, admin_headers, resource_abstractor, outbound, app_id
+):
+    sla = service_sla(app_id)
+    sla["applications"][0]["microservices"][0]["image_pull_secret"] = "ghcr-creds"
+
+    response = client.post("/api/service/", json=sla, headers=admin_headers)
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    job = resource_abstractor.jobs[response.get_json()["job_id"]]
+    assert job["image_pull_secret"] == "ghcr-creds"
+
+
+@pytest.mark.parametrize("secret", [5, {"name": "x"}])
+def test_add_service_rejects_non_string_image_pull_secret(
+    client, admin_headers, resource_abstractor, outbound, app_id, secret
+):
+    sla = service_sla(app_id)
+    sla["applications"][0]["microservices"][0]["image_pull_secret"] = secret
+
+    response = client.post("/api/service/", json=sla, headers=admin_headers)
+
+    assert response.status_code == 422
+    assert resource_abstractor.jobs == {}
+
+
+def test_add_service_rejects_reserved_volume_config_key(
+    client, admin_headers, resource_abstractor, outbound, app_id
+):
+    sla = service_sla(app_id)
+    sla["applications"][0]["microservices"][0]["volumes"] = [
+        {"volume_id": "v", "csi_driver": "d", "config": {"oakestra.io/node-id": "x"}}
+    ]
+
+    response = client.post("/api/service/", json=sla, headers=admin_headers)
+
+    assert response.status_code == 422
+    assert "oakestra.io/node-id" in response.get_json()["message"]
+    assert resource_abstractor.jobs == {}
+
+
 def test_add_service_net_plugin_failure_rolls_back(
     client, admin_headers, resource_abstractor, net_plugin_fails, app_id
 ):

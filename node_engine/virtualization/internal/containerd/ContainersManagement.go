@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"fmt"
+	"go_node_engine/credentialprovider"
+	"go_node_engine/credentialprovider/registryauth"
 	"go_node_engine/csi"
 	"go_node_engine/logger"
 	"go_node_engine/model"
@@ -31,7 +33,6 @@ import (
 	"github.com/containerd/containerd/namespaces"
 	"github.com/containerd/containerd/oci"
 	"github.com/containerd/containerd/plugin"
-	docker_remote "github.com/containerd/containerd/remotes/docker"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	toml "github.com/pelletier/go-toml/v2"
 	"github.com/shirou/gopsutil/docker"
@@ -76,6 +77,12 @@ const CONTAINERD_CONFIG_PATH = "/etc/containerd/config.toml"
 const CLEANUP_TIMEOUT = 5 * time.Second
 
 const TASK_ID_LABEL = "io.oakestra.taskid"
+
+// PULLED_WITH_CREDENTIAL_LABEL marks an image record whose content was
+// pulled with a credential from an image credential provider. It lives in
+// containerd's metadata, so it outlasts a NodeEngine restart, and it holds
+// no credential.
+const PULLED_WITH_CREDENTIAL_LABEL = "io.oakestra.pulled-with-credential"
 
 // GetContainerdRuntime returns the container runtime client
 func newContainerdRuntime(_ virtrt.RuntimeInfo) virtrt.Runtime {
@@ -182,41 +189,9 @@ func (r *ContainerRuntime) Stop() {
 
 // Deploy deploys a service
 func (r *ContainerRuntime) Deploy(service model.Service, statusChangeNotificationHandler func(service model.Service)) error {
-	var image ctd.Image
-
-	// pull the given image
-	sysimg, err := r.containerClient.ImageService().Get(r.ctx, service.Image)
-	if err == nil {
-		image = ctd.NewImage(r.containerClient, sysimg)
-	} else {
-		logger.ErrorLogger("Error retrieving the image: %v \n Trying to pull the image online.", err)
-
-		remoteOpt := []ctd.RemoteOpt{ctd.WithPullUnpack}
-		if service.Platform != "" {
-			remoteOpt = append(remoteOpt, ctd.WithPlatform(service.Platform))
-		}
-		image, err = r.containerClient.Pull(r.ctx, service.Image, remoteOpt...)
-
-		if err != nil {
-			// avoid crashing for HTTP based registires in local infrastructures
-			if strings.Contains(err.Error(), "http: server gave HTTP response to HTTPS client") {
-				alwaysPlainHTTP := func(string) (bool, error) {
-					return true, nil
-				}
-				ropts := []docker_remote.RegistryOpt{
-					docker_remote.WithPlainHTTP(alwaysPlainHTTP),
-				}
-				resolver := docker_remote.NewResolver(docker_remote.ResolverOptions{
-					Hosts: docker_remote.ConfigureDefaultRegistries(ropts...),
-				})
-				image, err = r.containerClient.Pull(r.ctx, service.Image, ctd.WithPullUnpack, ctd.WithResolver(resolver))
-				if err != nil {
-					return err
-				}
-			} else {
-				return err
-			}
-		}
+	image, err := r.obtainImage(service)
+	if err != nil {
+		return err
 	}
 
 	taskId := taskid.Generate(service.Sname, service.Instance)
@@ -253,6 +228,79 @@ func (r *ContainerRuntime) Deploy(service model.Service, statusChangeNotificatio
 	}
 
 	return nil
+}
+
+// obtainImage returns the job's image from the local store or the registry,
+// following credentialprovider.PlanPull.
+func (r *ContainerRuntime) obtainImage(service model.Service) (ctd.Image, error) {
+	present, pulledWithCredential := false, false
+	sysimg, err := r.containerClient.ImageService().Get(r.ctx, service.Image)
+	if err == nil {
+		present = true
+		pulledWithCredential = sysimg.Labels[PULLED_WITH_CREDENTIAL_LABEL] != ""
+	} else {
+		logger.ErrorLogger("Error retrieving the image: %v \n Trying to pull the image online.", err)
+	}
+
+	switch credentialprovider.PlanPull(service.ImagePullSecret != "", present, pulledWithCredential) {
+	case credentialprovider.UseLocalImage:
+		return ctd.NewImage(r.containerClient, sysimg), nil
+	case credentialprovider.PullAnonymously:
+		if present {
+			logger.InfoLogger("Image %s was pulled with a credential and job %s has no image_pull_secret: asking the registry without one",
+				service.Image, service.Sname)
+		}
+		return r.pullImage(service, nil)
+	}
+
+	target := credentialprovider.Target{
+		Image:      service.Image,
+		JobName:    service.Sname,
+		Instance:   service.Instance,
+		WorkerID:   model.GetNodeInfo().Id,
+		JobID:      service.JobID,
+		PullSecret: service.ImagePullSecret,
+	}
+	var image ctd.Image
+	err = credentialprovider.Default().Do(r.ctx, target, registryauth.IsUnauthorized, func(cred credentialprovider.Credential) error {
+		var pullErr error
+		image, pullErr = r.pullImage(service, &cred)
+		return pullErr
+	})
+	if err != nil {
+		return nil, fmt.Errorf("pulling %s with the job's image pull credential: %w", service.Image, err)
+	}
+	return image, nil
+}
+
+// pullImage pulls the job's image, with cred or, when cred is nil,
+// anonymously. A credentialed pull sets PULLED_WITH_CREDENTIAL_LABEL and an
+// anonymous one leaves it out; Pull replaces an existing image record as a
+// whole (labels included), so the label always describes the pull that
+// produced the record's current target.
+func (r *ContainerRuntime) pullImage(service model.Service, cred *credentialprovider.Credential) (ctd.Image, error) {
+	remoteOpts := func(plainHTTP bool) []ctd.RemoteOpt {
+		opts := []ctd.RemoteOpt{ctd.WithPullUnpack}
+		if service.Platform != "" {
+			opts = append(opts, ctd.WithPlatform(service.Platform))
+		}
+		ropts := registryauth.Options{PlainHTTP: plainHTTP}
+		if cred != nil {
+			opts = append(opts,
+				ctd.WithResolver(registryauth.NewResolver(*cred, ropts)),
+				ctd.WithPullLabel(PULLED_WITH_CREDENTIAL_LABEL, "true"))
+		} else if plainHTTP {
+			opts = append(opts, ctd.WithResolver(registryauth.NewAnonymousResolver(ropts)))
+		}
+		return opts
+	}
+
+	image, err := r.containerClient.Pull(r.ctx, service.Image, remoteOpts(false)...)
+	// avoid crashing for HTTP based registires in local infrastructures
+	if err != nil && strings.Contains(err.Error(), "http: server gave HTTP response to HTTPS client") {
+		image, err = r.containerClient.Pull(r.ctx, service.Image, remoteOpts(true)...)
+	}
+	return image, err
 }
 
 // Undeploy undeploys a service
