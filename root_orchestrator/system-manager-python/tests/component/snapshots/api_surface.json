@@ -60,6 +60,11 @@
     "requires_auth": false
   },
   {
+    "method": "POST",
+    "rule": "/api/information/<clusterid>/placement",
+    "requires_auth": false
+  },
+  {
     "method": "GET",
     "rule": "/api/organization/",
     "requires_auth": true

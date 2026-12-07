@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"go_node_engine/config"
+	"go_node_engine/credentialprovider"
 	"go_node_engine/logger"
 	"go_node_engine/model"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -41,6 +43,16 @@ func init() {
 	configCmd.AddCommand(setCsiCmd)
 	setCsiCmd.AddCommand(addCsiDriverCmd)
 	setCsiCmd.AddCommand(removeCsiDriverCmd)
+
+	configCmd.AddCommand(credentialProviderCmd)
+	credentialProviderCmd.AddCommand(addCredentialProviderCmd)
+	credentialProviderCmd.AddCommand(removeCredentialProviderCmd)
+	credentialProviderCmd.AddCommand(listCredentialProvidersCmd)
+	addCredentialProviderCmd.Flags().StringArrayVarP(&providerMatchImages, "match-image", "m", nil,
+		"Image pattern the provider is asked for (repeatable, required), e.g. registry.example.com or *.registry.example.com:5000/team")
+	addCredentialProviderCmd.Flags().StringVar(&providerAPIVersion, "api-version", credentialprovider.OakestraAPIVersion,
+		"Provider protocol: "+credentialprovider.OakestraAPIVersion+" or "+credentialprovider.KubeletAPIVersion)
+	_ = addCredentialProviderCmd.MarkFlagRequired("match-image")
 }
 
 var (
@@ -226,6 +238,55 @@ var (
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return removeCsiDriver(args[0])
+		},
+	}
+
+	// --- IMAGE CREDENTIAL PROVIDERS
+	providerMatchImages   []string
+	providerAPIVersion    string
+	credentialProviderCmd = &cobra.Command{
+		Use:   "credential-provider",
+		Short: "Manage image credential providers",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return showCredentialProviders()
+		},
+	}
+	addCredentialProviderCmd = &cobra.Command{
+		Use:   "add <name> <path> [-- args...]",
+		Short: "Register an image credential provider (adds or updates the entry by name)",
+		Long: "Register an exec image credential provider. <name> identifies the entry," +
+			" <path> is the absolute path of the provider executable, and everything after" +
+			" \"--\" is passed to it as arguments, so its own flags are not read as flags" +
+			" of this command. The provider is run before a job with an image_pull_secret" +
+			" pulls an image that one of the --match-image patterns covers.",
+		Example: "  NodeEngine config credential-provider add ocm /usr/local/bin/ocm-agent \\\n" +
+			"    --match-image registry.example.com -- image-credential --state-dir /etc/oakestra/credentials-manager",
+		Args: cobra.MinimumNArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return addCredentialProvider(config.ImageCredentialProvider{
+				Name:        args[0],
+				Path:        args[1],
+				Args:        args[2:],
+				APIVersion:  providerAPIVersion,
+				MatchImages: providerMatchImages,
+			})
+		},
+	}
+	removeCredentialProviderCmd = &cobra.Command{
+		Use:   "remove <name>",
+		Short: "Unregister an image credential provider by name",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return removeCredentialProvider(args[0])
+		},
+	}
+	listCredentialProvidersCmd = &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"show"},
+		Short:   "Show the configured image credential providers",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return showCredentialProviders()
 		},
 	}
 
@@ -585,5 +646,69 @@ func removeCsiDriver(name string) error {
 		return err
 	}
 	fmt.Printf("CSI driver %q removed\n", name)
+	return nil
+}
+
+func showCredentialProviders() error {
+	clusterConf, err := config.Read()
+	if err != nil {
+		return err
+	}
+
+	fmt.Println("Image Credential Providers:")
+	if len(clusterConf.ImageCredentialProviders) == 0 {
+		fmt.Println("  No image credential providers configured.")
+		return nil
+	}
+	for _, p := range clusterConf.ImageCredentialProviders {
+		fmt.Printf("  - %s\n      path: %s\n      args: %q\n      apiVersion: %s\n      matchImages: %q\n",
+			p.Name, p.Path, p.Args, p.APIVersion, p.MatchImages)
+		if err := credentialprovider.ValidateProvider(p); err != nil {
+			fmt.Printf("      invalid, ignored by the NodeEngine: %v\n", err)
+		}
+	}
+	return nil
+}
+
+func addCredentialProvider(provider config.ImageCredentialProvider) error {
+	if err := credentialprovider.ValidateProvider(provider); err != nil {
+		return err
+	}
+	clusterConf, err := config.Read()
+	if err != nil {
+		return err
+	}
+
+	providers := clusterConf.ImageCredentialProviders
+	action := "added"
+	if i := slices.IndexFunc(providers, func(p config.ImageCredentialProvider) bool { return p.Name == provider.Name }); i >= 0 {
+		providers[i] = provider
+		action = "updated"
+	} else {
+		clusterConf.ImageCredentialProviders = append(providers, provider)
+	}
+	if err := config.Write(clusterConf); err != nil {
+		return err
+	}
+	fmt.Printf("Image credential provider %q %s (restart the NodeEngine to apply)\n", provider.Name, action)
+	return nil
+}
+
+func removeCredentialProvider(name string) error {
+	clusterConf, err := config.Read()
+	if err != nil {
+		return err
+	}
+
+	before := len(clusterConf.ImageCredentialProviders)
+	clusterConf.ImageCredentialProviders = slices.DeleteFunc(clusterConf.ImageCredentialProviders,
+		func(p config.ImageCredentialProvider) bool { return p.Name == name })
+	if len(clusterConf.ImageCredentialProviders) == before {
+		return fmt.Errorf("image credential provider %q not found in configuration", name)
+	}
+	if err := config.Write(clusterConf); err != nil {
+		return err
+	}
+	fmt.Printf("Image credential provider %q removed (restart the NodeEngine to apply)\n", name)
 	return nil
 }

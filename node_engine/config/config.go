@@ -47,6 +47,9 @@ type ConfFile struct {
 	Addons          []Addon          `json:"addons"`
 	Virtualizations []Virtualization `json:"virtualizations"`
 	CSIDrivers      []CSIDriverType  `json:"csi_drivers"`
+	// ImageCredentialProviders are exec plugins asked for a registry
+	// credential before a job with an image_pull_secret pulls its image.
+	ImageCredentialProviders []ImageCredentialProvider `json:"image_credential_providers,omitempty"`
 }
 
 type PublicIPMode string
@@ -133,6 +136,25 @@ type CSIDriverType struct {
 	Name string `json:"csi_driver_name"`
 	// Endpoint is the UNIX domain socket path for this CSI plugin (e.g. "/var/lib/kubelet/plugins/nfs.csi.k8s.io/csi.sock")
 	Endpoint string `json:"csi_driver_endpoint"`
+}
+
+// ImageCredentialProvider describes an exec image credential provider. The
+// field names are those of the kubelet's CredentialProviderConfig, so a
+// kubelet plugin entry can be copied over with only Path added (the kubelet
+// looks plugins up in a directory instead).
+type ImageCredentialProvider struct {
+	// Name identifies the entry for the config commands and in error messages.
+	Name string `json:"name"`
+	// Path is the absolute path of the provider executable.
+	Path string `json:"path"`
+	// Args are passed to the executable as they are.
+	Args []string `json:"args,omitempty"`
+	// APIVersion selects the request and response format, see the
+	// credentialprovider package.
+	APIVersion string `json:"apiVersion"`
+	// MatchImages are the image patterns this provider is asked for, with
+	// the kubelet's matching rules.
+	MatchImages []string `json:"matchImages"`
 }
 
 // mu serializes all reads and writes to confPath within this process.

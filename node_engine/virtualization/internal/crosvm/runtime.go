@@ -139,6 +139,11 @@ func (r *Runtime) Deploy(service model.Service, statusChangeNotificationHandler 
 	if r.error != nil {
 		return r.error
 	}
+	// containers/image would pull with the host's registry auth or
+	// anonymously. Refuse instead of quietly ignoring the secret.
+	if service.ImagePullSecret != "" {
+		return errors.New("image_pull_secret is not supported by the crosvm runtime")
+	}
 
 	r.lock.Lock()
 	defer r.lock.Unlock()

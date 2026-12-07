@@ -1,3 +1,4 @@
+import jsonschema
 from flask import jsonify, request
 from flask.views import MethodView
 from flask_smorest import Blueprint, abort
@@ -6,7 +7,7 @@ from oakestra_utils.types.statuses import convert_to_status
 from resource_abstractor_client import candidate_operations
 
 from ..ext_requests.cluster_requests import cluster_request_to_delete_job_by_ip
-from ..services.instance_management import update_job_status
+from ..services.instance_management import record_instance_worker, update_job_status
 
 logger = get_logger(__name__)
 
@@ -136,6 +137,35 @@ class ClusterController(MethodView):
                 # cluster has outdated jobs, ask to undeploy
                 cluster_request_to_delete_job_by_ip(j.get("_id"), -1, cluster_id)
 
+        return "ok"
+
+
+placement_schema = {
+    "type": "object",
+    "properties": {
+        "job_id": {"type": "string"},
+        "instance_number": {"type": "integer"},
+        "worker_id": {"type": "string", "minLength": 1},
+    },
+    "required": ["job_id", "instance_number", "worker_id"],
+}
+
+
+@clusterinfo.route("/<clusterid>/placement")
+class ClusterPlacementController(MethodView):
+    @clusterinfo.arguments(schema=placement_schema, location="json", validate=False, unknown=True)
+    def post(self, *args, **kwargs):
+        """Learn the worker of a freshly scheduled instance before the next cluster report."""
+        data = request.json
+        try:
+            jsonschema.validate(instance=data, schema=placement_schema)
+        except jsonschema.ValidationError as err:
+            return abort(400, message=f"invalid placement: {err.message}")
+
+        if not record_instance_worker(
+            kwargs["clusterid"], data["job_id"], data["instance_number"], data["worker_id"]
+        ):
+            return abort(404, message="instance not found on this cluster")
         return "ok"
 
 

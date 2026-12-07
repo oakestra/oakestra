@@ -210,6 +210,7 @@ line. If Python application lines are plain text, verify the image version and t
 | Prometheus target `DOWN` / `connection refused` | Inspect the relevant Prometheus config and Compose network; host-network Cluster mode must use `prometheus-host.yml` |
 | metrics stack requires Docker Engine 25 | Upgrade Docker or apply `override-no-observe.yml` on that host |
 | Service status `NoGpuCapacity` | The SLA asks for `vgpus`/`vram` (setting `vram` alone implies 1 GPU) and no candidate has that many GPUs with at least `vram` MiB free on each. Check the worker's `gpu_vram_free` (free MiB per GPU) and `vgpus` in `cluster_mongo` (`docker exec cluster_mongo mongosh --port 10107 candidates --quiet --eval "db.candidates.find({}, {candidate_name:1, vgpus:1, gpu_vram_free:1}).forEach(printjson)"`); both empty/0 means `nvidia-smi` is missing or failing on the worker (STEP 9.7) |
+| Service status detail `no image credential provider is configured for the image` / `image credential provider failed` | The SLA sets `image_pull_secret` and the worker has no provider whose `matchImages` cover the image, or the provider exited non-zero, returned no credential or timed out after 30 s (its last stderr line follows). Check `sudo NodeEngine config credential-provider list` on the worker (STEP 9.4) and the `[credentialprovider]` lines in the NodeEngine log. Only the containerd runtime supports `image_pull_secret` |
 | `Oakestra Alert Webhook` with `127.0.0.1:65535: connect: connection refused` (Grafana log) | Alerting is evaluating, but the intentionally inactive webhook placeholder is still in use; set `OAKESTRA_ALERT_WEBHOOK_URL` and recreate Grafana |
 | `Oakestra Alert Email` with `SMTP not configured` or SMTP connection/authentication errors (Grafana log) | Email was selected without a working SMTP transport; set `OAKESTRA_ALERT_EMAIL_TO` and the `OAKESTRA_ALERT_SMTP_*` variables, then recreate Grafana |
 
@@ -560,6 +561,14 @@ Check that:
 - `MQTT_BROKER_URL` points to the cluster machine's IP (not localhost unless 1-DOC)
 - `MQTT_BROKER_PORT` = 10003
 - `CLUSTER_SERVICE_MANAGER_URL` and port 10110 are accessible
+
+Image credential providers (used by jobs whose SLA sets `image_pull_secret`) live under `image_credential_providers` in `/etc/oakestra/conf.json`:
+
+```bash
+sudo NodeEngine config credential-provider list
+```
+
+An entry marked `invalid, ignored by the NodeEngine` is skipped at startup, and changes only apply after a NodeEngine restart.
 
 ### 9.5 Worker → Cluster Connectivity
 

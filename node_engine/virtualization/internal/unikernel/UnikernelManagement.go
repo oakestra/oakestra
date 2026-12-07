@@ -103,6 +103,11 @@ func (r *UnikernelRuntime) Stop() {
 }
 
 func (r *UnikernelRuntime) Deploy(service model.Service, statusChangeNotificationHandler func(service model.Service)) error {
+	// The unikernel fetch can't use the job's credential, so refuse
+	// rather than fetch the image without it.
+	if service.ImagePullSecret != "" {
+		return errors.New("image_pull_secret is not supported by the unikernel runtime")
+	}
 
 	killChannel := make(chan bool, 1)
 	startupChannel := make(chan bool)

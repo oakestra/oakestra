@@ -30,6 +30,12 @@ sla_schema = {
                                     "pattern": "^[a-zA-Z0-9]{1,32}$",
                                 },
                                 "virtualization": {"type": "string"},
+                                # Name of a registry credential held by an addon, never a value.
+                                "image_pull_secret": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 253,
+                                },
                                 "volumes": {
                                     "type": "array",
                                     "items": {
@@ -38,7 +44,14 @@ sla_schema = {
                                             "volume_id": {"type": "string"},
                                             "csi_driver": {"type": "string"},
                                             "mount_path": {"type": "string"},
-                                            "config": {"type": "object"},
+                                            # Keys under oakestra.io/ are set by the node
+                                            # engine and would overwrite user values silently.
+                                            "config": {
+                                                "type": "object",
+                                                "propertyNames": {
+                                                    "not": {"pattern": "^oakestra\\.io/"}
+                                                },
+                                            },
                                         },
                                         "required": ["volume_id", "csi_driver"],
                                     },

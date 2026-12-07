@@ -13,7 +13,8 @@ request through.
 
 These routes are meant to be open and must show requires_auth: false in the snapshot:
 /api/auth/login, /api/user/ (password reset request/apply), /api/result/deploy,
-/api/clusters/, /api/clusters/active, /api/information/<clusterid> and /frontend/uploader.
+/api/clusters/, /api/clusters/active, /api/information/<clusterid>,
+/api/information/<clusterid>/placement and /frontend/uploader.
 """
 
 import json

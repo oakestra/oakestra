@@ -18,6 +18,7 @@ type Service struct {
 	Sname           string          `json:"job_name"`
 	Instance        int             `json:"instance_number"`
 	Image           string          `json:"image"`
+	ImagePullSecret string          `json:"image_pull_secret"` // a reference to a credential, never its value
 	Commands        []string        `json:"cmd"`
 	Env             []string        `json:"environment"`
 	Ports           string          `json:"port"`

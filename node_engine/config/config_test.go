@@ -178,3 +178,69 @@ func TestConcurrentReadWrite(t *testing.T) {
 		t.Fatalf("final config is invalid JSON: %v", err)
 	}
 }
+
+func TestImageCredentialProvidersRoundTrip(t *testing.T) {
+	useTempConfig(t)
+
+	cfg := Default()
+	cfg.ImageCredentialProviders = []ImageCredentialProvider{
+		{
+			Name:        "ocm",
+			Path:        "/usr/local/bin/ocm-agent",
+			Args:        []string{"image-credential", "--state-dir", "/etc/oakestra/credentials-manager"},
+			APIVersion:  "credentialprovider.oakestra.io/v1",
+			MatchImages: []string{"registry.example.com", "*.registry.example.com:5000/team"},
+		},
+		{
+			Name:        "ecr",
+			Path:        "/usr/local/bin/ecr-credential-provider",
+			APIVersion:  "credentialprovider.kubelet.k8s.io/v1",
+			MatchImages: []string{"*.dkr.ecr.*.amazonaws.com"},
+		},
+	}
+	if err := Write(cfg); err != nil {
+		t.Fatalf("Write(): %v", err)
+	}
+	got, err := Read()
+	if err != nil {
+		t.Fatalf("Read(): %v", err)
+	}
+	if !reflect.DeepEqual(got, cfg) {
+		t.Fatalf("Read() = %#v, want %#v", got, cfg)
+	}
+
+	// The keys are the kubelet's CredentialProviderConfig names.
+	data, err := os.ReadFile(confPath)
+	if err != nil {
+		t.Fatalf("reading persisted config: %v", err)
+	}
+	var raw struct {
+		Providers []map[string]json.RawMessage `json:"image_credential_providers"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("persisted config is invalid JSON: %v", err)
+	}
+	if len(raw.Providers) != 2 {
+		t.Fatalf("persisted %d providers, want 2", len(raw.Providers))
+	}
+	for _, key := range []string{"name", "path", "args", "apiVersion", "matchImages"} {
+		if _, ok := raw.Providers[0][key]; !ok {
+			t.Errorf("persisted provider has no %q key: %s", key, data)
+		}
+	}
+}
+
+func TestConfigWithoutImageCredentialProviders(t *testing.T) {
+	useTempConfig(t)
+
+	if err := os.WriteFile(confPath, []byte(`{"conf_version":"1.0","csi_drivers":null}`), 0644); err != nil {
+		t.Fatalf("writing config: %v", err)
+	}
+	got, err := Read()
+	if err != nil {
+		t.Fatalf("Read(): %v", err)
+	}
+	if got.ImageCredentialProviders != nil {
+		t.Fatalf("ImageCredentialProviders = %#v, want nil", got.ImageCredentialProviders)
+	}
+}

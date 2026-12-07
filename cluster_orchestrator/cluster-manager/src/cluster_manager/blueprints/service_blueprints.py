@@ -13,6 +13,7 @@ from ..clients import job_management
 from ..clients.job_management import deploy_job
 from ..clients.mqtt_client import mqtt_publish_edge_deploy
 from ..ext_requests.network_manager_requests import network_notify_deployment
+from ..ext_requests.system_manager_requests import report_instance_placement
 from ..models.job import Job
 
 logger = get_logger(__name__)
@@ -146,6 +147,11 @@ class SchedulingController(MethodView):
 
         # update network component
         network_notify_deployment(job)
+
+        # The root must know the worker before the node asks for its pull credential. Jobs
+        # without a pull secret don't need that, so they skip the round trip.
+        if getattr(job, "image_pull_secret", None):
+            report_instance_placement(job_id, instance_number, node_id)
 
         # publish job
         mqtt_publish_edge_deploy(node_id, job, instance_number)
