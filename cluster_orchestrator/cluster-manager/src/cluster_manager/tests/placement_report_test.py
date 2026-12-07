@@ -44,12 +44,17 @@ def callback(cluster_id):
         patch.object(service_blueprints, "mqtt_publish_edge_deploy") as publish,
         patch.object(system_manager_requests, "requests") as http,
     ):
-        job_operations.get_job_by_id.return_value = {"_id": JOB_ID, "job_name": "a.b.c.d"}
+        job_operations.get_job_by_id.return_value = {
+            "_id": JOB_ID,
+            "job_name": "a.b.c.d",
+            "image_pull_secret": "creds",
+        }
         http.exceptions = requests.exceptions
         calls.attach_mock(http.post, "report")
         calls.attach_mock(publish, "publish")
         calls.http = http
         calls.job_management = job_management
+        calls.job_operations = job_operations
         yield calls
 
 
@@ -96,6 +101,16 @@ def test_root_refusal_does_not_block_the_deploy(client, callback):
 
 def test_nothing_is_reported_before_the_cluster_is_registered(client, callback):
     RUNTIME_CONFIG.assigned_cluster_id = None
+
+    response = _schedule(client)
+
+    assert response.status_code == 200
+    callback.http.post.assert_not_called()
+    callback.publish.assert_called_once()
+
+
+def test_job_without_pull_secret_is_not_reported(client, callback):
+    callback.job_operations.get_job_by_id.return_value = {"_id": JOB_ID, "job_name": "a.b.c.d"}
 
     response = _schedule(client)
 

@@ -173,7 +173,7 @@ func TestDecodeResponse(t *testing.T) {
 			apiVersion: OakestraAPIVersion,
 			body: `{"apiVersion":"credentialprovider.oakestra.io/v1","kind":"CredentialProviderResponse","cacheKeyType":"Image","cacheDuration":"4m29s",
 				"auth":{"registry.example.com":{"registryToken":"tok","repository":"team/app","expiresAt":"2026-12-04T20:28:22Z"}}}`,
-			want:      Credential{Host: "registry.example.com", RegistryToken: "tok", Repository: "team/app", ExpiresAt: exp},
+			want:      Credential{Host: "registry.example.com", RegistryToken: "tok", ExpiresAt: exp},
 			wantCache: 4*time.Minute + 29*time.Second,
 		},
 		{

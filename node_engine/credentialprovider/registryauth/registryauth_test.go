@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,7 +102,7 @@ func TestTokenResolverSendsTokenToItsRegistry(t *testing.T) {
 	srv := startTLS(t, reg)
 	host := hostOf(srv)
 
-	cred := credentialprovider.Credential{Host: host, RegistryToken: "good-token", Repository: "demo/api"}
+	cred := credentialprovider.Credential{Host: host, RegistryToken: "good-token"}
 	resolver := NewResolver(cred, Options{Client: srv.Client()})
 	name, desc, err := resolver.Resolve(context.Background(), host+"/demo/api:1.0")
 	if err != nil {
@@ -136,55 +137,6 @@ func TestTokenResolverRefusedTokenIsUnauthorized(t *testing.T) {
 	}
 }
 
-func TestTokenNotSentToBlobRedirectTarget(t *testing.T) {
-	cdn := &fakeRegistry{}
-	cdnSrv := startTLS(t, cdn)
-	reg := &fakeRegistry{authorized: bearerOnly("good-token"), challenge: `Bearer realm="x"`, blobsAt: cdnSrv.URL}
-	srv := startTLS(t, reg)
-	host := hostOf(srv)
-
-	cred := credentialprovider.Credential{Host: host, RegistryToken: "good-token"}
-	resolver := NewResolver(cred, Options{Client: srv.Client()})
-	ctx := context.Background()
-	fetcher, err := resolver.Fetcher(ctx, host+"/demo/api:1.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rc, err := fetcher.Fetch(ctx, ocispec.Descriptor{MediaType: "application/octet-stream", Digest: blobDigest, Size: int64(len(blobBody))})
-	if err != nil {
-		t.Fatalf("Fetch() = %v", err)
-	}
-	got, _ := io.ReadAll(rc)
-	_ = rc.Close()
-	if string(got) != string(blobBody) {
-		t.Fatalf("blob = %q", got)
-	}
-	if h := reg.headers(); len(h) == 0 || h[0] != "Bearer good-token" {
-		t.Fatalf("registry saw %q, want the token", h)
-	}
-	for _, h := range cdn.headers() {
-		if h != "" {
-			t.Fatalf("redirect target saw Authorization %q", h)
-		}
-	}
-}
-
-func TestTokenNotSentToAnotherRegistry(t *testing.T) {
-	other := &fakeRegistry{authorized: func(string) bool { return false }, challenge: `Bearer realm="x"`}
-	otherSrv := startTLS(t, other)
-
-	cred := credentialprovider.Credential{Host: "registry.example.com", RegistryToken: "good-token"}
-	_, _, err := NewResolver(cred, Options{Client: otherSrv.Client()}).Resolve(context.Background(), hostOf(otherSrv)+"/demo/api:1.0")
-	if !IsUnauthorized(err) {
-		t.Fatalf("Resolve() = %v, want an authorization error", err)
-	}
-	for _, h := range other.headers() {
-		if h != "" {
-			t.Fatalf("other registry saw Authorization %q", h)
-		}
-	}
-}
-
 func TestPasswordResolverBasicAuth(t *testing.T) {
 	reg := &fakeRegistry{authorized: basicOnly("robot", "s3cret"), challenge: `Basic realm="registry"`}
 	srv := startTLS(t, reg)
@@ -215,57 +167,87 @@ func TestPasswordResolverWrongPasswordIsUnauthorized(t *testing.T) {
 	}
 }
 
-func TestPasswordNotSentToAnotherRegistry(t *testing.T) {
-	other := &fakeRegistry{authorized: func(string) bool { return false }, challenge: `Basic realm="other"`}
-	otherSrv := startTLS(t, other)
-
-	cred := credentialprovider.Credential{Host: "registry.example.com", Username: "robot", Password: "s3cret"}
-	_, _, err := NewResolver(cred, Options{Client: otherSrv.Client()}).Resolve(context.Background(), hostOf(otherSrv)+"/demo/api:1.0")
-	if err == nil {
-		t.Fatal("Resolve() = nil, want an error")
-	}
-	for _, h := range other.headers() {
-		if h != "" {
-			t.Fatalf("other registry saw Authorization %q", h)
-		}
+// credentialCases returns a token and a password credential, each with the
+// check a registry uses to accept only that one.
+func credentialCases(host string) []struct {
+	name       string
+	cred       credentialprovider.Credential
+	authorized func(string) bool
+	challenge  string
+} {
+	return []struct {
+		name       string
+		cred       credentialprovider.Credential
+		authorized func(string) bool
+		challenge  string
+	}{
+		{"token", credentialprovider.Credential{Host: host, RegistryToken: "good-token"}, bearerOnly("good-token"), `Bearer realm="x"`},
+		{"password", credentialprovider.Credential{Host: host, Username: "robot", Password: "s3cret"}, basicOnly("robot", "s3cret"), `Basic realm="registry"`},
 	}
 }
 
-func TestPasswordNotSentToBlobRedirectTarget(t *testing.T) {
-	cdn := &fakeRegistry{}
-	cdnSrv := startTLS(t, cdn)
-	reg := &fakeRegistry{authorized: basicOnly("robot", "s3cret"), challenge: `Basic realm="registry"`, blobsAt: cdnSrv.URL}
-	srv := startTLS(t, reg)
-	host := hostOf(srv)
+func TestCredentialNotSentToBlobRedirectTarget(t *testing.T) {
+	for _, tc := range credentialCases("") {
+		t.Run(tc.name, func(t *testing.T) {
+			cdn := &fakeRegistry{}
+			cdnSrv := startTLS(t, cdn)
+			reg := &fakeRegistry{authorized: tc.authorized, challenge: tc.challenge, blobsAt: cdnSrv.URL}
+			srv := startTLS(t, reg)
+			host := hostOf(srv)
 
-	cred := credentialprovider.Credential{Host: host, Username: "robot", Password: "s3cret"}
-	resolver := NewResolver(cred, Options{Client: srv.Client()})
-	ctx := context.Background()
-	// Resolve first so the authorizer has seen the Basic challenge and
-	// sends credentials up front, also on the redirected blob request.
-	if _, _, err := resolver.Resolve(ctx, host+"/demo/api:1.0"); err != nil {
-		t.Fatal(err)
+			cred := tc.cred
+			cred.Host = host
+			resolver := NewResolver(cred, Options{Client: srv.Client()})
+			ctx := context.Background()
+			// Resolve first so the authorizer has seen the challenge and
+			// sends credentials up front, also on the redirected blob request.
+			if _, _, err := resolver.Resolve(ctx, host+"/demo/api:1.0"); err != nil {
+				t.Fatal(err)
+			}
+			fetcher, err := resolver.Fetcher(ctx, host+"/demo/api:1.0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rc, err := fetcher.Fetch(ctx, ocispec.Descriptor{MediaType: "application/octet-stream", Digest: blobDigest, Size: int64(len(blobBody))})
+			if err != nil {
+				t.Fatalf("Fetch() = %v", err)
+			}
+			got, _ := io.ReadAll(rc)
+			_ = rc.Close()
+			if string(got) != string(blobBody) {
+				t.Fatalf("blob = %q", got)
+			}
+			if h := reg.headers(); !slices.ContainsFunc(h, func(v string) bool { return v != "" }) {
+				t.Fatalf("registry saw %q, want the credential", h)
+			}
+			if h := cdn.headers(); len(h) == 0 {
+				t.Fatal("the blob request was not redirected")
+			}
+			for _, h := range cdn.headers() {
+				if h != "" {
+					t.Fatalf("redirect target saw Authorization %q", h)
+				}
+			}
+		})
 	}
-	fetcher, err := resolver.Fetcher(ctx, host+"/demo/api:1.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rc, err := fetcher.Fetch(ctx, ocispec.Descriptor{MediaType: "application/octet-stream", Digest: blobDigest, Size: int64(len(blobBody))})
-	if err != nil {
-		t.Fatalf("Fetch() = %v", err)
-	}
-	got, _ := io.ReadAll(rc)
-	_ = rc.Close()
-	if string(got) != string(blobBody) {
-		t.Fatalf("blob = %q", got)
-	}
-	if h := cdn.headers(); len(h) == 0 {
-		t.Fatal("the blob request was not redirected")
-	}
-	for _, h := range cdn.headers() {
-		if h != "" {
-			t.Fatalf("redirect target saw Authorization %q", h)
-		}
+}
+
+func TestCredentialNotSentToAnotherRegistry(t *testing.T) {
+	for _, tc := range credentialCases("registry.example.com") {
+		t.Run(tc.name, func(t *testing.T) {
+			other := &fakeRegistry{authorized: func(string) bool { return false }, challenge: tc.challenge}
+			otherSrv := startTLS(t, other)
+
+			_, _, err := NewResolver(tc.cred, Options{Client: otherSrv.Client()}).Resolve(context.Background(), hostOf(otherSrv)+"/demo/api:1.0")
+			if !IsUnauthorized(err) {
+				t.Fatalf("Resolve() = %v, want an authorization error", err)
+			}
+			for _, h := range other.headers() {
+				if h != "" {
+					t.Fatalf("other registry saw Authorization %q", h)
+				}
+			}
+		})
 	}
 }
 

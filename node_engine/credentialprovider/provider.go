@@ -12,7 +12,7 @@
 //     Registry or ACR run unchanged.
 //
 // Exit 0 with one auth entry is an answer. Exit 0 with no entry, a non-zero
-// exit, or no answer within ProviderTimeout fail the deployment: a job with
+// exit, or no answer within 30 seconds fail the deployment: a job with
 // an image_pull_secret never falls back to a host docker config or an
 // anonymous pull.
 //
@@ -47,12 +47,9 @@ const (
 	responseKind = "CredentialProviderResponse"
 )
 
-// ProviderTimeout bounds one provider run, including the time the provider
-// spends asking its server.
-const ProviderTimeout = 30 * time.Second
-
-// providerTimeout is ProviderTimeout; tests shorten it.
-var providerTimeout = ProviderTimeout
+// providerTimeout bounds one provider run, including the time the provider
+// spends asking its server. A var so tests can shorten it.
+var providerTimeout = 30 * time.Second
 
 const (
 	// maxResponseBytes caps what is kept of a provider's stdout. An answer
@@ -97,7 +94,6 @@ type Credential struct {
 	// Host is the registry host as written in image references.
 	Host          string
 	RegistryToken string
-	Repository    string
 	// ExpiresAt is when RegistryToken stops working; zero when unknown.
 	ExpiresAt time.Time
 	Username  string
@@ -230,7 +226,6 @@ func decodeResponse(apiVersion, image string, stdout []byte) (Credential, time.D
 			return Credential{}, 0, errors.New("the auth entry has an empty registryToken")
 		}
 		cred.RegistryToken = entry.RegistryToken
-		cred.Repository = entry.Repository
 		if entry.ExpiresAt != nil {
 			cred.ExpiresAt = *entry.ExpiresAt
 		}

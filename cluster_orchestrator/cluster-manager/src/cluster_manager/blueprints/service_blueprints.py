@@ -148,8 +148,10 @@ class SchedulingController(MethodView):
         # update network component
         network_notify_deployment(job)
 
-        # The root must know the worker before the node asks for its pull credential.
-        report_instance_placement(job_id, instance_number, node_id)
+        # The root must know the worker before the node asks for its pull credential. Jobs
+        # without a pull secret don't need that, so they skip the round trip.
+        if getattr(job, "image_pull_secret", None):
+            report_instance_placement(job_id, instance_number, node_id)
 
         # publish job
         mqtt_publish_edge_deploy(node_id, job, instance_number)

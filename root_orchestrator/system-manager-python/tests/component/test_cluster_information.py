@@ -227,7 +227,15 @@ def test_placement_from_another_cluster_is_refused(client, resource_abstractor, 
     assert "worker_id" not in resource_abstractor.jobs[job["_id"]]["instance_list"][0]
 
 
-@pytest.mark.parametrize("body", [{}, {"job_id": "x", "instance_number": "0", "worker_id": "w"}])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"job_id": "x", "instance_number": "0", "worker_id": "w"},
+        {"job_id": "x", "instance_number": True, "worker_id": "w"},
+        {"job_id": "x", "instance_number": 0, "worker_id": ""},
+    ],
+)
 def test_placement_malformed_body_returns_400(client, make_cluster, body):
     cluster = make_cluster()
 

@@ -73,7 +73,7 @@ func NewAuthorizer(cred credentialprovider.Credential, client *http.Client) dock
 	}
 	username, password := cred.Username, cred.Password
 	creds := func(h string) (string, string, error) {
-		if sameHost(h, host) {
+		if strings.EqualFold(h, host) {
 			return username, password, nil
 		}
 		return "", "", nil
@@ -103,8 +103,6 @@ func IsUnauthorized(err error) bool {
 	return strings.Contains(err.Error(), "401 Unauthorized")
 }
 
-func sameHost(a, b string) bool { return strings.EqualFold(a, b) }
-
 // tokenAuthorizer presents a registry token handed out by the provider. It
 // never starts a token flow: the provider's server has done the exchange,
 // and the only answer to a 401 is a new token from the provider.
@@ -114,7 +112,7 @@ type tokenAuthorizer struct {
 }
 
 func (a *tokenAuthorizer) Authorize(_ context.Context, req *http.Request) error {
-	if !sameHost(req.URL.Host, a.host) {
+	if !strings.EqualFold(req.URL.Host, a.host) {
 		// Go keeps Authorization on a redirect to a subdomain; the token
 		// is for the registry only.
 		req.Header.Del("Authorization")
@@ -129,7 +127,7 @@ func (a *tokenAuthorizer) AddResponses(_ context.Context, responses []*http.Resp
 	if n := len(responses); n > 0 && responses[n-1].Request != nil {
 		host = responses[n-1].Request.URL.Host
 	}
-	if !sameHost(host, a.host) {
+	if !strings.EqualFold(host, a.host) {
 		return fmt.Errorf("%s asks for authorization but the credential is for %s: %w", host, a.host, docker.ErrInvalidAuthorization)
 	}
 	return fmt.Errorf("%s: %w: %w", host, ErrTokenRefused, docker.ErrInvalidAuthorization)
@@ -146,7 +144,7 @@ type hostGuard struct {
 }
 
 func (g *hostGuard) Authorize(ctx context.Context, req *http.Request) error {
-	if !sameHost(req.URL.Host, g.host) {
+	if !strings.EqualFold(req.URL.Host, g.host) {
 		req.Header.Del("Authorization")
 	}
 	return g.next.Authorize(ctx, req)

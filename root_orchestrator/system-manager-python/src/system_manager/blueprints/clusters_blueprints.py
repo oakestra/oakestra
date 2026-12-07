@@ -1,3 +1,4 @@
+import jsonschema
 from flask import jsonify, request
 from flask.views import MethodView
 from flask_smorest import Blueprint, abort
@@ -144,7 +145,7 @@ placement_schema = {
     "properties": {
         "job_id": {"type": "string"},
         "instance_number": {"type": "integer"},
-        "worker_id": {"type": "string"},
+        "worker_id": {"type": "string", "minLength": 1},
     },
     "required": ["job_id", "instance_number", "worker_id"],
 }
@@ -156,13 +157,10 @@ class ClusterPlacementController(MethodView):
     def post(self, *args, **kwargs):
         """Learn the worker of a freshly scheduled instance before the next cluster report."""
         data = request.json
-        if not isinstance(data, dict) or not all(
-            isinstance(data.get(key), expected)
-            for key, expected in (("job_id", str), ("instance_number", int), ("worker_id", str))
-        ):
-            return abort(400, message="job_id, instance_number and worker_id are required")
-        if not data["worker_id"]:
-            return abort(400, message="worker_id must not be empty")
+        try:
+            jsonschema.validate(instance=data, schema=placement_schema)
+        except jsonschema.ValidationError as err:
+            return abort(400, message=f"invalid placement: {err.message}")
 
         if not record_instance_worker(
             kwargs["clusterid"], data["job_id"], data["instance_number"], data["worker_id"]

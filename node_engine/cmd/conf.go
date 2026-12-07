@@ -8,6 +8,7 @@ import (
 	"go_node_engine/logger"
 	"go_node_engine/model"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -678,18 +679,13 @@ func addCredentialProvider(provider config.ImageCredentialProvider) error {
 		return err
 	}
 
+	providers := clusterConf.ImageCredentialProviders
 	action := "added"
-	replaced := false
-	for i, p := range clusterConf.ImageCredentialProviders {
-		if p.Name == provider.Name {
-			clusterConf.ImageCredentialProviders[i] = provider
-			replaced = true
-			action = "updated"
-			break
-		}
-	}
-	if !replaced {
-		clusterConf.ImageCredentialProviders = append(clusterConf.ImageCredentialProviders, provider)
+	if i := slices.IndexFunc(providers, func(p config.ImageCredentialProvider) bool { return p.Name == provider.Name }); i >= 0 {
+		providers[i] = provider
+		action = "updated"
+	} else {
+		clusterConf.ImageCredentialProviders = append(providers, provider)
 	}
 	if err := config.Write(clusterConf); err != nil {
 		return err
@@ -704,22 +700,11 @@ func removeCredentialProvider(name string) error {
 		return err
 	}
 
-	filtered := clusterConf.ImageCredentialProviders[:0]
-	found := false
-	for _, p := range clusterConf.ImageCredentialProviders {
-		if p.Name == name {
-			found = true
-			continue
-		}
-		filtered = append(filtered, p)
-	}
-	if !found {
+	before := len(clusterConf.ImageCredentialProviders)
+	clusterConf.ImageCredentialProviders = slices.DeleteFunc(clusterConf.ImageCredentialProviders,
+		func(p config.ImageCredentialProvider) bool { return p.Name == name })
+	if len(clusterConf.ImageCredentialProviders) == before {
 		return fmt.Errorf("image credential provider %q not found in configuration", name)
-	}
-
-	clusterConf.ImageCredentialProviders = filtered
-	if len(filtered) == 0 {
-		clusterConf.ImageCredentialProviders = nil
 	}
 	if err := config.Write(clusterConf); err != nil {
 		return err

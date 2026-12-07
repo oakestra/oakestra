@@ -25,8 +25,9 @@ type Keyring struct {
 // keying by instance makes every new instance ask it, so its placement
 // check and audit row exist per instance. A cached answer is thus only
 // reused when the same instance pulls again (a restart or a retry).
+// The provider is left out of the key because the image decides it, and
+// changing the provider list builds a new Keyring anyway.
 type cacheKey struct {
-	provider   string
 	jobID      string
 	jobName    string
 	instance   int
@@ -96,9 +97,9 @@ func (k *Keyring) providerFor(image string) (config.ImageCredentialProvider, boo
 	return config.ImageCredentialProvider{}, false
 }
 
-func (k *Keyring) key(p config.ImageCredentialProvider, t Target) cacheKey {
+func keyFor(t Target) cacheKey {
 	return cacheKey{
-		provider: p.Name, jobID: t.JobID, jobName: t.JobName, instance: t.Instance,
+		jobID: t.JobID, jobName: t.JobName, instance: t.Instance,
 		image: t.Image, pullSecret: t.PullSecret,
 	}
 }
@@ -111,11 +112,13 @@ func (k *Keyring) Lookup(ctx context.Context, t Target) (Credential, error) {
 	if !ok {
 		return Credential{}, ErrNoProvider
 	}
-	key := k.key(p, t)
+	key := keyFor(t)
 
 	k.mu.Lock()
 	entry, hit := k.cache[key]
-	if hit && (!k.now().Before(entry.until) || entry.cred.Expired(k.now())) {
+	// until is capped at the token's expiry when stored, so this also
+	// covers an expired token.
+	if hit && !k.now().Before(entry.until) {
 		delete(k.cache, key)
 		hit = false
 	}
@@ -139,11 +142,20 @@ func (k *Keyring) Lookup(ctx context.Context, t Target) (Credential, error) {
 	}
 
 	if cacheFor > 0 {
-		until := k.now().Add(cacheFor)
+		now := k.now()
+		until := now.Add(cacheFor)
 		if !cred.ExpiresAt.IsZero() && cred.ExpiresAt.Before(until) {
 			until = cred.ExpiresAt
 		}
 		k.mu.Lock()
+		// Keys are per instance and nothing else removes them, so drop
+		// expired ones here or the map grows with every instance ever
+		// deployed. Cheap next to running the provider.
+		for old, e := range k.cache {
+			if !now.Before(e.until) {
+				delete(k.cache, old)
+			}
+		}
 		k.cache[key] = cacheEntry{cred: cred, until: until}
 		k.mu.Unlock()
 	}
@@ -152,12 +164,8 @@ func (k *Keyring) Lookup(ctx context.Context, t Target) (Credential, error) {
 
 // Forget drops the cached answer for t, if any.
 func (k *Keyring) Forget(t Target) {
-	p, ok := k.providerFor(t.Image)
-	if !ok {
-		return
-	}
 	k.mu.Lock()
-	delete(k.cache, k.key(p, t))
+	delete(k.cache, keyFor(t))
 	k.mu.Unlock()
 }
 
