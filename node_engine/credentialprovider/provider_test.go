@@ -46,15 +46,15 @@ func fakeProvider() int {
 	if d, err := time.ParseDuration(os.Getenv("FAKE_PROVIDER_SLEEP")); err == nil {
 		time.Sleep(d)
 	}
-	fmt.Fprint(os.Stdout, os.Getenv("FAKE_PROVIDER_STDOUT"))
-	fmt.Fprint(os.Stderr, os.Getenv("FAKE_PROVIDER_STDERR"))
+	_, _ = fmt.Fprint(os.Stdout, os.Getenv("FAKE_PROVIDER_STDOUT"))
+	_, _ = fmt.Fprint(os.Stderr, os.Getenv("FAKE_PROVIDER_STDERR"))
 	code, _ := strconv.Atoi(os.Getenv("FAKE_PROVIDER_EXIT"))
 	return code
 }
 
 // fakeProviderConfig points a provider entry at the test binary and sets
 // the variables the fake reads. It returns the file the request lands in.
-func fakeProviderConfig(t *testing.T, apiVersion, stdout, stderr string, exit int) (config.ImageCredentialProvider, string) {
+func fakeProviderConfig(t *testing.T, stdout, stderr string, exit int) (config.ImageCredentialProvider, string) {
 	t.Helper()
 	self, err := filepath.Abs(os.Args[0])
 	if err != nil {
@@ -72,7 +72,7 @@ func fakeProviderConfig(t *testing.T, apiVersion, stdout, stderr string, exit in
 		Name:        "fake",
 		Path:        self,
 		Args:        []string{"image-credential", "--state-dir", "/nonexistent"},
-		APIVersion:  apiVersion,
+		APIVersion:  OakestraAPIVersion,
 		MatchImages: []string{"registry.example.com"},
 	}, reqFile
 }
@@ -324,7 +324,7 @@ func TestCredentialFormatsRedacted(t *testing.T) {
 func TestRunProviderSuccess(t *testing.T) {
 	stdout := `{"apiVersion":"credentialprovider.oakestra.io/v1","kind":"CredentialProviderResponse","cacheKeyType":"Image","cacheDuration":"0s",
 		"auth":{"registry.example.com":{"registryToken":"tok","repository":"team/app"}}}`
-	p, reqFile := fakeProviderConfig(t, OakestraAPIVersion, stdout, "", 0)
+	p, reqFile := fakeProviderConfig(t, stdout, "", 0)
 	k, errs := NewKeyring([]config.ImageCredentialProvider{p})
 	if len(errs) != 0 {
 		t.Fatal(errs)
@@ -350,7 +350,7 @@ func TestRunProviderSuccess(t *testing.T) {
 }
 
 func TestRunProviderNonZeroExit(t *testing.T) {
-	p, _ := fakeProviderConfig(t, OakestraAPIVersion,
+	p, _ := fakeProviderConfig(t,
 		`{"auth":{"registry.example.com":{"registryToken":"leaked-token"}}}`,
 		"debug: starting\n\n  the server refused the request; the reason is in its audit log  \n\n", 1)
 	k, _ := NewKeyring([]config.ImageCredentialProvider{p})
@@ -369,7 +369,7 @@ func TestRunProviderNonZeroExit(t *testing.T) {
 }
 
 func TestRunProviderEmptyAuthFails(t *testing.T) {
-	p, _ := fakeProviderConfig(t, OakestraAPIVersion,
+	p, _ := fakeProviderConfig(t,
 		`{"apiVersion":"credentialprovider.oakestra.io/v1","kind":"CredentialProviderResponse","cacheKeyType":"Image","cacheDuration":"0s","auth":{}}`, "", 0)
 	k, _ := NewKeyring([]config.ImageCredentialProvider{p})
 
@@ -384,7 +384,7 @@ func TestRunProviderTimeout(t *testing.T) {
 	providerTimeout = 300 * time.Millisecond
 	t.Cleanup(func() { providerTimeout = old })
 
-	p, _ := fakeProviderConfig(t, OakestraAPIVersion, "{}", "", 0)
+	p, _ := fakeProviderConfig(t, "{}", "", 0)
 	t.Setenv("FAKE_PROVIDER_SLEEP", "10s")
 	k, _ := NewKeyring([]config.ImageCredentialProvider{p})
 

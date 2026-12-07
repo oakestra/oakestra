@@ -77,8 +77,10 @@ func (f *fakeRegistry) headers() []string {
 	return append([]string(nil), f.seen...)
 }
 
-func bearerOnly(token string) func(string) bool {
-	return func(h string) bool { return h == "Bearer "+token }
+const goodToken = "good-token"
+
+func bearerOnly() func(string) bool {
+	return func(h string) bool { return h == "Bearer "+goodToken }
 }
 
 func basicOnly(user, pass string) func(string) bool {
@@ -98,11 +100,11 @@ func hostOf(srv *httptest.Server) string {
 }
 
 func TestTokenResolverSendsTokenToItsRegistry(t *testing.T) {
-	reg := &fakeRegistry{authorized: bearerOnly("good-token"), challenge: `Bearer realm="https://auth.invalid/token",service="registry"`}
+	reg := &fakeRegistry{authorized: bearerOnly(), challenge: `Bearer realm="https://auth.invalid/token",service="registry"`}
 	srv := startTLS(t, reg)
 	host := hostOf(srv)
 
-	cred := credentialprovider.Credential{Host: host, RegistryToken: "good-token"}
+	cred := credentialprovider.Credential{Host: host, RegistryToken: goodToken}
 	resolver := NewResolver(cred, Options{Client: srv.Client()})
 	name, desc, err := resolver.Resolve(context.Background(), host+"/demo/api:1.0")
 	if err != nil {
@@ -114,7 +116,7 @@ func TestTokenResolverSendsTokenToItsRegistry(t *testing.T) {
 }
 
 func TestTokenResolverRefusedTokenIsUnauthorized(t *testing.T) {
-	reg := &fakeRegistry{authorized: bearerOnly("good-token"), challenge: `Bearer realm="https://auth.invalid/token",service="registry",error="invalid_token"`}
+	reg := &fakeRegistry{authorized: bearerOnly(), challenge: `Bearer realm="https://auth.invalid/token",service="registry",error="invalid_token"`}
 	srv := startTLS(t, reg)
 	host := hostOf(srv)
 
@@ -181,7 +183,7 @@ func credentialCases(host string) []struct {
 		authorized func(string) bool
 		challenge  string
 	}{
-		{"token", credentialprovider.Credential{Host: host, RegistryToken: "good-token"}, bearerOnly("good-token"), `Bearer realm="x"`},
+		{"token", credentialprovider.Credential{Host: host, RegistryToken: goodToken}, bearerOnly(), `Bearer realm="x"`},
 		{"password", credentialprovider.Credential{Host: host, Username: "robot", Password: "s3cret"}, basicOnly("robot", "s3cret"), `Basic realm="registry"`},
 	}
 }
@@ -252,12 +254,12 @@ func TestCredentialNotSentToAnotherRegistry(t *testing.T) {
 }
 
 func TestPlainHTTPResolver(t *testing.T) {
-	reg := &fakeRegistry{authorized: bearerOnly("good-token"), challenge: `Bearer realm="x"`}
+	reg := &fakeRegistry{authorized: bearerOnly(), challenge: `Bearer realm="x"`}
 	srv := httptest.NewServer(reg)
 	t.Cleanup(srv.Close)
 	host := hostOf(srv)
 
-	cred := credentialprovider.Credential{Host: host, RegistryToken: "good-token"}
+	cred := credentialprovider.Credential{Host: host, RegistryToken: goodToken}
 	if _, _, err := NewResolver(cred, Options{PlainHTTP: true}).Resolve(context.Background(), host+"/demo/api:1.0"); err != nil {
 		t.Fatalf("Resolve() over plain HTTP = %v", err)
 	}
@@ -265,7 +267,7 @@ func TestPlainHTTPResolver(t *testing.T) {
 		t.Fatalf("anonymous Resolve() = %v, want IsUnauthorized", err)
 	}
 	for _, h := range reg.headers() {
-		if h != "" && h != "Bearer good-token" {
+		if h != "" && h != "Bearer "+goodToken {
 			t.Fatalf("registry saw Authorization %q", h)
 		}
 	}
