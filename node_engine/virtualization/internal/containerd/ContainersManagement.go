@@ -250,7 +250,14 @@ func (r *ContainerRuntime) obtainImage(service model.Service) (ctd.Image, error)
 			logger.InfoLogger("Image %s was pulled with a credential and job %s has no image_pull_secret: asking the registry without one",
 				service.Image, service.Sname)
 		}
-		return r.pullImage(service, nil)
+		image, err := r.pullImage(service, nil)
+		if err != nil && present {
+			// Without this the operator only sees a 401 for an image that
+			// is right there on the node.
+			return nil, fmt.Errorf("image %s was pulled here with a credential and this job has no image_pull_secret, so it has to be pulled anonymously: %w",
+				service.Image, err)
+		}
+		return image, err
 	}
 
 	target := credentialprovider.Target{

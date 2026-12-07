@@ -93,7 +93,7 @@ goes to the registry when the image is already on the node, and images it pulls 
 `io.oakestra.pulled-with-credential`. A job without `image_pull_secret` never runs a labelled
 image from the local store: it pulls it anonymously, which only succeeds if the image is public.
 Jobs without `image_pull_secret` otherwise pull as before. Only the containerd runtime supports
-`image_pull_secret` so far.
+`image_pull_secret` so far; the unikernel and crosvm runtimes reject jobs that set it.
 
 ## How to configure additional OCI runtimes
 
