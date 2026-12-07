@@ -14,7 +14,7 @@ import (
 func scriptedKeyring(t *testing.T, answer func(call int) ([]byte, error)) (*Keyring, *int, *time.Time) {
 	t.Helper()
 	k, errs := NewKeyring([]config.ImageCredentialProvider{{
-		Name: "ocm", Path: "/usr/local/bin/ocm-csi", APIVersion: OakestraAPIVersion,
+		Name: "ocm", Path: "/usr/local/bin/ocm-agent", APIVersion: OakestraAPIVersion,
 		MatchImages: []string{"registry.example.com"},
 	}})
 	if len(errs) != 0 {

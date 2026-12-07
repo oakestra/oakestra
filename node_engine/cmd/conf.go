@@ -258,8 +258,8 @@ var (
 			" \"--\" is passed to it as arguments, so its own flags are not read as flags" +
 			" of this command. The provider is run before a job with an image_pull_secret" +
 			" pulls an image that one of the --match-image patterns covers.",
-		Example: "  NodeEngine config credential-provider add ocm /usr/local/bin/ocm-csi \\\n" +
-			"    --match-image registry.example.com -- image-credential --state-dir /etc/oakestra/secrets-csi",
+		Example: "  NodeEngine config credential-provider add ocm /usr/local/bin/ocm-agent \\\n" +
+			"    --match-image registry.example.com -- image-credential --state-dir /etc/oakestra/credentials-manager",
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return addCredentialProvider(config.ImageCredentialProvider{

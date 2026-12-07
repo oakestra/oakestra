@@ -56,8 +56,8 @@ pulls with the credential it answers. Providers are listed in `/etc/oakestra/con
 "image_credential_providers": [
   {
     "name": "ocm",
-    "path": "/usr/local/bin/ocm-csi",
-    "args": ["image-credential", "--state-dir", "/etc/oakestra/secrets-csi"],
+    "path": "/usr/local/bin/ocm-agent",
+    "args": ["image-credential", "--state-dir", "/etc/oakestra/credentials-manager"],
     "apiVersion": "credentialprovider.oakestra.io/v1",
     "matchImages": ["registry.example.com", "*.registry.example.com:5000/team"]
   }
@@ -70,9 +70,9 @@ flags are not read as NodeEngine flags. For the
 [Oakestra Credentials Manager](https://github.com/robertjndw/oakestra-credentials-manager) provider:
 
 ```sh
-sudo NodeEngine config credential-provider add ocm /usr/local/bin/ocm-csi \
+sudo NodeEngine config credential-provider add ocm /usr/local/bin/ocm-agent \
   --match-image registry.example.com \
-  -- image-credential --state-dir /etc/oakestra/secrets-csi
+  -- image-credential --state-dir /etc/oakestra/credentials-manager
 ```
 
 - `--match-image` (repeatable, required) uses the kubelet's rules: globs per dot-separated part

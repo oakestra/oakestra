@@ -18,7 +18,7 @@ import (
 )
 
 // The test binary doubles as a fake provider: run with
-// FAKE_PROVIDER=1 it reads stdin to EOF like ocm-csi does, records it and
+// FAKE_PROVIDER=1 it reads stdin to EOF like ocm-agent does, records it and
 // answers as the FAKE_PROVIDER_* variables say.
 func TestMain(m *testing.M) {
 	if os.Getenv("FAKE_PROVIDER") == "1" {
@@ -441,7 +441,7 @@ func TestCappedBuffer(t *testing.T) {
 
 func TestValidateProvider(t *testing.T) {
 	good := config.ImageCredentialProvider{
-		Name: "ocm", Path: "/usr/local/bin/ocm-csi", APIVersion: OakestraAPIVersion,
+		Name: "ocm", Path: "/usr/local/bin/ocm-agent", APIVersion: OakestraAPIVersion,
 		MatchImages: []string{"registry.example.com"},
 	}
 	if err := ValidateProvider(good); err != nil {
@@ -449,7 +449,7 @@ func TestValidateProvider(t *testing.T) {
 	}
 	bad := map[string]func(*config.ImageCredentialProvider){
 		"no name":       func(p *config.ImageCredentialProvider) { p.Name = "" },
-		"relative path": func(p *config.ImageCredentialProvider) { p.Path = "ocm-csi" },
+		"relative path": func(p *config.ImageCredentialProvider) { p.Path = "ocm-agent" },
 		"apiVersion":    func(p *config.ImageCredentialProvider) { p.APIVersion = "credentialprovider.kubelet.k8s.io/v1beta1" },
 		"no patterns":   func(p *config.ImageCredentialProvider) { p.MatchImages = nil },
 		"bad pattern":   func(p *config.ImageCredentialProvider) { p.MatchImages = []string{"a[.b"} },

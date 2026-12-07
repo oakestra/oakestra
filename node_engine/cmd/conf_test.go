@@ -23,13 +23,13 @@ func parseAddCredentialProvider(t *testing.T, args ...string) ([]string, error) 
 
 func TestAddCredentialProviderArgsAfterDashDash(t *testing.T) {
 	args, err := parseAddCredentialProvider(t,
-		"ocm", "/usr/local/bin/ocm-csi",
+		"ocm", "/usr/local/bin/ocm-agent",
 		"--match-image", "registry.example.com", "-m", "*.example.com:5000",
-		"--", "image-credential", "--state-dir", "/etc/oakestra/secrets-csi", "-m", "x")
+		"--", "image-credential", "--state-dir", "/etc/oakestra/credentials-manager", "-m", "x")
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	want := []string{"ocm", "/usr/local/bin/ocm-csi", "image-credential", "--state-dir", "/etc/oakestra/secrets-csi", "-m", "x"}
+	want := []string{"ocm", "/usr/local/bin/ocm-agent", "image-credential", "--state-dir", "/etc/oakestra/credentials-manager", "-m", "x"}
 	if !reflect.DeepEqual(args, want) {
 		t.Fatalf("args = %q, want %q", args, want)
 	}
@@ -44,7 +44,7 @@ func TestAddCredentialProviderArgsAfterDashDash(t *testing.T) {
 func TestAddCredentialProviderUnknownFlagWithoutDashDash(t *testing.T) {
 	// A provider flag before "--" is refused instead of silently changing
 	// what is stored.
-	if _, err := parseAddCredentialProvider(t, "ocm", "/usr/local/bin/ocm-csi", "-m", "r.example.com", "image-credential", "--state-dir", "/x"); err == nil {
+	if _, err := parseAddCredentialProvider(t, "ocm", "/usr/local/bin/ocm-agent", "-m", "r.example.com", "image-credential", "--state-dir", "/x"); err == nil {
 		t.Fatal("parse succeeded, want an unknown flag error")
 	}
 }

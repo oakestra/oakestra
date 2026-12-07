@@ -186,8 +186,8 @@ func TestImageCredentialProvidersRoundTrip(t *testing.T) {
 	cfg.ImageCredentialProviders = []ImageCredentialProvider{
 		{
 			Name:        "ocm",
-			Path:        "/usr/local/bin/ocm-csi",
-			Args:        []string{"image-credential", "--state-dir", "/etc/oakestra/secrets-csi"},
+			Path:        "/usr/local/bin/ocm-agent",
+			Args:        []string{"image-credential", "--state-dir", "/etc/oakestra/credentials-manager"},
 			APIVersion:  "credentialprovider.oakestra.io/v1",
 			MatchImages: []string{"registry.example.com", "*.registry.example.com:5000/team"},
 		},

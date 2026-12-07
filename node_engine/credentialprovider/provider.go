@@ -4,7 +4,7 @@
 // Two request formats are supported, chosen by a provider's apiVersion:
 //
 //   - credentialprovider.oakestra.io/v1 (the Oakestra Credentials Manager's
-//     ocm-csi image-credential) sends the image together with the job
+//     ocm-agent image-credential) sends the image together with the job
 //     instance and the worker it runs on, because the server authorizes the
 //     job, not the image, and may answer with a short-lived registry token.
 //   - credentialprovider.kubelet.k8s.io/v1 sends only the image and accepts
