@@ -24,7 +24,7 @@ func (installed installation) missingPackages() []string {
 }
 
 func installPackages(ctx context.Context, logger *slog.Logger, autoConfirm bool, packages []string, enableEngine bool) (bool, error) {
-	steps, err := installSteps(packages)
+	steps, err := installSteps(packages, autoConfirm)
 	if err != nil {
 		return false, err
 	}
@@ -37,7 +37,7 @@ func installPackages(ctx context.Context, logger *slog.Logger, autoConfirm bool,
 	return plan.Execute(ctx, logger, autoConfirm)
 }
 
-func installSteps(packages []string) ([]enact.Step, error) {
+func installSteps(packages []string, autoConfirm bool) ([]enact.Step, error) {
 	distribution, err := pkgmanager.Detect()
 	if err != nil {
 		return nil, err
@@ -45,11 +45,11 @@ func installSteps(packages []string) ([]enact.Step, error) {
 
 	switch distribution.OS {
 	case pkgmanager.Debian:
-		return aptInstallSteps("debian", distribution.Codename, packages)
+		return aptInstallSteps("debian", distribution.Codename, packages, autoConfirm)
 	case pkgmanager.Ubuntu:
-		return aptInstallSteps("ubuntu", distribution.Codename, packages)
+		return aptInstallSteps("ubuntu", distribution.Codename, packages, autoConfirm)
 	case pkgmanager.Fedora:
-		return fedoraInstallSteps(packages), nil
+		return fedoraInstallSteps(packages, autoConfirm), nil
 	default:
 		return nil, fmt.Errorf("automatic Docker installation is unsupported on this distribution. Install %s manually", strings.Join(packages, ", "))
 	}

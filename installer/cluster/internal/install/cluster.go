@@ -26,6 +26,7 @@ type Options struct {
 	ClusterAddr string
 	Name        string
 	Location    string
+	Overrides   []string
 }
 
 // Installer holds the logger and confirmation mode for a Cluster Orchestrator installation.
@@ -58,6 +59,17 @@ func (i *Installer) Run(ctx context.Context, options Options) (err error) {
 	}
 
 	version := options.Version
+	archive, err := compose.DownloadProjectArchive(ctx, i.logger, version, projectName)
+	if err != nil {
+		return err
+	}
+	defer archive.Remove(i.logger)
+
+	overrides, err := archive.SelectOverrides(ctx, options.Overrides, i.autoConfirm)
+	if err != nil {
+		return err
+	}
+
 	if !i.autoConfirm {
 		confirmed, err := prompt.Confirm(ctx, fmt.Sprintf("Install the Oakestra cluster orchestrator %s and enable %s?", version, unitName))
 		if err != nil || !confirmed {
@@ -80,11 +92,12 @@ func (i *Installer) Run(ctx context.Context, options Options) (err error) {
 
 	prometheusFiles := compose.ProjectTarTarget(projectName, projectDir, `prometheus/.+`)
 	prometheusFiles.Optional = true
-	if err := compose.StageProjectFiles(ctx, i.logger, staged, version, projectName, projectDir,
+	composeFiles, err := archive.StageFiles(ctx, staged, projectDir, overrides,
 		compose.ProjectTarTarget(projectName, projectDir, `mosquitto/mosquitto\.conf`),
 		compose.ProjectTarTarget(projectName, projectDir, `prometheus/prometheus\.yml`),
 		prometheusFiles,
-	); err != nil {
+	)
+	if err != nil {
 		return err
 	}
 
@@ -97,7 +110,7 @@ func (i *Installer) Run(ctx context.Context, options Options) (err error) {
 	if err := compose.StageEnvironment(ctx, staged, projectDir, projectName, env); err != nil {
 		return err
 	}
-	if err := compose.StageUnit(ctx, staged, unitPath, "Oakestra cluster orchestrator (Docker Compose)", dockerPath, projectDir); err != nil {
+	if err := compose.StageUnit(ctx, staged, unitPath, "Oakestra cluster orchestrator (Docker Compose)", dockerPath, projectDir, composeFiles); err != nil {
 		return err
 	}
 

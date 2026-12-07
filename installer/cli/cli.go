@@ -65,6 +65,7 @@ func Execute(ctx context.Context) error {
 		}),
 	}
 	rootCommand.Flags().StringVar(&rootOptions.RootAddr, "root-addr", "", "Advertised Root Orchestrator IPv4 address or hostname (required with --yes)")
+	rootCommand.Flags().StringArrayVar(&rootOptions.Overrides, "override", nil, "Compose override filename from the selected release (repeatable)")
 
 	var clusterOptions cluster.Options
 	clusterCommand := &cobra.Command{
@@ -80,6 +81,7 @@ func Execute(ctx context.Context) error {
 	clusterCommand.Flags().StringVar(&clusterOptions.ClusterAddr, "cluster-addr", "", "Advertised Cluster Orchestrator IPv4 address or hostname (required with --yes)")
 	clusterCommand.Flags().StringVar(&clusterOptions.Name, "name", "", "Cluster name (required with --yes)")
 	clusterCommand.Flags().StringVar(&clusterOptions.Location, "location", "", "Cluster location name or latitude,longitude,radius (required with --yes)")
+	clusterCommand.Flags().StringArrayVar(&clusterOptions.Overrides, "override", nil, "Compose override filename from the selected release (repeatable)")
 
 	var workerOptions worker.Options
 	workerCommand := &cobra.Command{
@@ -93,6 +95,42 @@ func Execute(ctx context.Context) error {
 	}
 	workerCommand.Flags().StringVar(&workerOptions.ClusterAddr, "cluster-addr", "", "Cluster Orchestrator host or HTTP(S) URL (required with --yes)")
 
-	command.AddCommand(rootCommand, clusterCommand, workerCommand)
+	var rootDevOverrides, clusterDevOverrides []string
+	devCommand := &cobra.Command{
+		Use:   "dev [version]",
+		Short: "Install a development setup of Oakestra on a single node: root orchestrator, cluster orchestrator, and worker",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: runInstall(func(ctx context.Context, version string) error {
+			rootDevOptions := root.Options{
+				Version:   version,
+				RootAddr:  "127.0.0.1",
+				Overrides: rootDevOverrides,
+			}
+			clusterDevOptions := cluster.Options{
+				Version:     version,
+				RootAddr:    "127.0.0.1",
+				ClusterAddr: "127.0.0.1",
+				Name:        "development",
+				Location:    "48.1489,11.5681,1000",
+				Overrides:   clusterDevOverrides,
+			}
+			workerDevOptions := worker.Options{
+				Version:     version,
+				ClusterAddr: "127.0.0.1",
+			}
+
+			if err := root.Install(ctx, logger, rootDevOptions, autoConfirm); err != nil {
+				return err
+			}
+			if err := cluster.Install(ctx, logger, clusterDevOptions, autoConfirm); err != nil {
+				return err
+			}
+			return worker.Install(ctx, logger, workerDevOptions, autoConfirm)
+		}),
+	}
+	devCommand.Flags().StringArrayVar(&rootDevOverrides, "root-override", nil, "Root Compose override filename from the selected release (repeatable)")
+	devCommand.Flags().StringArrayVar(&clusterDevOverrides, "cluster-override", nil, "Cluster Compose override filename from the selected release (repeatable)")
+
+	command.AddCommand(rootCommand, clusterCommand, workerCommand, devCommand)
 	return command.ExecuteContext(ctx)
 }

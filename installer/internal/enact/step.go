@@ -15,8 +15,9 @@ type Step interface {
 
 // CommandStep runs an external system command.
 type CommandStep struct {
-	Command string
-	Args    []string
+	Command     string
+	Args        []string
+	Interactive bool
 }
 
 func (c CommandStep) Description() string {
@@ -24,6 +25,9 @@ func (c CommandStep) Description() string {
 }
 
 func (c CommandStep) Run(ctx context.Context) error {
+	if c.Interactive {
+		return command.RunInteractive(ctx, c.Command, c.Args...)
+	}
 	return command.RunForwarded(ctx, c.Command, c.Args...)
 }
 

@@ -17,7 +17,7 @@ import (
 
 var aptIdentifier = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 
-func aptInstallSteps(id, codename string, packages []string) ([]enact.Step, error) {
+func aptInstallSteps(id, codename string, packages []string, autoConfirm bool) ([]enact.Step, error) {
 	if !aptIdentifier.MatchString(codename) {
 		return nil, errors.New("unable to determine the APT suite from /etc/os-release")
 	}
@@ -32,7 +32,7 @@ func aptInstallSteps(id, codename string, packages []string) ([]enact.Step, erro
 	if !configured {
 		steps = append(steps,
 			enact.CommandStep{Command: "apt-get", Args: []string{"update"}},
-			enact.CommandStep{Command: "apt-get", Args: []string{"install", "-y", "--no-remove", "ca-certificates"}},
+			aptInstallStep(autoConfirm, "ca-certificates"),
 			enact.FuncStep{
 				Name: "Configure the official Docker APT repository",
 				Fn: func(ctx context.Context) error {
@@ -44,8 +44,17 @@ func aptInstallSteps(id, codename string, packages []string) ([]enact.Step, erro
 
 	return append(steps,
 		enact.CommandStep{Command: "apt-get", Args: []string{"update"}},
-		enact.CommandStep{Command: "apt-get", Args: append([]string{"install", "-y", "--no-remove"}, packages...)},
+		aptInstallStep(autoConfirm, packages...),
 	), nil
+}
+
+func aptInstallStep(autoConfirm bool, packages ...string) enact.CommandStep {
+	args := []string{"install", "-y", "--no-remove"}
+	if autoConfirm {
+		// Keep existing conffiles such as containerd's config.toml when dpkg has no default.
+		args = append(args, "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold")
+	}
+	return enact.CommandStep{Command: "apt-get", Args: append(args, packages...), Interactive: !autoConfirm}
 }
 
 func configureAPT(ctx context.Context, repoURL, codename string) (err error) {

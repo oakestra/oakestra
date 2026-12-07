@@ -11,10 +11,10 @@ import (
 	"github.com/oakestra/oakestra/installer/internal/progress"
 )
 
-func fedoraInstallSteps(packages []string) []enact.Step {
+func fedoraInstallSteps(packages []string, autoConfirm bool) []enact.Step {
 	return []enact.Step{
 		enact.FuncStep{Name: "Configure the official Docker RPM repository if needed", Fn: configureFedora},
-		enact.CommandStep{Command: "dnf", Args: append([]string{"install", "-y"}, packages...)},
+		enact.CommandStep{Command: "dnf", Args: append([]string{"install", "-y"}, packages...), Interactive: !autoConfirm},
 	}
 }
 

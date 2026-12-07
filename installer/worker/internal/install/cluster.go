@@ -1,6 +1,7 @@
 package install
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -211,29 +212,21 @@ func promptDirectCluster(ctx context.Context) (clusterProbe, error) {
 }
 
 func promptRootAddress(ctx context.Context) (*url.URL, error) {
-	localRoot := &url.URL{Scheme: "http", Host: net.JoinHostPort("localhost", strconv.Itoa(defaultRootPort))}
-	localCtx, cancel := context.WithTimeout(ctx, clusterProbeTimeout)
-	_, err := listActiveClusters(localCtx, localRoot)
-	cancel()
-
+	defaultAddress := fmt.Sprintf("http://localhost:%d", defaultRootPort)
 	var address string
-	if err == nil {
-		address = localRoot.String()
-	}
-
 	form := huh.NewForm(huh.NewGroup(huh.NewInput().
 		Title("Root Orchestrator address").
-		Placeholder("root.example.org").
+		Placeholder(defaultAddress).
 		Value(&address).
 		Validate(func(value string) error {
-			_, err := parseOrchestratorURL(value, defaultRootPort)
+			_, err := parseOrchestratorURL(cmp.Or(strings.TrimSpace(value), defaultAddress), defaultRootPort)
 			return err
 		})))
 	if err := prompt.RunForm(ctx, form); err != nil {
 		return nil, err
 	}
 
-	return parseOrchestratorURL(address, defaultRootPort)
+	return parseOrchestratorURL(cmp.Or(strings.TrimSpace(address), defaultAddress), defaultRootPort)
 }
 
 func (i *Installer) discoverClusterViaRoot(ctx context.Context) (clusterProbe, error) {
@@ -242,6 +235,7 @@ func (i *Installer) discoverClusterViaRoot(ctx context.Context) (clusterProbe, e
 		return clusterProbe{}, err
 	}
 
+	i.logger.InfoContext(ctx, "Fetching active clusters", "root", rootURL.String())
 	clusters, err := listActiveClusters(ctx, rootURL)
 	if err != nil {
 		return clusterProbe{}, err
@@ -314,12 +308,15 @@ func (i *Installer) configureCluster(ctx context.Context, selected *clusterProbe
 }
 
 func listActiveClusters(ctx context.Context, rootURL *url.URL) ([]activeCluster, error) {
-	data, err := download.GetBytes(ctx, rootURL.JoinPath("api/clusters/active").String())
+	ctx, cancel := context.WithTimeout(ctx, clusterProbeTimeout)
+	defer cancel()
+	endpoint := rootURL.JoinPath("api/clusters/active").String()
+	data, err := download.GetBytes(ctx, endpoint)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			err = ctxErr
 		}
-		return nil, fmt.Errorf("list active clusters: %w", err)
+		return nil, fmt.Errorf("list active clusters at %s: %w", endpoint, err)
 	}
 
 	var clusters []activeCluster

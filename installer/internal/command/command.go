@@ -9,7 +9,16 @@ import (
 )
 
 func RunForwarded(ctx context.Context, name string, args ...string) error {
+	return runForwarded(ctx, nil, name, args...)
+}
+
+func RunInteractive(ctx context.Context, name string, args ...string) error {
+	return runForwarded(ctx, os.Stdin, name, args...)
+}
+
+func runForwarded(ctx context.Context, input io.Reader, name string, args ...string) error {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = input
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 

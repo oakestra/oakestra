@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"regexp"
 
@@ -14,6 +15,19 @@ import (
 )
 
 var oakestraImage = regexp.MustCompile(`(?m)(ghcr\.io/oakestra/[a-zA-Z0-9/_.-]+):latest(["']?[ \t]*(?:#[^\r\n]*)?\r?$)`)
+
+const (
+	baseComposeFile     = "docker-compose.yml"
+	releaseImagesFile   = "override-images-only.yml"
+	pinnedImagesFile    = "docker-compose.override.yml"
+	overrideNamePattern = `override-[a-zA-Z0-9_-]+\.ya?ml`
+)
+
+type ProjectArchive struct {
+	path    string
+	version string
+	repoDir string
+}
 
 // ProjectTarTarget matches a relative path pattern inside repoDir and preserves the matched path under projectDir.
 func ProjectTarTarget(repoDir, projectDir, pathPattern string) iotools.RegexpTarTarget {
@@ -27,38 +41,71 @@ func ProjectTarTarget(repoDir, projectDir, pathPattern string) iotools.RegexpTar
 	}
 }
 
-// StageProjectFiles prepares the Compose files and supporting configuration from an Oakestra release.
-// The first matching target owns each archive file, with standard targets evaluated before extras.
-func StageProjectFiles(ctx context.Context, logger *slog.Logger, staged *iotools.StagedFiles, version, repoDir, projectDir string, extraTarTargets ...iotools.TarTarget) error {
+// DownloadProjectArchive downloads the tagged project and extracts its overrides for selection.
+func DownloadProjectArchive(ctx context.Context, logger *slog.Logger, version, repoDir string) (_ *ProjectArchive, err error) {
 	tempDir, err := iotools.CreateLargeTempDir("compose")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer iotools.RemoveAllOrWarn(logger, tempDir)
+	defer func() {
+		if err != nil {
+			iotools.RemoveAllOrWarn(logger, tempDir)
+		}
+	}()
 
+	// TODO: Publish a Compose release archive instead of downloading the source archive for the tag.
 	archivePath := filepath.Join(tempDir, "oakestra.tar.gz")
 	archiveURL := "https://github.com/oakestra/oakestra/archive/refs/tags/" + version + ".tar.gz"
 	if err := download.GetFile(ctx, archiveURL, archivePath, 0o644, progress.Track(filepath.Base(archivePath))); err != nil {
-		return fmt.Errorf("download Oakestra release %s: %w", version, err)
+		return nil, fmt.Errorf("download Oakestra release %s: %w", version, err)
 	}
 
+	// TODO: Give the release archive an overrides subdirectory for the Compose overrides.
+	imagesFile := ProjectTarTarget(repoDir, tempDir, regexp.QuoteMeta(releaseImagesFile))
+	overrideFiles := ProjectTarTarget(repoDir, tempDir, overrideNamePattern)
+	overrideFiles.Optional = true
+	if err := iotools.ExtractTarGzip(ctx, archivePath, imagesFile, overrideFiles); err != nil {
+		return nil, err
+	}
+
+	return &ProjectArchive{path: archivePath, version: version, repoDir: repoDir}, nil
+}
+
+func (a *ProjectArchive) Remove(logger *slog.Logger) {
+	iotools.RemoveAllOrWarn(logger, filepath.Dir(a.path))
+}
+
+// StageFiles prepares the Compose files and returns their filenames in merge order.
+// The first matching tar target owns each file, with standard targets evaluated before extras.
+func (a *ProjectArchive) StageFiles(ctx context.Context, staged *iotools.StagedFiles, projectDir string, overrides []string, extraTarTargets ...iotools.TarTarget) ([]string, error) {
 	targets := []iotools.TarTarget{
-		ProjectTarTarget(repoDir, projectDir, `docker-compose\.yml`),
-		ProjectTarTarget(repoDir, projectDir, `config/(?:alerts/|dashboards/)?[a-zA-Z0-9_-]+\.(?:yml|yaml|alloy|json)`),
+		ProjectTarTarget(a.repoDir, projectDir, regexp.QuoteMeta(baseComposeFile)),
+		ProjectTarTarget(a.repoDir, projectDir, `config/(?:alerts/|dashboards/)?[a-zA-Z0-9_-]+\.(?:yml|yaml|alloy|json)`),
 	}
 	targets = append(targets, extraTarTargets...)
 
-	if err := staged.StageTarGzip(ctx, archivePath, targets...); err != nil {
-		return err
+	if err := staged.StageTarGzip(ctx, a.path, targets...); err != nil {
+		return nil, err
 	}
 
-	overrideURL := "https://raw.githubusercontent.com/oakestra/oakestra/refs/tags/" + version + "/" + repoDir + "/override-images-only.yml"
-	override, err := download.GetBytes(ctx, overrideURL)
+	overrideDir := filepath.Dir(a.path)
+	images, err := os.ReadFile(filepath.Join(overrideDir, releaseImagesFile))
 	if err != nil {
-		return fmt.Errorf("download Compose image override for %s: %w", repoDir, err)
+		return nil, fmt.Errorf("read Compose image override for %s: %w", a.repoDir, err)
+	}
+	pinned := oakestraImage.ReplaceAll(images, []byte("${1}:"+a.version+"${2}"))
+	if err := staged.Prepare(ctx, filepath.Join(projectDir, pinnedImagesFile), 0o644, bytes.NewReader(pinned)); err != nil {
+		return nil, err
 	}
 
-	pinned := oakestraImage.ReplaceAll(override, []byte("${1}:"+version+"${2}"))
-	overridePath := filepath.Join(projectDir, "docker-compose.override.yml")
-	return staged.Prepare(ctx, overridePath, 0o644, bytes.NewReader(pinned))
+	for _, name := range overrides {
+		content, err := os.ReadFile(filepath.Join(overrideDir, name))
+		if err != nil {
+			return nil, fmt.Errorf("read Compose override %q: %w", name, err)
+		}
+		if err := staged.Prepare(ctx, filepath.Join(projectDir, name), 0o644, bytes.NewReader(content)); err != nil {
+			return nil, err
+		}
+	}
+	return append([]string{baseComposeFile, pinnedImagesFile}, overrides...), nil
 }
