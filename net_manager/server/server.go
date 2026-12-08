@@ -232,11 +232,13 @@ func registerP2P(req registerRequest) {
 	}
 	registry := p2p.NewRegistry()
 	membership, err := p2p.StartMembership(p2p.MembershipConfig{
-		NodeUUID:   req.ClientID,
-		BindAddr:   "",
-		GossipPort: req.GossipPort,
-		SecretKey:  p2p.DeriveGossipKey(req.GossipKey),
-		Seeds:      req.Seeds,
+		NodeUUID: req.ClientID,
+		BindAddr: "",
+		// the address register settled on: configured, or the one on the default route
+		AdvertiseAddr: model.NetConfig.NodePublicAddress,
+		GossipPort:    req.GossipPort,
+		SecretKey:     p2p.DeriveGossipKey(req.GossipKey),
+		Seeds:         req.Seeds,
 		// Membership events are forwarded to the paired NodeEngine, which owns
 		// failover rescheduling and PENDING retry.
 		OnNodeLeave: func(nodeUUID string, lost []p2p.RegistryEntry) {

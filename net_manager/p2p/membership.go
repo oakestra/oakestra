@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"time"
 
 	"github.com/hashicorp/memberlist"
@@ -13,9 +14,14 @@ import (
 
 // MembershipConfig configures the SWIM gossip layer.
 type MembershipConfig struct {
-	NodeUUID   string
-	BindAddr   string // "" -> 0.0.0.0
-	GossipPort int    // default 50104
+	NodeUUID string
+	BindAddr string // "" -> 0.0.0.0
+	// AdvertiseAddr is the IP other members use to reach this node, for gossip and for
+	// every other port the node serves. Empty lets memberlist pick, and it only picks a
+	// private address: on a host whose main interface has a public IP it settles on a
+	// local bridge such as docker0, which no other node can reach.
+	AdvertiseAddr string
+	GossipPort    int // default 50104
 	// SecretKey is the gossip PSK (16/24/32 bytes). Encrypts + authenticates all gossip;
 	// nodes without it cannot join. nil disables encryption (dev/test only).
 	SecretKey []byte
@@ -63,6 +69,9 @@ func StartMembership(cfg MembershipConfig, reg *Registry) (*Membership, error) {
 	mlCfg.Name = cfg.NodeUUID
 	if cfg.BindAddr != "" {
 		mlCfg.BindAddr = cfg.BindAddr
+	}
+	if ip := net.ParseIP(cfg.AdvertiseAddr); ip != nil && !ip.IsUnspecified() {
+		mlCfg.AdvertiseAddr = ip.String()
 	}
 	mlCfg.BindPort = cfg.GossipPort
 	mlCfg.AdvertisePort = cfg.GossipPort

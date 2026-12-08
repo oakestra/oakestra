@@ -258,3 +258,21 @@ func TestRegistryEntryVisibilityReachesTheTable(t *testing.T) {
 		t.Errorf("visibility not carried over: %+v", got)
 	}
 }
+
+// TestMembersAdvertiseTheConfiguredAddress checks that a node is listed under the
+// address it was given, also when that address is public: left to itself memberlist
+// would only pick a private one.
+func TestMembersAdvertiseTheConfiguredAddress(t *testing.T) {
+	m, err := StartMembership(MembershipConfig{
+		NodeUUID: "nodeA", BindAddr: "127.0.0.1", AdvertiseAddr: "203.0.113.7", GossipPort: 57415,
+	}, NewRegistry())
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer m.Shutdown()
+
+	members := m.Members()
+	if len(members) != 1 || members[0].Addr != "203.0.113.7:57415" {
+		t.Fatalf("members = %+v; want nodeA at 203.0.113.7:57415", members)
+	}
+}
