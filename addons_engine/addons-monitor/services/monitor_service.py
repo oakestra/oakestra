@@ -20,6 +20,17 @@ ADDONS_SERVICE_NAME_LABEL = os.environ.get("ADDONS_SERVICE_NAME_LABEL") or "oak.
 ORCHESTRATION_PLANE = os.environ.get("ORCHESTRATION_PLANE") or "root"
 DEFAULT_PROJECT_NAME = os.environ.get("DEFAULT_PROJECT_NAME") or "root_orchestrator"
 
+# Every addon container is told where it was installed in this variable: "root",
+# "cluster", or "p2p" (set by the node engine in a p2p network). An addon that runs in
+# more than one of them reads it to pick how it talks to Oakestra.
+ADDON_PLANE_ENV = "ORCHESTRATION_PLANE"
+
+
+def with_plane(environment):
+    """Returns the environment of an addon service with the plane it runs at. The plane
+    is a fact about the installation, so it wins over a value in the definition."""
+    return {**(environment or {}), ADDON_PLANE_ENV: ORCHESTRATION_PLANE}
+
 
 # TODO(ME): DUPLICATED CODE
 class AddonStatusEnum(Enum):
@@ -196,6 +207,7 @@ class AddonsMonitor:
         for service in services_to_run:
             service["labels"][ADDONS_ID_LABEL] = addon_id
             service["labels"][ADDONS_SERVICE_NAME_LABEL] = service["service_name"]
+            service["environment"] = with_plane(service.get("environment"))
 
             service["networks"] = service.get("networks", [])
             if not service["networks"]:

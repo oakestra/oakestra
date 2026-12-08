@@ -20,6 +20,8 @@ const capacityPeerTimeout = 5 * time.Second
 // evaluateBid decides on, plus how many services it already hosts.
 type Capacity struct {
 	NodeUUID      string   `json:"node_uuid"`
+	Hostname      string   `json:"hostname,omitempty"`
+	Arch          string   `json:"arch,omitempty"`
 	Runtimes      []string `json:"runtimes"`
 	Vcpus         int      `json:"vcpus"`
 	CpuPct        float64  `json:"cpu_pct"`
@@ -28,8 +30,10 @@ type Capacity struct {
 	FreeMemMB     float64  `json:"free_mem_mb"`
 	Vgpus         int      `json:"vgpus"`
 	GpuPct        float64  `json:"gpu_pct"`
-	CSIDrivers    []string `json:"csi_drivers"`
-	Services      int      `json:"services"`
+	// VramMB is the GPU memory of the node in total; 0 when the GPUs share the host's.
+	VramMB     float64  `json:"vram_mb,omitempty"`
+	CSIDrivers []string `json:"csi_drivers"`
+	Services   int      `json:"services"`
 	// Bid is this node's answer to the hypothetical job in the query, if one was given.
 	Bid *BidResponse `json:"bid,omitempty"`
 }
@@ -57,6 +61,9 @@ func (c *Controller) localCapacity(req *BidRequest) Capacity {
 	node := model.GetNodeInfo()
 	capacity := Capacity{
 		NodeUUID:      c.NodeUUID,
+		Hostname:      node.Host,
+		Arch:          node.CpuArch,
+		VramMB:        node.GpuTotMem,
 		Runtimes:      make([]string, 0, len(node.Technology)),
 		Vcpus:         node.CpuCores,
 		CpuPct:        node.CpuUsage,

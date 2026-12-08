@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -269,5 +271,35 @@ func TestRuntimeErrorOfAFailedInstanceIsReported(t *testing.T) {
 	svc = c.buildServices(true)[0]
 	if svc.Status != "RUNNING" || svc.StatusDetail != "" || svc.InstanceList[0].StatusDetail != "" {
 		t.Errorf("startup progress must not be reported as a reason: %+v", svc)
+	}
+}
+
+// A custody record is removed whatever its file is called: one left by an earlier
+// version, under the name it used, must not survive a delete and keep the service
+// listed.
+func TestDeleteRemovesACustodyRecordUnderAnyFileName(t *testing.T) {
+	c, _, _ := newSingleNodeMesh(t)
+	res := c.DeploySLA([]byte(detailedSLA(hugeMemory)), false)[0]
+	if res.Status != "PENDING" {
+		t.Fatalf("deploy: %+v", res)
+	}
+	current, _ := custodyPath(detailedJob, 0)
+	dir, _ := custodyDir()
+	legacy := filepath.Join(dir, detailedJob+".json")
+	if err := os.Rename(current, legacy); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := call(t, c, http.MethodDelete, "/api/service/"+detailedJob); rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
+	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
+		t.Errorf("the record is still on disk: %v", err)
+	}
+	if left := c.buildServices(true); len(left) != 0 {
+		t.Errorf("services left: %+v", left)
+	}
+	if rec := call(t, c, http.MethodDelete, "/api/service/"+detailedJob); rec.Code != http.StatusNotFound {
+		t.Errorf("deleting it again: %d", rec.Code)
 	}
 }

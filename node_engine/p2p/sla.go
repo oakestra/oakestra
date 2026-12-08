@@ -46,7 +46,7 @@ type SLAMicroservice struct {
 	// Visibility scopes who may reach the service and whom it may reach;
 	// omitted, both default to the service's own app.
 	Visibility  model.Visibility `json:"visibility"`
-	Constraints []any            `json:"constraints"`
+	Constraints []SLAConstraint  `json:"constraints"`
 	// Volumes are CSI-backed volumes; hosts must advertise each volume's csi_driver.
 	Volumes []model.VolumeRequest `json:"volumes"`
 	// RestartPolicy controls failover behaviour: "reschedule" (default) moves
@@ -61,6 +61,38 @@ const (
 	RestartNone       = "none"
 )
 
+// SLAConstraint is a placement constraint. Only "direct" with a node is acted on: it
+// pins the service to that member. Other types are accepted and have no effect.
+type SLAConstraint struct {
+	Type    string `json:"type"`
+	Cluster string `json:"cluster"`
+	Node    string `json:"node"`
+}
+
+// ConstraintDirect is the constraint type that names the node a service must run on.
+const ConstraintDirect = "direct"
+
+// pinnedNode returns the node the constraints pin a service to, or "" for none.
+func pinnedNode(constraints []SLAConstraint) (string, error) {
+	node := ""
+	for _, constraint := range constraints {
+		if constraint.Type != ConstraintDirect {
+			continue
+		}
+		if constraint.Cluster != "" && constraint.Cluster != P2PClusterID {
+			return "", fmt.Errorf("direct constraint names cluster %q, but a p2p network is the one cluster %q", constraint.Cluster, P2PClusterID)
+		}
+		if constraint.Node == "" {
+			continue
+		}
+		if node != "" && node != constraint.Node {
+			return "", fmt.Errorf("direct constraints name two nodes, %s and %s", node, constraint.Node)
+		}
+		node = constraint.Node
+	}
+	return node, nil
+}
+
 type SLAAddresses struct {
 	RRIP string `json:"rr_ip"`
 }
@@ -71,6 +103,9 @@ type DeployableService struct {
 	RRIP          string        `json:"rr_ip"`          // stable ServiceIP; from SLA or allocated
 	RestartPolicy string        `json:"restart_policy"` // "reschedule" | "none"
 	Service       model.Service `json:"service"`
+	// Node is the UUID of the member the service is pinned to by a direct constraint.
+	// A pinned service runs there or nowhere: it is never placed on another node.
+	Node string `json:"node,omitempty"`
 	// CreatedAt is when the service was created, in unix seconds. Of two services
 	// that end up holding the same address, the one created first keeps it.
 	CreatedAt int64 `json:"created_at,omitempty"`
@@ -83,6 +118,8 @@ type DeployableService struct {
 	Spec      json.RawMessage `json:"sla,omitempty"`
 	AppDesc   string          `json:"application_desc,omitempty"`
 	CreatedBy string          `json:"created_by,omitempty"`
+	// Addon is set on the services of an installed addon; see addons.go.
+	Addon *AddonInfo `json:"addon,omitempty"`
 }
 
 // CreatedByCLI is who a service deployed on a node itself, not through a portal, was
@@ -138,8 +175,13 @@ func ExpandSLA(data []byte) ([]DeployableService, error) {
 			if err := ms.Visibility.Validate(); err != nil {
 				return nil, fmt.Errorf("%s: visibility: %w", jobName, err)
 			}
+			node, err := pinnedNode(ms.Constraints)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", jobName, err)
+			}
 			out = append(out, DeployableService{
 				JobName:       jobName,
+				Node:          node,
 				RRIP:          ms.Addresses.RRIP,
 				RestartPolicy: ms.RestartPolicy,
 				Spec:          raw,

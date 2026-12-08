@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -76,6 +77,12 @@ const (
 	portalMaxMessage = 1 << 20
 	// portalMaxConcurrent bounds the requests answered at the same time.
 	portalMaxConcurrent = 8
+	// portalMaxStreams bounds the addon requests answered at the same time. They have
+	// a limit of their own because one can stay open for long (a streamed answer), and
+	// must not keep the network's API from being answered.
+	portalMaxStreams = 16
+	// portalChunk is how much of an addon's answer goes into one message.
+	portalChunk = 256 << 10
 )
 
 // PortalLink is a network's link to a portal. It is part of the network credentials:
@@ -549,6 +556,8 @@ type portalMessage struct {
 	Protocol       int    `json:"protocol,omitempty"`
 	InstallationID string `json:"installation_id,omitempty"`
 	NodeID         string `json:"node_id,omitempty"`
+	// Features names what this node understands beyond the base protocol.
+	Features []string `json:"features,omitempty"`
 
 	// request (portal to node) and response (node to portal)
 	ID     string          `json:"id,omitempty"`
@@ -558,6 +567,13 @@ type portalMessage struct {
 	Token  string          `json:"token,omitempty"`
 	Status int             `json:"status,omitempty"`
 	Body   json.RawMessage `json:"body,omitempty"`
+
+	// Requests under /addon-assets/ and their answers (response, response_part) are
+	// not JSON documents: a body travels base64-encoded in BodyB64, with the headers
+	// that say what it is. More is set on every message of an answer but the last.
+	Headers map[string]string `json:"headers,omitempty"`
+	BodyB64 string            `json:"body_b64,omitempty"`
+	More    bool              `json:"more,omitempty"`
 
 	// retire (portal to node): close and come back after this many seconds
 	RetryAfter int `json:"retry_after,omitempty"`
@@ -599,7 +615,8 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		return conn.WriteJSON(msg)
 	}
-	if err := send(portalMessage{Type: "hello", Protocol: PortalProtocol, InstallationID: link.InstallationID, NodeID: c.NodeUUID}); err != nil {
+	if err := send(portalMessage{Type: "hello", Protocol: PortalProtocol, InstallationID: link.InstallationID, NodeID: c.NodeUUID,
+		Features: []string{PortalFeatureAddonAssets}}); err != nil {
 		return 0, err
 	}
 
@@ -649,6 +666,8 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 
 	verifier := newTokenVerifier(link)
 	slots := make(chan struct{}, portalMaxConcurrent)
+	streams := make(chan struct{}, portalMaxStreams)
+	var open sync.Map // request id -> cancel, for the addon requests being answered
 	for {
 		var msg portalMessage
 		if err := conn.ReadJSON(&msg); err != nil {
@@ -660,6 +679,25 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 		alive()
 		switch msg.Type {
 		case "request":
+			if strings.HasPrefix(msg.Path, addonAssetsPrefix) {
+				select {
+				case streams <- struct{}{}:
+				default:
+					body, _ := json.Marshal(map[string]string{"message": "too many addon requests are open"})
+					_ = send(portalMessage{Type: "response", ID: msg.ID, Status: http.StatusTooManyRequests, Body: body})
+					continue
+				}
+				reqCtx, cancel := context.WithCancel(ctx)
+				open.Store(msg.ID, cancel)
+				running.Add(1)
+				go func(req portalMessage) {
+					defer running.Done()
+					defer func() { <-streams }()
+					defer func() { open.Delete(req.ID); cancel() }()
+					c.streamPortal(reqCtx, verifier, req, send)
+				}(msg)
+				continue
+			}
 			slots <- struct{}{}
 			running.Add(1)
 			go func(req portalMessage) {
@@ -667,10 +705,172 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 				defer func() { <-slots }()
 				_ = send(c.answerPortal(verifier, req))
 			}(msg)
+		case "cancel":
+			// the portal no longer wants the answer to an addon request
+			if cancel, found := open.Load(msg.ID); found {
+				cancel.(context.CancelFunc)()
+			}
 		case "retire":
 			return time.Duration(msg.RetryAfter) * time.Second, nil
 		}
 	}
+}
+
+const (
+	// PortalFeatureAddonAssets is announced in the hello message by a node that
+	// answers requests under /addon-assets/.
+	PortalFeatureAddonAssets = "addon-assets"
+	addonAssetsPrefix        = "/addon-assets/"
+)
+
+// Headers that pass between a dashboard and an addon. Everything else stays behind:
+// the relay is not a general HTTP proxy.
+var (
+	relayedRequestHeaders  = []string{"Content-Type", "Accept", "Last-Event-ID", "If-None-Match", "If-Modified-Since"}
+	relayedResponseHeaders = []string{"Content-Type", "Content-Encoding", "Cache-Control", "ETag", "Last-Modified"}
+)
+
+// verifyPortal checks the user token of a relayed request and returns the user, or
+// the refusal to answer with.
+func verifyPortal(verifier *tokenVerifier, req portalMessage, method string) (PortalUser, *portalMessage) {
+	refuse := func(status int, reason string) (PortalUser, *portalMessage) {
+		body, _ := json.Marshal(map[string]string{"message": reason})
+		return PortalUser{}, &portalMessage{Type: "response", ID: req.ID, Status: status, Body: body}
+	}
+	user, err := verifier.verify(req.Token)
+	if err != nil {
+		return refuse(http.StatusUnauthorized, err.Error())
+	}
+	if err := authorize(user, method); err != nil {
+		return refuse(http.StatusForbidden, err.Error())
+	}
+	return user, nil
+}
+
+// streamPortal answers one relayed request for an addon's UI or backend. Unlike the
+// network's own API, what an addon serves is not JSON and can be large or streamed, so
+// the answer goes out as it arrives, in as many messages as it takes.
+//
+// Any user of the installation may make such a request, whatever its method: what a
+// user may do in an addon is the addon's decision, which it takes from the name and
+// roles the node passes on.
+func (c *Controller) streamPortal(ctx context.Context, verifier *tokenVerifier, req portalMessage, send func(portalMessage) error) {
+	user, refusal := verifyPortal(verifier, req, http.MethodGet)
+	if refusal != nil {
+		_ = send(*refusal)
+		return
+	}
+	method := strings.ToUpper(req.Method)
+	body := []byte(req.Body)
+	if req.BodyB64 != "" {
+		decoded, err := base64.StdEncoding.DecodeString(req.BodyB64)
+		if err != nil {
+			msg, _ := json.Marshal(map[string]string{"message": "body_b64 is not base64"})
+			_ = send(portalMessage{Type: "response", ID: req.ID, Status: http.StatusBadRequest, Body: msg})
+			return
+		}
+		body = decoded
+	}
+	target := req.Path
+	if req.Query != "" {
+		target += "?" + req.Query
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, method, target, bytes.NewReader(body))
+	if err != nil {
+		msg, _ := json.Marshal(map[string]string{"message": err.Error()})
+		_ = send(portalMessage{Type: "response", ID: req.ID, Status: http.StatusBadRequest, Body: msg})
+		return
+	}
+	for _, name := range relayedRequestHeaders {
+		for given, value := range req.Headers {
+			if strings.EqualFold(given, name) {
+				httpReq.Header.Set(name, value)
+			}
+		}
+	}
+	if len(body) > 0 && httpReq.Header.Get("Content-Type") == "" {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
+	httpReq = httpReq.WithContext(context.WithValue(httpReq.Context(), portalUserKey{}, user))
+
+	w := &frameWriter{id: req.ID, send: send, status: http.StatusOK}
+	c.portalRouter().ServeHTTP(w, httpReq)
+	w.finish()
+	logger.InfoLogger().Printf("p2p portal: %s %s %s -> %d", user.Name, method, req.Path, w.status)
+}
+
+// frameWriter sends what a handler writes to the portal as it is written: a "response"
+// message with the status and headers first, then "response_part" messages, the last
+// one without More.
+type frameWriter struct {
+	id      string
+	send    func(portalMessage) error
+	header  http.Header
+	status  int
+	buf     bytes.Buffer
+	started bool
+	failed  error
+}
+
+func (w *frameWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = http.Header{}
+	}
+	return w.header
+}
+
+func (w *frameWriter) WriteHeader(status int) {
+	if !w.started {
+		w.status = status
+	}
+}
+
+func (w *frameWriter) Write(b []byte) (int, error) {
+	if w.failed != nil {
+		return 0, w.failed
+	}
+	written := len(b)
+	for len(b) > 0 {
+		n := min(len(b), portalChunk-w.buf.Len())
+		w.buf.Write(b[:n])
+		b = b[n:]
+		if w.buf.Len() >= portalChunk {
+			w.emit(true)
+		}
+		if w.failed != nil {
+			return 0, w.failed
+		}
+	}
+	return written, nil
+}
+
+// Flush sends what was written so far, which is what lets a streamed answer through.
+func (w *frameWriter) Flush() {
+	if w.buf.Len() > 0 {
+		w.emit(true)
+	}
+}
+
+func (w *frameWriter) finish() { w.emit(false) }
+
+func (w *frameWriter) emit(more bool) {
+	if w.failed != nil {
+		return
+	}
+	msg := portalMessage{Type: "response_part", ID: w.id, More: more}
+	if !w.started {
+		w.started = true
+		msg.Type, msg.Status = "response", w.status
+		msg.Headers = map[string]string{}
+		for _, name := range relayedResponseHeaders {
+			if value := w.Header().Get(name); value != "" {
+				msg.Headers[name] = value
+			}
+		}
+	}
+	msg.BodyB64 = base64.StdEncoding.EncodeToString(w.buf.Bytes())
+	w.buf.Reset()
+	w.failed = w.send(msg)
 }
 
 // portalRouter serves the root-compatible API to relayed requests, in-process.
@@ -695,13 +895,10 @@ func (c *Controller) answerPortal(verifier *tokenVerifier, req portalMessage) po
 	if !strings.HasPrefix(req.Path, "/api/") {
 		return refuse(http.StatusNotFound, "only paths under /api/ can be requested")
 	}
-	user, err := verifier.verify(req.Token)
-	if err != nil {
-		return refuse(http.StatusUnauthorized, err.Error())
-	}
 	method := strings.ToUpper(req.Method)
-	if err := authorize(user, method); err != nil {
-		return refuse(http.StatusForbidden, err.Error())
+	user, refusal := verifyPortal(verifier, req, method)
+	if refusal != nil {
+		return *refusal
 	}
 
 	target := req.Path

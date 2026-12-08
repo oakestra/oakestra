@@ -51,6 +51,9 @@ type Controller struct {
 	maintMu     sync.Mutex
 	maintenance map[string]int64
 
+	// runInline makes launch create the instance before it returns. Tests only.
+	runInline bool
+
 	// stateMu guards statuses and createdAwaitingDeploy.
 	stateMu sync.Mutex
 	// statuses holds the last reported status of each locally hosted instance, so an
@@ -66,6 +69,8 @@ type Controller struct {
 	portal portalRuntime
 	// details caches the network-wide service details; see details.go.
 	details detailsCache
+	// sockets are the API sockets of the addons this node hosts; see addons.go.
+	sockets addonSockets
 }
 
 // instanceStatus is the status of a hosted instance and the runtime's explanation of it.
@@ -207,6 +212,13 @@ func (c *Controller) apiRoutes(router *mux.Router) {
 	router.HandleFunc("/api/clusters/", c.apiClustersHandler).Methods("GET")
 	// the one cluster a p2p network is, is always active
 	router.HandleFunc("/api/clusters/active", c.apiClustersHandler).Methods("GET")
+	// addons, under the paths of the root's addons manager
+	router.HandleFunc("/api/v1/addons", c.apiAddonsHandler).Methods("GET")
+	router.HandleFunc("/api/v1/addons", c.apiAddonInstallHandler).Methods("POST")
+	router.HandleFunc("/api/v1/addons/{name}", c.apiAddonHandler).Methods("GET")
+	router.HandleFunc("/api/v1/addons/{name}", c.apiAddonRemoveHandler).Methods("DELETE")
+	router.HandleFunc("/api/v1/ui-addons", c.apiUIAddonsHandler).Methods("GET")
+	router.HandleFunc("/addon-assets/{name}/{path:.*}", c.addonAssetsHandler)
 }
 
 // ---------- deploy (coordinator role) ----------
@@ -222,7 +234,7 @@ type DeployResult struct {
 	Instance int    `json:"instance"`
 	Host     string `json:"host,omitempty"`
 	RRIP     string `json:"rr_ip,omitempty"`
-	Status   string `json:"status"` // SCHEDULED | PENDING | ERROR
+	Status   string `json:"status"` // one of the Result constants
 	Detail   string `json:"detail,omitempty"`
 }
 
@@ -246,39 +258,55 @@ func (c *Controller) DeploySLA(sla []byte, localOnly bool) []DeployResult {
 // recording who asked for it. The service's RR ServiceIP is fixed here, for as long as
 // the service exists: every later instance, and every failover, keeps it.
 func (c *Controller) DeploySLAAs(sla []byte, localOnly bool, createdBy string) []DeployResult {
-	defer c.details.invalidate()
 	services, err := ExpandSLA(sla)
 	if err != nil {
-		return []DeployResult{{Status: "ERROR", Detail: err.Error()}}
+		return []DeployResult{{Status: ResultError, Detail: err.Error()}}
 	}
-	results := make([]DeployResult, 0, len(services))
+	return c.deployServices(services, localOnly, createdBy, nil)
+}
+
+// deployServices gives every service its address and then places them. addressed, if
+// set, is called in between with the services that got one, and may still change them:
+// an addon's services are told each other's addresses this way.
+func (c *Controller) deployServices(services []DeployableService, localOnly bool, createdBy string, addressed func([]*DeployableService)) []DeployResult {
+	defer c.details.invalidate()
+	results := make([]DeployResult, len(services))
 	entries, _ := c.nm.Services()
 	view := c.addressView(entries, services)
 	if a, b, address, clash := view.linkClash(c.addressView(entries, nil)); clash {
 		detail := fmt.Sprintf("this deployment would let %s and %s see each other, and both are reached at %s; "+
 			"redeploy one of them first so it gets another address", a, b, address)
-		for _, job := range services {
-			results = append(results, DeployResult{JobName: job.JobName, Status: "ERROR", Detail: detail})
+		for i, job := range services {
+			results[i] = DeployResult{JobName: job.JobName, Status: ResultError, Detail: detail}
 		}
 		return results
 	}
 	now := time.Now().Unix()
-	for _, job := range services {
+	allocated := make([]string, len(services))
+	ready := make([]*DeployableService, 0, len(services))
+	for i := range services {
+		job := &services[i]
+		// Creating a service that exists leaves it alone. A client whose request was
+		// cut off asks again, and must not get a second copy or a refusal for it.
+		if len(c.instancesOf(job.JobName)) > 0 {
+			results[i] = DeployResult{JobName: job.JobName, RRIP: c.serviceDetails()[job.JobName].RRIP,
+				Status: ResultExists, Detail: "the service exists already and was left as it is; remove it first to change it"}
+			continue
+		}
 		job.CreatedAt, job.CreatedBy = now, createdBy
 		app := appOf(job.JobName)
 		// RR ServiceIP: honour the SLA's rr_ip, else allocate from our block. A
 		// service every app may reach takes its address from the global range.
 		platformWide := job.Service.Visibility.Inbound.Scope == model.ScopePlatform
-		allocated := ""
 		var err error
 		switch {
 		case job.RRIP != "":
 			err = c.ipam.CheckServiceAddress(job.RRIP, platformWide)
-			if holder, inUse := view.holderOf(job, platformWide); err == nil && inUse {
+			if holder, inUse := view.holderOf(*job, platformWide); err == nil && inUse {
 				err = fmt.Errorf("rr_ip %s is already the address of %s, which %s could not be told apart from", job.RRIP, holder, job.JobName)
 			}
 			if err == nil {
-				allocated = job.RRIP
+				allocated[i] = job.RRIP
 				if platformWide {
 					c.ipam.ReserveGlobal(job.RRIP)
 				} else {
@@ -286,24 +314,32 @@ func (c *Controller) DeploySLAAs(sla []byte, localOnly bool, createdBy string) [
 				}
 			}
 		case platformWide:
-			allocated, err = c.ipam.AllocGlobal(view.globalTaken())
+			allocated[i], err = c.ipam.AllocGlobal(view.globalTaken())
 		default:
 			// unique among the services this app's group can see, not network-wide
-			allocated, err = c.ipam.AllocService(app, view.groups.members(app), view.serviceTaken(app))
+			allocated[i], err = c.ipam.AllocService(app, view.groups.members(app), view.serviceTaken(app))
 		}
 		if err != nil {
-			results = append(results, DeployResult{JobName: job.JobName, Status: "ERROR", Detail: err.Error()})
+			results[i] = DeployResult{JobName: job.JobName, Status: ResultError, Detail: err.Error()}
 			continue
 		}
-		if allocated != "" {
-			job.RRIP = allocated
+		if allocated[i] != "" {
+			job.RRIP = allocated[i]
 		}
-		res := c.place(job, localOnly)
-		if res.Status == "ERROR" && allocated != "" {
-			c.ipam.Free(app, allocated) // the service was never created
+		view.seeService(*job)
+		ready = append(ready, job)
+	}
+	if addressed != nil {
+		addressed(ready)
+	}
+	for i, job := range services {
+		if results[i].Status == ResultError || results[i].Status == ResultExists {
+			continue
 		}
-		view.seeService(job)
-		results = append(results, res)
+		results[i] = c.place(job, localOnly)
+		if results[i].Status == ResultError && allocated[i] != "" {
+			c.ipam.Free(appOf(job.JobName), allocated[i]) // the service was never created
+		}
 	}
 	return results
 }
@@ -316,13 +352,13 @@ func (c *Controller) place(job DeployableService, localOnly bool) DeployResult {
 	switch {
 	case err == nil:
 		c.replicateCustody(CustodyRecord{Job: job, HostUUID: host, Generation: 0})
-		res.Host, res.Status = host, "SCHEDULED"
+		res.Host, res.Status = host, ResultScheduled
 	case errors.Is(err, ErrUnschedulable):
 		// Park as PENDING on the HRW custodians instead of dropping.
 		c.parkPending(job, 0, err.Error())
-		res.Status, res.Detail = "PENDING", err.Error()+" — parked, retried when capacity appears"
+		res.Status, res.Detail = ResultPending, err.Error()+" — parked, retried when capacity appears"
 	default:
-		res.Status, res.Detail, res.RRIP = "ERROR", err.Error(), ""
+		res.Status, res.Detail, res.RRIP = ResultError, err.Error(), ""
 	}
 	return res
 }
@@ -369,7 +405,7 @@ func (c *Controller) Scale(jobName string, replicas int) ScaleResult {
 	for n := len(current); n < replicas; n++ {
 		added := c.ScaleUp(jobName)
 		res.Added = append(res.Added, added)
-		if added.Status == "ERROR" {
+		if added.Status == ResultError {
 			res.Error = added.Detail
 			break
 		}
@@ -392,7 +428,7 @@ func (c *Controller) Scale(jobName string, replicas int) ScaleResult {
 func (c *Controller) ScaleUp(jobName string) DeployResult {
 	job, ok := c.findSpec(jobName)
 	if !ok {
-		return DeployResult{JobName: jobName, Status: "ERROR", Detail: "unknown service " + jobName + ": deploy it first"}
+		return DeployResult{JobName: jobName, Status: ResultError, Detail: "unknown service " + jobName + ": deploy it first"}
 	}
 	job.Service.Instance = 0
 	if instances := c.instancesOf(jobName); len(instances) > 0 {
@@ -496,7 +532,9 @@ func (c *Controller) assignHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAssign runs on the winning host: TOCTOU re-check, instance-IP allocation from
-// OUR block, deploy, persist, advertise, self-custody.
+// OUR block, persist, advertise, self-custody. The instance is then created in the
+// background: pulling an image or publishing a volume can take many minutes, far longer
+// than whoever asked should wait for an answer. Until it runs it is listed as CREATING.
 func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 	job := req.Job
 
@@ -505,19 +543,24 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 	if !check.Ok {
 		return AssignResponse{Ok: false, Reason: "resources no longer available"}
 	}
+	if c.hostsInstance(job.JobName, job.Service.Instance) {
+		return AssignResponse{Ok: false, Reason: "this node hosts the instance already"}
+	}
 
 	instanceIP, err := c.ipam.AllocGlobal(c.globalTakenNow())
 	if err != nil {
 		return AssignResponse{Ok: false, Reason: err.Error()}
 	}
 
-	if err := c.DeployFn(job.Service); err != nil {
-		c.ipam.Free(appOf(job.JobName), instanceIP)
-		return AssignResponse{Ok: false, Reason: err.Error()}
+	if job.Service.Addon != "" {
+		if err := c.ensureAddonSocket(job.Service.Addon); err != nil {
+			c.ipam.Free(appOf(job.JobName), instanceIP)
+			return AssignResponse{Ok: false, Reason: err.Error()}
+		}
 	}
 
-	// Persist for reboot recovery with the scheduling generation.
-	_ = store.Upsert(store.Record{
+	// Persisted before it is started, so a node that restarts meanwhile picks it up.
+	rec := store.Record{
 		JobName:      job.JobName,
 		Service:      job.Service,
 		RRip:         job.RRIP,
@@ -526,17 +569,75 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 		DesiredState: store.DesiredRunning,
 		CreatedAt:    job.CreatedAt,
 		RREpoch:      job.RREpoch,
-	})
-
-	// Advertise into the gossip registry; the NetManager fills the namespace IP.
-	c.setStatus(job.JobName, job.Service.Instance, "RUNNING", "")
-	c.advertiseJob(job.JobName)
-
+	}
+	if err := store.Upsert(rec); err != nil {
+		c.ipam.Free(appOf(job.JobName), instanceIP)
+		return AssignResponse{Ok: false, Reason: err.Error()}
+	}
 	// The host is always one of its own custodians.
 	_ = SaveCustody(CustodyRecord{Job: job, HostUUID: c.NodeUUID, Generation: req.Generation})
 
-	logger.InfoLogger().Printf("p2p: deployed %s.%d (gen %d, instance IP %s)", job.JobName, job.Service.Instance, req.Generation, instanceIP)
+	logger.InfoLogger().Printf("p2p: accepted %s.%d (gen %d, instance IP %s)", job.JobName, job.Service.Instance, req.Generation, instanceIP)
+	c.launch(rec)
 	return AssignResponse{Ok: true}
+}
+
+// hostsInstance reports whether this node has a deployment record of the instance.
+func (c *Controller) hostsInstance(job string, instance int) bool {
+	records, _ := store.Load()
+	return slices.ContainsFunc(records, func(r store.Record) bool {
+		return r.JobName == job && r.Service.Instance == instance
+	})
+}
+
+// launch advertises a locally hosted instance as CREATING and starts it in the
+// background. The NetManager fills the namespace IP into the advertisement.
+func (c *Controller) launch(rec store.Record) {
+	c.setStatus(rec.JobName, rec.Service.Instance, StatusCreating, creatingDetail)
+	c.advertiseJob(rec.JobName)
+	if c.runInline {
+		c.create(rec)
+		return
+	}
+	go c.create(rec)
+}
+
+// create deploys the instance of a record and advertises how that went: RUNNING, or
+// FAILED with the runtime's reason. A failed instance stays listed on this node, like
+// one whose container exited, so whoever deployed it can read why.
+func (c *Controller) create(rec store.Record) {
+	job, instance := rec.JobName, rec.Service.Instance
+	err := c.DeployFn(rec.Service)
+
+	if !c.hostsInstance(job, instance) {
+		// Undeployed while it was being created. The runtime had nothing to stop then,
+		// so what was started since has to be stopped now. The runtime is found through
+		// the record, hence it is put back for the moment.
+		if err == nil {
+			_ = store.Upsert(rec)
+			_ = c.UndeployFn(rec.Service.Sname, instance)
+			_ = store.Remove(rec.Service.Sname, instance)
+			_ = c.nm.Withdraw(job, instance)
+			c.stateMu.Lock()
+			delete(c.statuses, instanceKey{job, instance})
+			c.stateMu.Unlock()
+		}
+		return
+	}
+
+	if err != nil {
+		logger.ErrorLogger().Printf("p2p: could not start %s.%d: %v", job, instance, err)
+		c.setStatus(job, instance, StatusFailed, err.Error())
+	} else {
+		// unless the container exited already and the runtime said so
+		c.stateMu.Lock()
+		if c.statuses[instanceKey{job, instance}].status == StatusCreating {
+			c.statuses[instanceKey{job, instance}] = instanceStatus{StatusRunning, ""}
+		}
+		c.stateMu.Unlock()
+		logger.InfoLogger().Printf("p2p: deployed %s.%d (gen %d)", job, instance, rec.Generation)
+	}
+	c.advertiseJob(job)
 }
 
 // setStatus records the status of a locally hosted instance for the next advertisement.
@@ -566,7 +667,7 @@ func (c *Controller) advertiseJob(jobName string) {
 		}
 		reported := c.statuses[instanceKey{jobName, rec.Service.Instance}]
 		if reported.status == "" {
-			reported.status = "RUNNING"
+			reported.status = StatusRunning
 		}
 		entry.Instances = append(entry.Instances, InstanceEntry{
 			InstanceNumber: rec.Service.Instance,
@@ -599,10 +700,10 @@ func (c *Controller) advertiseJob(jobName string) {
 // Wired as the runtime status callback in p2p mode.
 func (c *Controller) ReportStatus(svc model.Service) {
 	status := map[string]string{
-		model.SERVICE_CREATED:   "RUNNING",
-		model.SERVICE_DEAD:      "DEAD",
-		model.SERVICE_FAILED:    "FAILED",
-		model.SERVICE_COMPLETED: "COMPLETED",
+		model.SERVICE_CREATED:   StatusRunning,
+		model.SERVICE_DEAD:      StatusDead,
+		model.SERVICE_FAILED:    StatusFailed,
+		model.SERVICE_COMPLETED: StatusCompleted,
 	}[svc.Status]
 	if status == "" {
 		return
@@ -612,7 +713,7 @@ func (c *Controller) ReportStatus(svc model.Service) {
 		if rec.Service.Sname == svc.Sname && rec.Service.Instance == svc.Instance {
 			// while it runs, the runtime's text is only startup progress
 			detail := svc.StatusDetail
-			if status == "RUNNING" {
+			if status == StatusRunning {
 				detail = ""
 			}
 			c.setStatus(rec.JobName, rec.Service.Instance, status, detail)
@@ -983,7 +1084,9 @@ func (c *Controller) retryPending() {
 		host, err := c.ScheduleJob(rec.Job, false, gen)
 		if err != nil {
 			logger.InfoLogger().Printf("p2p: PENDING %s still not placed: %v", rec.Job.JobName, err)
-			if rec.Detail != err.Error() {
+			// Not when the instance was deleted while this attempt ran: saving the
+			// record again would bring it back.
+			if rec.Detail != err.Error() && HoldsCustody(rec.Job.JobName, rec.Job.Service.Instance) {
 				// the reason shown for the service follows the latest attempt
 				rec.Detail = err.Error()
 				_ = SaveCustody(rec)
@@ -1022,13 +1125,14 @@ func (c *Controller) ReconcileP2P() {
 			continue
 		}
 		// Reclaim: restart from the store with the SAME IPs and generation, re-advertise.
-		if err := c.DeployFn(rec.Service); err != nil {
-			logger.ErrorLogger().Printf("p2p reconcile: restore %s failed: %v", rec.JobName, err)
-			continue
+		if rec.Service.Addon != "" {
+			if err := c.ensureAddonSocket(rec.Service.Addon); err != nil {
+				logger.ErrorLogger().Printf("p2p reconcile: %v", err)
+				continue
+			}
 		}
-		c.setStatus(rec.JobName, rec.Service.Instance, "RUNNING", "")
-		c.advertiseJob(rec.JobName)
-		logger.InfoLogger().Printf("p2p reconcile: restored %s.%d (gen %d)", rec.JobName, rec.Service.Instance, rec.Generation)
+		logger.InfoLogger().Printf("p2p reconcile: restoring %s.%d (gen %d)", rec.JobName, rec.Service.Instance, rec.Generation)
+		c.launch(rec)
 	}
 }
 
@@ -1168,7 +1272,9 @@ func (c *Controller) forget(job string, instance int, rrIP string) {
 // stopLocal stops a locally hosted instance and releases everything it held here: the
 // runtime instance, the persisted record, its registry advertisement and its instance IP.
 func (c *Controller) stopLocal(rec store.Record) error {
-	if err := c.UndeployFn(rec.Service.Sname, rec.Service.Instance); err != nil {
+	// An instance that exited or never started keeps its record but has nothing left to
+	// stop. Failing here would leave that record, and the service, impossible to remove.
+	if err := c.UndeployFn(rec.Service.Sname, rec.Service.Instance); err != nil && !errors.Is(err, model.ErrInstanceNotRunning) {
 		return err
 	}
 	_ = store.Remove(rec.Service.Sname, rec.Service.Instance)
@@ -1177,6 +1283,12 @@ func (c *Controller) stopLocal(rec store.Record) error {
 	c.stateMu.Lock()
 	delete(c.statuses, instanceKey{rec.JobName, rec.Service.Instance})
 	c.stateMu.Unlock()
+	if addon := rec.Service.Addon; addon != "" {
+		left, _ := store.Load()
+		if !slices.ContainsFunc(left, func(r store.Record) bool { return r.Service.Addon == addon }) {
+			c.closeAddonSocket(addon)
+		}
+	}
 	return nil
 }
 
@@ -1377,7 +1489,7 @@ func (c *Controller) buildServices(withEnvironment bool) []apiService {
 			}
 			svc.Status = inst.Status
 			delete(stopped, e.JobName)
-			if inst.Status == "FAILED" || inst.Status == "DEAD" {
+			if inst.Status == StatusFailed || inst.Status == StatusDead {
 				why := inst.StatusDetail
 				if why == "" {
 					why = "its log has the reason"
@@ -1402,7 +1514,7 @@ func (c *Controller) buildServices(withEnvironment bool) []apiService {
 	sort.Strings(parked)
 	for _, job := range parked {
 		svc := newAPIService(job)
-		svc.Status = "PENDING"
+		svc.Status = StatusPending
 		svc.StatusDetail = details[job].PendingDetail
 		if svc.StatusDetail == "" {
 			svc.StatusDetail = "no node can take the service right now"
@@ -1470,7 +1582,7 @@ func (c *Controller) apiDeployHandler(w http.ResponseWriter, r *http.Request) {
 	order := []string{}
 	anyError := ""
 	for _, res := range results {
-		if res.Status == "ERROR" {
+		if res.Status == ResultError {
 			anyError = res.Detail
 			continue
 		}
@@ -1485,6 +1597,9 @@ func (c *Controller) apiDeployHandler(w http.ResponseWriter, r *http.Request) {
 		app.Microservices = append(app.Microservices, res.JobName)
 		// the service's first instance is placed already: the deploy call that
 		// follows a create asks for that same instance, not for a second one
+		if res.Status == ResultExists {
+			continue
+		}
 		c.stateMu.Lock()
 		c.createdAwaitingDeploy[res.JobName] = true
 		c.stateMu.Unlock()
@@ -1616,7 +1731,7 @@ func (c *Controller) apiInstanceDeployHandler(w http.ResponseWriter, r *http.Req
 		return
 	}
 	res := c.ScaleUp(jobName)
-	if res.Status == "ERROR" {
+	if res.Status == ResultError {
 		http.Error(w, res.Detail, http.StatusNotFound)
 		return
 	}

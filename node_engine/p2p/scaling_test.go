@@ -2,6 +2,8 @@ package p2p
 
 import (
 	"encoding/json"
+	"errors"
+	"go_node_engine/internal/store"
 	"go_node_engine/model"
 	"net/http"
 	"net/http/httptest"
@@ -71,11 +73,12 @@ func newSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *[]model
 	}
 	deployed := &[]model.Service{}
 	c := &Controller{
-		NodeUUID: "self",
-		ipam:     ipam,
-		peers:    http.DefaultClient,
-		scheme:   "http",
-		nm:       &NMClient{http: http.DefaultClient, base: srv.URL},
+		NodeUUID:  "self",
+		ipam:      ipam,
+		peers:     http.DefaultClient,
+		scheme:    "http",
+		nm:        &NMClient{http: http.DefaultClient, base: srv.URL},
+		runInline: true,
 		DeployFn: func(svc model.Service) error {
 			*deployed = append(*deployed, svc)
 			return nil
@@ -211,6 +214,33 @@ func TestScaleDownKeepsServiceIPUntilTheServiceIsGone(t *testing.T) {
 	}
 	if res := c.Scale(scalingJob, 1); !strings.Contains(res.Error, "unknown service") {
 		t.Errorf("scaling a deleted service: %+v; want an unknown-service error", res)
+	}
+}
+
+// A container that exited or failed to start is unknown to the runtime while its record
+// is still kept. Removing the service must clear that record instead of failing.
+func TestUndeployRemovesAnInstanceTheRuntimeNoLongerRuns(t *testing.T) {
+	c, nm, _ := newSingleNodeMesh(t)
+	rrIP := c.DeploySLA([]byte(scalingSLA), false)[0].RRIP
+	c.UndeployFn = func(string, int) error { return model.ErrInstanceNotRunning }
+
+	if err := c.Undeploy(scalingJob, 0); err != nil {
+		t.Fatalf("undeploy of an instance that is not running: %v", err)
+	}
+	if records, _ := store.Load(); len(records) != 0 {
+		t.Errorf("deployment record left behind: %+v", records)
+	}
+	if left := nm.instances(scalingJob); len(left) != 0 {
+		t.Errorf("registry still advertises %+v", left)
+	}
+	if c.ipam.holds(rrIP) {
+		t.Error("the RR ServiceIP is still allocated")
+	}
+
+	c.UndeployFn = func(string, int) error { return errors.New("runtime is down") }
+	c.DeploySLA([]byte(scalingSLA), false)
+	if err := c.Undeploy(scalingJob, 0); err == nil {
+		t.Error("a runtime failure was swallowed")
 	}
 }
 
