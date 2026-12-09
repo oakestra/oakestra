@@ -23,6 +23,15 @@ is_tag() {
     fi
 }
 
+die() {
+    if [[ $# -eq 1 ]]; then
+	echo "❌❌❌ $1" >&2
+    else
+	echo "❌❌❌ A command failed to execute correcty. Exiting." >&2
+    fi
+    exit 1
+}
+
 if [ ! -z "$CLUSTER_LOCATION" ]; then
     cluster_location=$CLUSTER_LOCATION
 fi
@@ -55,16 +64,14 @@ detect_default_ip() {
 
 # Check if docker and docker compose installed 
 if [ ! -x "$(command -v docker)" ]; then
-  echo "Docker is not installed. Please refer to the official Docker documentation for installation instructions specific to your OS: https://docs.docker.com/engine/install/"
-  exit 1
+  die "Docker is not installed. Please refer to the official Docker documentation for installation instructions specific to your OS: https://docs.docker.com/engine/install/"
 fi
 echo Checking docker compose version
 sudo docker compose version
 if [ $? -ne 0 ]; then
     current_os=$(uname)
     if [ "$current_os" = "Darwin" ]; then
-        echo "Docker compose v2 or higher is required. Please refer to the official Docker documentation for installation instructions specific to your OS: https://docs.docker.com/compose/migrate/"
-        exit 1
+        die "Docker compose v2 or higher is required. Please refer to the official Docker documentation for installation instructions specific to your OS: https://docs.docker.com/compose/migrate/"
     else
         echo "Installing Docker Compose plugin"
         if [ ! -x "$(command -v apt-get)" ]; then
@@ -87,8 +94,7 @@ if [ -z "$cluster_location" ]; then
         if [ "$(uname)" = "Darwin" ]; then
             # Install jq on macOS using Homebrew
             if ! command -v brew &> /dev/null; then
-            echo "Homebrew is not installed. Please install Homebrew and re-run the script."
-            exit 1
+                die "Homebrew is not installed. Please install Homebrew and re-run the script."
             fi
             brew install jq
         else
@@ -100,8 +106,7 @@ if [ -z "$cluster_location" ]; then
         echo "jq is already installed."
     fi
     if [ $? -ne 0 ]; then
-        echo "Error: Failed to install jq. Please install it manually."
-        exit 1
+        die "Failed to install jq. Please install it manually."
     fi
 
     # Fetch a URL with retries. Many users have hit transient failures from
@@ -182,23 +187,19 @@ if [ ! -z "$system_manager_url_input" ]; then
 fi
 
 if [ -z "$CLUSTER_NAME" ]; then
-    echo ❌❌❌ Cluster Name is required
-    exit 1
+    die "Cluster Name is required"
 fi
 
 if [ -z "$CLUSTER_LOCATION" ]; then
-     echo ❌❌❌ Cluster Location is required
-    exit 1
+    die "Cluster Location is required"
 fi
 
 if [ -z "$CLUSTER_ADDRESS" ]; then
-     echo ❌❌❌ Cluster Address is required and could not be auto-detected
-    exit 1
+    die "Cluster Address is required and could not be auto-detected"
 fi
 
 if [ -z "$SYSTEM_MANAGER_URL" ]; then
-     echo ❌❌❌ Root Orchestrator URL is required
-    exit 1
+    die "Root Orchestrator URL is required"
 fi
 
 rm -rf ~/.oakestra/cluster_orchestrator 2> /dev/null
@@ -212,7 +213,7 @@ curl -sfL https://raw.githubusercontent.com/oakestra/oakestra/$OAKESTRA_VERSION/
 curl -sfL https://raw.githubusercontent.com/oakestra/oakestra/$OAKESTRA_VERSION/cluster_orchestrator/override-images-only.yml > override-cluster-images-only.yml
 
 chmod +x downloadConfigFiles.sh
-./downloadConfigFiles.sh cluster_orchestrator $OAKESTRA_VERSION
+./downloadConfigFiles.sh cluster_orchestrator $OAKESTRA_VERSION || exit 1
 
 #If additional override files provided, download them
 OAK_OVERRIDES=''
@@ -224,12 +225,12 @@ if [ ! -z "$OVERRIDE_FILES" ]; then
     do
         echo "Download override: $element"
         wget -c https://raw.githubusercontent.com/oakestra/oakestra/$OAKESTRA_VERSION/cluster_orchestrator/$element 2> /dev/null
+        ret=$?
         OAK_OVERRIDES="${OAK_OVERRIDES}-f ${element} " 
     done
     IFS= 
-    if [ $? -ne 0 ]; then
-        echo "Error: Failed to retrieve the override."
-        exit 1
+    if [[ $ret -ne 0 ]]; then
+        die "Failed to retrieve the override."
     fi
 fi
 
@@ -248,14 +249,16 @@ if [ ! -z "$OAKESTRA_VERSION" ]; then
         echo "🌿 Using branch: $OAKESTRA_VERSION"
         # if main branch, use latest images, if not main branch, build from source
         if [ "$OAKESTRA_VERSION" != "main" ]; then
-            echo "🛠️ Non-main branch specified without a tag. Building from version."
-            git checkout $OAKESTRA_VERSION
-            
             # Check remove / scripts from CURRENT_DIR if present to get to repo root
             cd $CURRENT_DIR
             if [[ "$CURRENT_DIR" == *"/scripts" ]]; then
                 cd ..
             fi
+            echo "🛠️ Non-main branch specified without a tag. Building from version."
+            if ! git checkout $OAKESTRA_VERSION &> /dev/null; then
+                die "Failed to checkout branch $OAKESTRA_VERSION."
+            fi
+
             cd cluster_orchestrator
             echo "📦 Building images from source..."
             BUILD_FLAG=' --build'
@@ -274,6 +277,33 @@ if sudo docker ps -a | grep oakestra/cluster >/dev/null 2>&1; then
     if [ "$answer" != "y" ]; then
       echo Exiting without starting Oakestra Cluster.
       exit 0
+    fi
+fi
+
+# Generate desired state before startup, using the same project and overrides.
+if [[ ",${OVERRIDE_FILES:-}," != *override-no-observe* ]]; then
+    monitoring_services=$(eval "sudo -E docker compose -f ${COMPOSE_FILE} ${OAK_OVERRIDES} config --services") || {
+        echo "Error: failed to resolve Compose services; startup cancelled."
+        exit 1
+    }
+    if printf '%s\n' "$monitoring_services" | grep -Fxq docker_state_exporter; then
+        inventory_generator=./generateContainerInventory.py
+        if [ -f ../scripts/utils/generateContainerInventory.py ]; then
+            inventory_generator=../scripts/utils/generateContainerInventory.py
+        fi
+        if [ ! -f "$inventory_generator" ]; then
+            echo "Error: container monitoring requires generateContainerInventory.py; download matching configuration files."
+            exit 1
+        fi
+        if ! (set -o pipefail
+            eval "sudo -E docker compose -f ${COMPOSE_FILE} ${OAK_OVERRIDES} config --format json" |
+                python3 "$inventory_generator" --output config/container-inventory/containers.prom
+        ); then
+            echo "Error: failed to generate the expected-container inventory; startup cancelled."
+            exit 1
+        fi
+    else
+        echo "Warning: this deployment has no container lifecycle monitoring; skipping inventory generation."
     fi
 fi
 

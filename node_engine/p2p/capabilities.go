@@ -85,7 +85,7 @@ func (c *Controller) AnnounceCapabilities() {
 			entry := RegistryEntry{JobName: CapabilitiesJobName, NodeUUID: c.NodeUUID, Meta: string(data)}
 			if err := c.nm.Advertise(entry); err == nil {
 				announced = string(data)
-				logger.InfoLogger().Printf("p2p: capabilities announced %s", announced)
+				logger.InfoLogger("p2p: capabilities announced %s", announced)
 			}
 		}
 		if announced == "" {

@@ -347,7 +347,7 @@ func (c *Controller) InstallAddon(def AddonDefinition, createdBy string) ([]Depl
 			return results, fmt.Errorf("addon %s: %s: %s", def.Name, res.JobName, res.Detail)
 		}
 	}
-	logger.InfoLogger().Printf("p2p: addon %s installed by %s", def.Name, createdBy)
+	logger.InfoLogger("p2p: addon %s installed by %s", def.Name, createdBy)
 	return results, nil
 }
 
@@ -680,10 +680,10 @@ func (c *Controller) ensureAddonSocket(addon string) error {
 	c.sockets.servers[addon] = server
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.ErrorLogger().Printf("p2p: socket of addon %s stopped: %v", addon, err)
+			logger.ErrorLogger("p2p: socket of addon %s stopped: %v", addon, err)
 		}
 	}()
-	logger.InfoLogger().Printf("p2p: serving the API socket of addon %s at %s", addon, path)
+	logger.InfoLogger("p2p: serving the API socket of addon %s at %s", addon, path)
 	return nil
 }
 

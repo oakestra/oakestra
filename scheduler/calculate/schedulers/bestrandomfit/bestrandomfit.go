@@ -69,7 +69,7 @@ func (s Scheduler) pick(n int) int {
 // driver requirements, mirroring cpumemfit.
 func filterRequirements(job cpumemfit.Resources, candidates []cpumemfit.Resources) []cpumemfit.Resources {
 	return placement.Filter(candidates, func(c cpumemfit.Resources) bool {
-		logger.DebugLogger().Printf("Filtering candidate: %v", c)
+		logger.DebugLogger("Filtering candidate: %v", c)
 		return placement.MeetsBasicRequirements(job.BaseResources, c.BaseResources) && hasRequiredCSIDrivers(job, c)
 	})
 }
@@ -82,7 +82,7 @@ func hasRequiredCSIDrivers(job, candidate cpumemfit.Resources) bool {
 			continue
 		}
 		if !slices.Contains(candidate.CSIDrivers, vol.CSIDriver) {
-			logger.DebugLogger().Printf(
+			logger.DebugLogger(
 				"Candidate %s does not have required CSI driver %s (available: %v)",
 				candidate.ID(), vol.CSIDriver, candidate.CSIDrivers,
 			)

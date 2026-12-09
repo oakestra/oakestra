@@ -180,7 +180,7 @@ func (c *Controller) ScheduleJob(job DeployableService, localOnly bool, generati
 		if self.Ok {
 			return c.NodeUUID, c.assignTo(MemberInfo{UUID: c.NodeUUID}, job, generation)
 		}
-		logger.InfoLogger().Printf("p2p sched: %s declined %s: %s", self.NodeUUID, job.JobName, self.Reason)
+		logger.InfoLogger("p2p sched: %s declined %s: %s", self.NodeUUID, job.JobName, self.Reason)
 		return "", unschedulable([]string{fmt.Sprintf("%s: %s", self.NodeUUID, self.Reason)})
 	}
 
@@ -206,7 +206,7 @@ func (c *Controller) ScheduleJob(job DeployableService, localOnly bool, generati
 			continue
 		}
 		if i == 1 {
-			logger.InfoLogger().Printf("p2p sched: no room for %s among %d sampled member(s), asking the other %d", job.JobName, sample, len(batch))
+			logger.InfoLogger("p2p sched: no room for %s among %d sampled member(s), asking the other %d", job.JobName, sample, len(batch))
 		}
 		positives, reasons := c.probe(batch, bidReq)
 		declined = append(declined, reasons...)
@@ -246,7 +246,7 @@ func (c *Controller) probe(batch []MemberInfo, req BidRequest) (positives []sche
 		select {
 		case resp := <-responses:
 			if !resp.Ok {
-				logger.InfoLogger().Printf("p2p sched: %s declined %s: %s", resp.NodeUUID, req.JobName, resp.Reason)
+				logger.InfoLogger("p2p sched: %s declined %s: %s", resp.NodeUUID, req.JobName, resp.Reason)
 				declined = append(declined, fmt.Sprintf("%s: %s", resp.NodeUUID, resp.Reason))
 				continue
 			}
@@ -281,7 +281,7 @@ func (c *Controller) placeAmong(req scheduling.Requirements, positives []schedul
 		if err == nil {
 			return winnerUUID, declined
 		}
-		logger.InfoLogger().Printf("p2p sched: %s refused assign for %s, trying next candidate", winnerUUID, job.JobName)
+		logger.InfoLogger("p2p sched: %s refused assign for %s, trying next candidate", winnerUUID, job.JobName)
 		declined = append(declined, fmt.Sprintf("%s: assign failed: %v", winnerUUID, err))
 		positives = slices.DeleteFunc(positives, func(b scheduling.Bid) bool { return b.NodeUUID == winnerUUID })
 	}

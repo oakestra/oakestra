@@ -76,9 +76,9 @@ func (c *Controller) resolveDuplicates() {
 		if !ok || placementWins(rec.Generation, c.NodeUUID, gen, host) {
 			continue
 		}
-		logger.InfoLogger().Printf("p2p: %s.%d also runs on %s (gen %d vs our gen %d) — stopping our copy", rec.JobName, instance, host, gen, rec.Generation)
+		logger.InfoLogger("p2p: %s.%d also runs on %s (gen %d vs our gen %d) — stopping our copy", rec.JobName, instance, host, gen, rec.Generation)
 		if err := c.stopLocal(rec); err != nil {
-			logger.ErrorLogger().Printf("p2p: could not stop duplicate %s.%d: %v", rec.JobName, instance, err)
+			logger.ErrorLogger("p2p: could not stop duplicate %s.%d: %v", rec.JobName, instance, err)
 			continue
 		}
 		for _, cust := range LoadCustody() {

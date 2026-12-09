@@ -120,18 +120,18 @@ func NewController(conf config.ConfFile, deploy func(model.Service) error, undep
 func (c *Controller) AnnounceRoster() {
 	_, fp, err := EnsureIdentity(c.NodeUUID)
 	if err != nil {
-		logger.ErrorLogger().Printf("p2p: cannot announce roster identity: %v", err)
+		logger.ErrorLogger("p2p: cannot announce roster identity: %v", err)
 		return
 	}
 	entry := RegistryEntry{JobName: RosterJobName, NodeUUID: c.NodeUUID, Meta: fp}
 	for attempt := 0; attempt < 30; attempt++ {
 		if err := c.nm.Advertise(entry); err == nil {
-			logger.InfoLogger().Printf("p2p: roster identity announced (%s)", fp[:23])
+			logger.InfoLogger("p2p: roster identity announced (%s)", fp[:23])
 			return
 		}
 		time.Sleep(2 * time.Second)
 	}
-	logger.ErrorLogger().Printf("p2p: roster announcement failed — peers may reject our mTLS connections")
+	logger.ErrorLogger("p2p: roster announcement failed — peers may reject our mTLS connections")
 }
 
 // Serve starts the control API (blocking). Run in a goroutine from the daemon.
@@ -178,10 +178,10 @@ func (c *Controller) Serve() error {
 			Handler:   router,
 			TLSConfig: tlsCfg,
 		}
-		logger.InfoLogger().Printf("p2p: control API listening on :%d (mTLS, roster-pinned) 🔒", c.ControlPort)
+		logger.InfoLogger("p2p: control API listening on :%d (mTLS, roster-pinned) 🔒", c.ControlPort)
 		return server.ListenAndServeTLS("", "")
 	}
-	logger.InfoLogger().Printf("p2p: control API listening on :%d (PLAIN — no p2p creds found)", c.ControlPort)
+	logger.InfoLogger("p2p: control API listening on :%d (PLAIN — no p2p creds found)", c.ControlPort)
 	return http.ListenAndServe(fmt.Sprintf(":%d", c.ControlPort), router)
 }
 
@@ -577,7 +577,7 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 	// The host is always one of its own custodians.
 	_ = SaveCustody(CustodyRecord{Job: job, HostUUID: c.NodeUUID, Generation: req.Generation})
 
-	logger.InfoLogger().Printf("p2p: accepted %s.%d (gen %d, instance IP %s)", job.JobName, job.Service.Instance, req.Generation, instanceIP)
+	logger.InfoLogger("p2p: accepted %s.%d (gen %d, instance IP %s)", job.JobName, job.Service.Instance, req.Generation, instanceIP)
 	c.launch(rec)
 	return AssignResponse{Ok: true}
 }
@@ -626,7 +626,7 @@ func (c *Controller) create(rec store.Record) {
 	}
 
 	if err != nil {
-		logger.ErrorLogger().Printf("p2p: could not start %s.%d: %v", job, instance, err)
+		logger.ErrorLogger("p2p: could not start %s.%d: %v", job, instance, err)
 		c.setStatus(job, instance, StatusFailed, err.Error())
 	} else {
 		// unless the container exited already and the runtime said so
@@ -635,7 +635,7 @@ func (c *Controller) create(rec store.Record) {
 			c.statuses[instanceKey{job, instance}] = instanceStatus{StatusRunning, ""}
 		}
 		c.stateMu.Unlock()
-		logger.InfoLogger().Printf("p2p: deployed %s.%d (gen %d)", job, instance, rec.Generation)
+		logger.InfoLogger("p2p: deployed %s.%d (gen %d)", job, instance, rec.Generation)
 	}
 	c.advertiseJob(job)
 }
@@ -690,7 +690,7 @@ func (c *Controller) advertiseJob(jobName string) {
 		return
 	}
 	if err := c.nm.Advertise(entry); err != nil {
-		logger.ErrorLogger().Printf("p2p: advertise %s failed: %v", jobName, err)
+		logger.ErrorLogger("p2p: advertise %s failed: %v", jobName, err)
 	}
 }
 
@@ -783,7 +783,7 @@ func (c *Controller) replicateCustody(rec CustodyRecord) {
 		}
 		if m, ok := byUUID[uuid]; ok {
 			if err := c.postPeer(m, "/ctrl/custody", rec, nil); err != nil {
-				logger.ErrorLogger().Printf("p2p: custody replication of %s to %s failed: %v", rec.Job.JobName, uuid, err)
+				logger.ErrorLogger("p2p: custody replication of %s to %s failed: %v", rec.Job.JobName, uuid, err)
 			}
 		}
 	}
@@ -795,7 +795,7 @@ func (c *Controller) parkPending(job DeployableService, generation int, why stri
 	rec := CustodyRecord{Job: job, Generation: generation, Pending: true, Detail: why}
 	_ = SaveCustody(rec)
 	c.replicateCustody(rec)
-	logger.InfoLogger().Printf("p2p: %s parked as PENDING (no capable node)", job.JobName)
+	logger.InfoLogger("p2p: %s parked as PENDING (no capable node)", job.JobName)
 }
 
 type nodeEventPayload struct {
@@ -820,7 +820,7 @@ func (c *Controller) handleNodeLeave(deadUUID string) {
 	// A node in its maintenance window is rebooting on purpose — do not fail over its
 	// jobs; it reclaims them from its own store on return.
 	if c.inMaintenance(deadUUID) {
-		logger.InfoLogger().Printf("p2p: %s left during its maintenance window — reschedule suppressed", deadUUID)
+		logger.InfoLogger("p2p: %s left during its maintenance window — reschedule suppressed", deadUUID)
 		return
 	}
 	members, err := c.nm.Members()
@@ -838,7 +838,7 @@ func (c *Controller) handleNodeLeave(deadUUID string) {
 		}
 		// Per-SLA opt-out: one-shot / pinned jobs are reported, not moved.
 		if !rec.Job.ShouldReschedule() {
-			logger.InfoLogger().Printf("p2p failover: host %s died but %s has restart policy 'none' — not rescheduling", deadUUID, rec.Job.JobName)
+			logger.InfoLogger("p2p failover: host %s died but %s has restart policy 'none' — not rescheduling", deadUUID, rec.Job.JobName)
 			continue
 		}
 		// Exactly one node reschedules: the primary live custodian by HRW.
@@ -849,13 +849,13 @@ func (c *Controller) handleNodeLeave(deadUUID string) {
 		// was resolved, or a placement this custodian never heard of). Follow it instead
 		// of creating another copy.
 		if host, gen, ok := livePlacement(entries, rec.Job.JobName, rec.Job.Service.Instance, deadUUID); ok {
-			logger.InfoLogger().Printf("p2p failover: %s already runs on %s (gen %d) — not rescheduling", rec.Job.JobName, host, gen)
+			logger.InfoLogger("p2p failover: %s already runs on %s (gen %d) — not rescheduling", rec.Job.JobName, host, gen)
 			rec.HostUUID, rec.Generation = host, gen
 			_ = SaveCustody(rec)
 			continue
 		}
 		gen := rec.Generation + 1
-		logger.InfoLogger().Printf("p2p failover: host %s died, rescheduling %s (gen %d)", deadUUID, rec.Job.JobName, gen)
+		logger.InfoLogger("p2p failover: host %s died, rescheduling %s (gen %d)", deadUUID, rec.Job.JobName, gen)
 		host, err := c.ScheduleJob(rec.Job, false, gen) // RR ServiceIP preserved in rec.Job
 		if err == nil {
 			c.replicateCustody(CustodyRecord{Job: rec.Job, HostUUID: host, Generation: gen})
@@ -916,10 +916,10 @@ func (c *Controller) maintenanceHandler(w http.ResponseWriter, r *http.Request) 
 			continue
 		}
 		if err := c.postPeer(m, "/ctrl/maintenance-mark", mark, nil); err != nil {
-			logger.ErrorLogger().Printf("p2p: maintenance mark to %s failed: %v", m.UUID, err)
+			logger.ErrorLogger("p2p: maintenance mark to %s failed: %v", m.UUID, err)
 		}
 	}
-	logger.InfoLogger().Printf("p2p: maintenance window announced until %s — failover suppressed", time.Unix(mark.Until, 0))
+	logger.InfoLogger("p2p: maintenance window announced until %s — failover suppressed", time.Unix(mark.Until, 0))
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -982,7 +982,7 @@ func (c *Controller) RevokeAndRotate(revokedUUID string) error {
 			continue
 		}
 		if err := c.postPeer(m, "/ctrl/rotate", rotate, nil); err != nil {
-			logger.ErrorLogger().Printf("p2p: key rotation to %s failed: %v — it can re-sync via re-enrollment", m.UUID, err)
+			logger.ErrorLogger("p2p: key rotation to %s failed: %v — it can re-sync via re-enrollment", m.UUID, err)
 		}
 	}
 
@@ -990,7 +990,7 @@ func (c *Controller) RevokeAndRotate(revokedUUID string) error {
 	if err := c.applyRotation(rotate); err != nil {
 		return err
 	}
-	logger.InfoLogger().Printf("p2p: %s revoked; network keys rotated 🔒", revokedUUID)
+	logger.InfoLogger("p2p: %s revoked; network keys rotated 🔒", revokedUUID)
 	return nil
 }
 
@@ -1022,7 +1022,7 @@ func (c *Controller) applyRotation(req rotateRequest) error {
 	}
 	// Rotate the live gossip keyring + data-plane key in the NetManager (no restart).
 	if err := c.nm.Rotate(req.GossipKey); err != nil {
-		logger.ErrorLogger().Printf("p2p: NetManager key rotation failed (will apply on next restart): %v", err)
+		logger.ErrorLogger("p2p: NetManager key rotation failed (will apply on next restart): %v", err)
 	}
 	return nil
 }
@@ -1083,7 +1083,7 @@ func (c *Controller) retryPending() {
 		gen := rec.Generation + 1
 		host, err := c.ScheduleJob(rec.Job, false, gen)
 		if err != nil {
-			logger.InfoLogger().Printf("p2p: PENDING %s still not placed: %v", rec.Job.JobName, err)
+			logger.InfoLogger("p2p: PENDING %s still not placed: %v", rec.Job.JobName, err)
 			// Not when the instance was deleted while this attempt ran: saving the
 			// record again would bring it back.
 			if rec.Detail != err.Error() && HoldsCustody(rec.Job.JobName, rec.Job.Service.Instance) {
@@ -1094,7 +1094,7 @@ func (c *Controller) retryPending() {
 			}
 			continue
 		}
-		logger.InfoLogger().Printf("p2p: PENDING %s placed on %s (gen %d)", rec.Job.JobName, host, gen)
+		logger.InfoLogger("p2p: PENDING %s placed on %s (gen %d)", rec.Job.JobName, host, gen)
 		c.replicateCustody(CustodyRecord{Job: rec.Job, HostUUID: host, Generation: gen})
 	}
 }
@@ -1119,7 +1119,7 @@ func (c *Controller) ReconcileP2P() {
 		// returning host yields.
 		_, gen, placed := livePlacement(entries, rec.JobName, rec.Service.Instance, c.NodeUUID)
 		if placed && gen >= rec.Generation {
-			logger.InfoLogger().Printf("p2p reconcile: %s was re-placed while we were down — yielding", rec.JobName)
+			logger.InfoLogger("p2p reconcile: %s was re-placed while we were down — yielding", rec.JobName)
 			_ = store.Remove(rec.Service.Sname, rec.Service.Instance)
 			c.ipam.Free(appOf(rec.JobName), rec.InstanceIP)
 			continue
@@ -1127,11 +1127,11 @@ func (c *Controller) ReconcileP2P() {
 		// Reclaim: restart from the store with the SAME IPs and generation, re-advertise.
 		if rec.Service.Addon != "" {
 			if err := c.ensureAddonSocket(rec.Service.Addon); err != nil {
-				logger.ErrorLogger().Printf("p2p reconcile: %v", err)
+				logger.ErrorLogger("p2p reconcile: %v", err)
 				continue
 			}
 		}
-		logger.InfoLogger().Printf("p2p reconcile: restoring %s.%d (gen %d)", rec.JobName, rec.Service.Instance, rec.Generation)
+		logger.InfoLogger("p2p reconcile: restoring %s.%d (gen %d)", rec.JobName, rec.Service.Instance, rec.Generation)
 		c.launch(rec)
 	}
 }

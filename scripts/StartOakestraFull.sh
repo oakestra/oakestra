@@ -143,12 +143,7 @@ curl -sfL https://raw.githubusercontent.com/oakestra/oakestra/$OAKESTRA_VERSION/
 curl -sfL https://raw.githubusercontent.com/oakestra/oakestra/$OAKESTRA_VERSION/run-a-cluster/1-DOC.yaml > 1-DOC.yaml
 
 chmod +x downloadConfigFiles.sh
-./downloadConfigFiles.sh run-a-cluster $OAKESTRA_VERSION
-
-if [ $? -ne 0 ]; then
-        echo "Error: Failed to retrieve config files"
-        exit 1
-fi
+./downloadConfigFiles.sh run-a-cluster $OAKESTRA_VERSION || exit 1
 
 #If additional override files provided, download them
 OAK_OVERRIDES=''
@@ -199,6 +194,33 @@ if sudo docker ps -a | grep oakestra >/dev/null 2>&1; then
     echo Exiting without starting Oakestra 1-DOC.
     exit 0
   fi
+fi
+
+# Generate desired state before startup, using the same project and overrides.
+if [[ ",${OVERRIDE_FILES:-}," != *override-no-observe* ]]; then
+    monitoring_services=$(eval "sudo -E docker compose -f 1-DOC.yaml ${OAK_OVERRIDES} config --services") || {
+        echo "Error: failed to resolve Compose services; startup cancelled."
+        exit 1
+    }
+    if printf '%s\n' "$monitoring_services" | grep -Fxq docker_state_exporter; then
+        inventory_generator=./generateContainerInventory.py
+        if [ -f ../scripts/utils/generateContainerInventory.py ]; then
+            inventory_generator=../scripts/utils/generateContainerInventory.py
+        fi
+        if [ ! -f "$inventory_generator" ]; then
+            echo "Error: container monitoring requires generateContainerInventory.py; download matching configuration files."
+            exit 1
+        fi
+        if ! (set -o pipefail
+            eval "sudo -E docker compose -f 1-DOC.yaml ${OAK_OVERRIDES} config --format json" |
+                python3 "$inventory_generator" --output config/container-inventory/containers.prom
+        ); then
+            echo "Error: failed to generate the expected-container inventory; startup cancelled."
+            exit 1
+        fi
+    else
+        echo "Warning: this deployment has no container lifecycle monitoring; skipping inventory generation."
+    fi
 fi
 
 command_exec="sudo -E docker compose -f 1-DOC.yaml ${OAK_OVERRIDES} up -d"

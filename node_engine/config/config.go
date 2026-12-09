@@ -248,7 +248,7 @@ func repairVirtualizations(conf *ConfFile) bool {
 	if dropped == 0 {
 		return false
 	}
-	logger.WarnLogger().Printf("Config: dropped %d virtualization entr(ies) without a runtime (written by an incompatible NodeEngine version)", dropped)
+	logger.WarnLogger("Config: dropped %d virtualization entr(ies) without a runtime (written by an incompatible NodeEngine version)", dropped)
 	hasContainer := false
 	for _, v := range kept {
 		if v.Runtime == string(CONTAINER_RUNTIME) {
@@ -256,7 +256,7 @@ func repairVirtualizations(conf *ConfFile) bool {
 		}
 	}
 	if !hasContainer {
-		logger.WarnLogger().Printf("Config: restoring the default containerd virtualization")
+		logger.WarnLogger("Config: restoring the default containerd virtualization")
 		kept = append(kept, Default().Virtualizations...)
 	}
 	conf.Virtualizations = kept
@@ -284,7 +284,7 @@ func Read() (ConfFile, error) {
 
 	data, err := os.ReadFile(confPath)
 	if errors.Is(err, os.ErrNotExist) || (err == nil && len(data) == 0) {
-		logger.InfoLogger().Printf("Config file missing or empty, using default configuration")
+		logger.InfoLogger("Config file missing or empty, using default configuration")
 		def := Default()
 		return def, writeLocked(def)
 	}
@@ -294,7 +294,7 @@ func Read() (ConfFile, error) {
 
 	var clusterConf ConfFile
 	if err := json.Unmarshal(data, &clusterConf); err != nil {
-		logger.ErrorLogger().Printf("Error reading configuration: %v, resetting the file\n", err)
+		logger.ErrorLogger("Error reading configuration: %v, resetting the file\n", err)
 		if resetErr := writeLocked(Default()); resetErr != nil {
 			return ConfFile{}, resetErr
 		}
@@ -302,7 +302,7 @@ func Read() (ConfFile, error) {
 	}
 	if repairVirtualizations(&clusterConf) {
 		if err := writeLocked(clusterConf); err != nil {
-			logger.ErrorLogger().Printf("Unable to persist the repaired configuration: %v", err)
+			logger.ErrorLogger("Unable to persist the repaired configuration: %v", err)
 		}
 	}
 	return clusterConf, nil
@@ -323,7 +323,7 @@ func writeLocked(conf ConfFile) error {
 		return err
 	}
 	if err := os.MkdirAll(confDir, 0755); err != nil {
-		logger.ErrorLogger().Printf("Failed to create config directory %s: %v\n", confDir, err)
+		logger.ErrorLogger("Failed to create config directory %s: %v\n", confDir, err)
 		return err
 	}
 	return os.WriteFile(confPath, data, 0644)

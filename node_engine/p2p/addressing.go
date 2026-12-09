@@ -364,7 +364,7 @@ func (c *Controller) resolveBlockClaims(view *addressView) {
 	if globalClaimed(mine.Global, true) {
 		block, err := c.ipam.MoveBlock(globalClaim, func(b netip.Prefix) bool { return !globalClaimed(b.String(), false) })
 		if err == nil {
-			logger.InfoLogger().Printf("p2p: global block %s is also claimed by a node with a lower UUID — moved to %s", mine.Global, block)
+			logger.InfoLogger("p2p: global block %s is also claimed by a node with a lower UUID — moved to %s", mine.Global, block)
 		}
 	}
 
@@ -387,7 +387,7 @@ func (c *Controller) resolveBlockClaims(view *addressView) {
 		}
 		moved, err := c.ipam.MoveBlock(serviceClaim(app), func(b netip.Prefix) bool { return !serviceClaimed(b.String(), false) })
 		if err == nil {
-			logger.InfoLogger().Printf("p2p: service block %s for %s is also claimed by a node with a lower UUID — moved to %s", block, app, moved)
+			logger.InfoLogger("p2p: service block %s for %s is also claimed by a node with a lower UUID — moved to %s", block, app, moved)
 		}
 	}
 }
@@ -463,10 +463,10 @@ func (c *Controller) resolveServiceClashes(view *addressView) {
 			address, err = c.ipam.AllocService(app, view.groups.members(app), view.serviceTaken(app))
 		}
 		if err != nil {
-			logger.ErrorLogger().Printf("p2p: %s shares %s with %s and no free address is left: %v", job, service.address, rival.job, err)
+			logger.ErrorLogger("p2p: %s shares %s with %s and no free address is left: %v", job, service.address, rival.job, err)
 			continue
 		}
-		logger.InfoLogger().Printf("p2p: %s shares %s with %s, which was created first — moving to %s", job, service.address, rival.job, address)
+		logger.InfoLogger("p2p: %s shares %s with %s, which was created first — moving to %s", job, service.address, rival.job, address)
 		c.setServiceAddress(job, records, address, service.epoch+1)
 		view.services[job] = serviceAddress{holder: holder{job: job, instance: -1, createdAt: service.createdAt, address: address}, epoch: service.epoch + 1}
 	}
@@ -487,10 +487,10 @@ func (c *Controller) resolveInstanceClashes(view *addressView) {
 		}
 		address, err := c.ipam.AllocGlobal(view.globalTaken())
 		if err != nil {
-			logger.ErrorLogger().Printf("p2p: %s.%d shares %s with %s and no free address is left: %v", rec.JobName, rec.Service.Instance, rec.InstanceIP, rival.job, err)
+			logger.ErrorLogger("p2p: %s.%d shares %s with %s and no free address is left: %v", rec.JobName, rec.Service.Instance, rec.InstanceIP, rival.job, err)
 			continue
 		}
-		logger.InfoLogger().Printf("p2p: %s.%d shares instance address %s with %s — moving to %s", rec.JobName, rec.Service.Instance, rec.InstanceIP, rival.job, address)
+		logger.InfoLogger("p2p: %s.%d shares instance address %s with %s — moving to %s", rec.JobName, rec.Service.Instance, rec.InstanceIP, rival.job, address)
 		c.ipam.Free(appOf(rec.JobName), rec.InstanceIP)
 		rec.InstanceIP = address
 		_ = store.Upsert(rec)

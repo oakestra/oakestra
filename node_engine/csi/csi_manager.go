@@ -49,7 +49,7 @@ func MountVolumes(service model.Service) ([]MountedVolume, error) {
 func UnmountVolumes(mounted []MountedVolume) {
 	for _, mv := range mounted {
 		if err := unmountSingle(mv); err != nil {
-			logger.ErrorLogger().Printf("[CSI] Unmount error for volume %s: %v", mv.VolumeID, err)
+			logger.ErrorLogger("[CSI] Unmount error for volume %s: %v", mv.VolumeID, err)
 		}
 	}
 }
@@ -95,7 +95,7 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 			return MountedVolume{}, fmt.Errorf("NodeStageVolume: %w", err)
 		}
 		mv.StagingPath = stagingPath
-		logger.InfoLogger().Printf("[CSI] Staged volume %s at %s", vol.VolumeID, stagingPath)
+		logger.InfoLogger("[CSI] Staged volume %s at %s", vol.VolumeID, stagingPath)
 	}
 
 	// Publish
@@ -115,7 +115,7 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 		return mv, fmt.Errorf("NodePublishVolume: %w", err)
 	}
 	mv.TargetPath = targetPath
-	logger.InfoLogger().Printf("[CSI] Published volume %s at %s", vol.VolumeID, targetPath)
+	logger.InfoLogger("[CSI] Published volume %s at %s", vol.VolumeID, targetPath)
 
 	// An addon's named volume stands in for a Docker named volume, which takes the owner
 	// of the image's directory. The driver creates it owned by root instead, so an image
@@ -123,7 +123,7 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 	// ever get this directory, so it is opened to any user.
 	if service.Addon != "" {
 		if err := os.Chmod(targetPath, 0o777); err != nil { //nolint:gosec // see above
-			logger.ErrorLogger().Printf("[CSI] Could not make addon volume %s writable: %v", vol.VolumeID, err)
+			logger.ErrorLogger("[CSI] Could not make addon volume %s writable: %v", vol.VolumeID, err)
 		}
 	}
 
@@ -134,7 +134,7 @@ func unmountSingle(mv MountedVolume) error {
 	reg := GetRegistry()
 	plugin, err := reg.Get(mv.DriverName)
 	if err != nil {
-		logger.ErrorLogger().Printf("[CSI] Plugin %s not found during unmount of %s: %v",
+		logger.ErrorLogger("[CSI] Plugin %s not found during unmount of %s: %v",
 			mv.DriverName, mv.VolumeID, err)
 		return nil
 	}
@@ -149,9 +149,9 @@ func unmountSingle(mv MountedVolume) error {
 			TargetPath: mv.TargetPath,
 		})
 		if err != nil {
-			logger.ErrorLogger().Printf("[CSI] NodeUnpublishVolume %s: %v", mv.VolumeID, err)
+			logger.ErrorLogger("[CSI] NodeUnpublishVolume %s: %v", mv.VolumeID, err)
 		} else {
-			logger.InfoLogger().Printf("[CSI] Unpublished volume %s from %s", mv.VolumeID, mv.TargetPath)
+			logger.InfoLogger("[CSI] Unpublished volume %s from %s", mv.VolumeID, mv.TargetPath)
 		}
 		_ = os.Remove(mv.TargetPath)
 	}
@@ -163,9 +163,9 @@ func unmountSingle(mv MountedVolume) error {
 			StagingTargetPath: mv.StagingPath,
 		})
 		if err != nil {
-			logger.ErrorLogger().Printf("[CSI] NodeUnstageVolume %s: %v", mv.VolumeID, err)
+			logger.ErrorLogger("[CSI] NodeUnstageVolume %s: %v", mv.VolumeID, err)
 		} else {
-			logger.InfoLogger().Printf("[CSI] Unstaged volume %s from %s", mv.VolumeID, mv.StagingPath)
+			logger.InfoLogger("[CSI] Unstaged volume %s from %s", mv.VolumeID, mv.StagingPath)
 		}
 		_ = os.Remove(mv.StagingPath)
 	}

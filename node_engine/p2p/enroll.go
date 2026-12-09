@@ -193,7 +193,7 @@ func Genesis(nodeUUID string, globalRange string) (Creds, error) {
 	if err := SaveCreds(creds); err != nil {
 		return Creds{}, err
 	}
-	logger.InfoLogger().Printf("p2p genesis: new network created (node %s rostered)", nodeUUID)
+	logger.InfoLogger("p2p genesis: new network created (node %s rostered)", nodeUUID)
 	return creds, nil
 }
 
@@ -300,7 +300,7 @@ func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
 			return
 		}
 		if err := consumeToken(req.Token); err != nil {
-			logger.ErrorLogger().Printf("p2p enroll: rejected join from %s: %v", req.NodeUUID, err)
+			logger.ErrorLogger("p2p enroll: rejected join from %s: %v", req.NodeUUID, err)
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
@@ -316,7 +316,7 @@ func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
 
 		seeds := []string{fmt.Sprintf("%s:%d", requestHostIP(r), gossipPort)}
 		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange, Portal: creds.Portal})
-		logger.InfoLogger().Printf("p2p enroll: admitted %s (%s)", req.NodeUUID, req.Fingerprint[:23])
+		logger.InfoLogger("p2p enroll: admitted %s (%s)", req.NodeUUID, req.Fingerprint[:23])
 	})
 
 	server := &http.Server{
@@ -324,7 +324,7 @@ func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
 		Handler:   mux,
 		TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 	}
-	logger.InfoLogger().Printf("p2p: enrollment endpoint listening on :%d (TLS)", enrollPort)
+	logger.InfoLogger("p2p: enrollment endpoint listening on :%d (TLS)", enrollPort)
 	return server.ListenAndServeTLS("", "")
 }
 
@@ -389,7 +389,7 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 	if err := SaveCreds(creds); err != nil {
 		return Creds{}, err
 	}
-	logger.InfoLogger().Printf("p2p: enrolled via %s 🟢 (%d member(s) in roster)", pending.Join, len(creds.Roster))
+	logger.InfoLogger("p2p: enrolled via %s 🟢 (%d member(s) in roster)", pending.Join, len(creds.Roster))
 	return creds, nil
 }
 

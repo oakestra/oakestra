@@ -227,7 +227,7 @@ func LinkPortal(nodeUUID, portalURL, installationID, code, certPin string) (Port
 	if err := SaveCreds(creds); err != nil {
 		return PortalLink{}, err
 	}
-	logger.InfoLogger().Printf("p2p portal: network linked to %s as installation %s", link.URL, link.InstallationID)
+	logger.InfoLogger("p2p portal: network linked to %s as installation %s", link.URL, link.InstallationID)
 	return link, nil
 }
 
@@ -419,13 +419,13 @@ func (c *Controller) syncPortalLink() {
 	}
 	if from != "" {
 		if link, err := c.fetchPortalLink(from); err != nil {
-			logger.ErrorLogger().Printf("p2p portal: cannot fetch the link from %s: %v", from, err)
+			logger.ErrorLogger("p2p portal: cannot fetch the link from %s: %v", from, err)
 		} else if link.LinkedAt > mine.LinkedAt {
 			if creds, ok := LoadCreds(); ok {
 				creds.Portal = &link
 				if SaveCreds(creds) == nil {
 					mine = link
-					logger.InfoLogger().Printf("p2p portal: link state taken over from %s", from)
+					logger.InfoLogger("p2p portal: link state taken over from %s", from)
 				}
 			}
 		}
@@ -522,7 +522,7 @@ func (c *Controller) portalLoop(ctx context.Context) {
 			failingSince = started
 		}
 		if err != nil {
-			logger.ErrorLogger().Printf("p2p portal: %v", err)
+			logger.ErrorLogger("p2p portal: %v", err)
 		}
 		if !failingSince.IsZero() && time.Since(failingSince) >= portalGiveUpAfter {
 			// The portal may be down, or only out of this node's reach. Step aside so
@@ -532,7 +532,7 @@ func (c *Controller) portalLoop(ctx context.Context) {
 			c.portal.mu.Lock()
 			c.portal.unreachableUntil = until
 			c.portal.mu.Unlock()
-			logger.InfoLogger().Printf("p2p portal: could not stay connected for %s — stepping aside as gateway for %s", portalGiveUpAfter, portalUnreachableFor)
+			logger.InfoLogger("p2p portal: could not stay connected for %s — stepping aside as gateway for %s", portalGiveUpAfter, portalUnreachableFor)
 			wait, failingSince = portalBackoffBase, time.Time{}
 			continue
 		}
@@ -623,7 +623,7 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 	c.portal.mu.Lock()
 	c.portal.connected, c.portal.since, c.portal.lastError = true, time.Now(), ""
 	c.portal.mu.Unlock()
-	logger.InfoLogger().Printf("p2p portal: connected to %s as gateway of installation %s", link.URL, link.InstallationID)
+	logger.InfoLogger("p2p portal: connected to %s as gateway of installation %s", link.URL, link.InstallationID)
 
 	// The connection is dropped by whichever comes first: silence from the portal for
 	// three pings, the link changing, or another member becoming the gateway.
@@ -796,7 +796,7 @@ func (c *Controller) streamPortal(ctx context.Context, verifier *tokenVerifier, 
 	w := &frameWriter{id: req.ID, send: send, status: http.StatusOK}
 	c.portalRouter().ServeHTTP(w, httpReq)
 	w.finish()
-	logger.InfoLogger().Printf("p2p portal: %s %s %s -> %d", user.Name, method, req.Path, w.status)
+	logger.InfoLogger("p2p portal: %s %s %s -> %d", user.Name, method, req.Path, w.status)
 }
 
 // frameWriter sends what a handler writes to the portal as it is written: a "response"
@@ -914,7 +914,7 @@ func (c *Controller) answerPortal(verifier *tokenVerifier, req portalMessage) po
 	httpReq = httpReq.WithContext(context.WithValue(httpReq.Context(), portalUserKey{}, user))
 	rec := &responseRecorder{status: http.StatusOK}
 	c.portalRouter().ServeHTTP(rec, httpReq)
-	logger.InfoLogger().Printf("p2p portal: %s %s %s -> %d", user.Name, method, req.Path, rec.status)
+	logger.InfoLogger("p2p portal: %s %s %s -> %d", user.Name, method, req.Path, rec.status)
 
 	if rec.body.Len() > portalMaxMessage-1024 {
 		return refuse(http.StatusRequestEntityTooLarge, "the answer is too large to relay")
