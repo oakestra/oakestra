@@ -117,6 +117,11 @@ func (m *Membership) pruneLoop() {
 	defer t.Stop()
 	for range t.C {
 		m.reg.PruneExpired(time.Now().Unix())
+		if m.ml != nil {
+			if orphans := m.reg.DropOrphans(m.MemberUUIDs()); len(orphans) > 0 {
+				logger.InfoLogger().Printf("p2p: dropped %d registry entries of nodes that are no members", len(orphans))
+			}
+		}
 	}
 }
 
@@ -225,6 +230,7 @@ type eventDelegate struct{ m *Membership }
 
 func (e *eventDelegate) NotifyJoin(n *memberlist.Node) {
 	logger.InfoLogger().Printf("p2p: member joined %s (%s)", n.Name, n.Address())
+	e.m.reg.NodeBack(n.Name)
 	if e.m.cfg.OnNodeJoin != nil && n.Name != e.m.cfg.NodeUUID {
 		go e.m.cfg.OnNodeJoin(n.Name)
 	}

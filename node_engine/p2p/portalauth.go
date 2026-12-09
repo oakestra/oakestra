@@ -68,6 +68,8 @@ type tokenVerifier struct {
 	mu      sync.Mutex
 	keys    map[string]any // by key id
 	fetched time.Time
+	// fetchMu is held while the keys are read from the provider.
+	fetchMu sync.Mutex
 }
 
 func newTokenVerifier(link PortalLink) *tokenVerifier {
@@ -108,28 +110,46 @@ func (v *tokenVerifier) verify(token string) (PortalUser, error) {
 // keyFor returns the provider key a token says it was signed with.
 func (v *tokenVerifier) keyFor(token *jwt.Token) (any, error) {
 	kid, _ := token.Header["kid"].(string)
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if key, known := v.keys[kid]; known {
+	if key, known, _ := v.lookup(kid); known {
 		return key, nil
 	}
-	// An unknown key id usually means the provider rotated its keys.
-	if time.Since(v.fetched) < jwksRefetchInterval && v.keys != nil {
+	// An unknown key id usually means the provider rotated its keys. One request reads
+	// them again; the others wait for it here, without keeping tokens signed with a
+	// known key from being checked meanwhile.
+	v.fetchMu.Lock()
+	defer v.fetchMu.Unlock()
+	key, known, recent := v.lookup(kid)
+	if known {
+		return key, nil
+	}
+	if recent {
 		return nil, fmt.Errorf("unknown signing key %q", kid)
 	}
 	keys, err := fetchJWKS(v.client, v.jwksURI)
+	v.mu.Lock()
 	v.fetched = time.Now()
 	if err != nil {
 		if v.keys == nil {
 			v.keys = map[string]any{}
 		}
+		v.mu.Unlock()
 		return nil, fmt.Errorf("cannot read the identity provider's keys: %w", err)
 	}
 	v.keys = keys
-	if key, known := v.keys[kid]; known {
+	v.mu.Unlock()
+	if key, known := keys[kid]; known {
 		return key, nil
 	}
 	return nil, fmt.Errorf("unknown signing key %q", kid)
+}
+
+// lookup returns the key with an id, if it is known, and whether the keys were read
+// recently enough not to be read again.
+func (v *tokenVerifier) lookup(kid string) (key any, known, recent bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	key, known = v.keys[kid]
+	return key, known, v.keys != nil && time.Since(v.fetched) < jwksRefetchInterval
 }
 
 type jwk struct {

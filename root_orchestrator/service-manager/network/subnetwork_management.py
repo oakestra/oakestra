@@ -57,6 +57,10 @@ def new_job_rr_address(job_data):
             if job is not None:
                 if job["job_name"] != job_name:
                     raise Exception("RR ip address already used by another service")
+                # the lookup also matches instance addresses, which a service address in
+                # the range of system-wide unique addresses could otherwise be taken from
+                if any(i.get("instance_ip") == address for i in job.get("instance_list") or []):
+                    raise Exception("RR ip address already used by an instance of the service")
             return address
         else:
             raise Exception("Invalid RR_ip address length")
@@ -124,6 +128,9 @@ def new_instance_ip():
     network = instance_ip_range()
     with instance_ip_lock:
         addr = mongodb_requests.mongo_get_instance_address_from_cache()
+        # an address freed earlier can have been given to a service by its SLA since
+        while addr is not None and mongodb_requests.mongo_find_job_by_ip(addr) is not None:
+            addr = mongodb_requests.mongo_get_instance_address_from_cache()
         while addr is None:
             index = mongodb_requests.mongo_take_next_instance_ip_index()
             if index >= network.num_addresses:

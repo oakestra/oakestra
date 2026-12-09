@@ -289,6 +289,7 @@ var (
 	portalLinkInstallation string
 	portalLinkCode         string
 	portalLinkCert         string
+	portalLinkInsecure     bool
 
 	portalCmd = &cobra.Command{
 		Use:   "portal",
@@ -303,8 +304,9 @@ var (
 			if err := requireP2PMode(); err != nil {
 				return err
 			}
-			payload, _ := json.Marshal(map[string]string{
+			payload, _ := json.Marshal(map[string]any{
 				"url": args[0], "installation_id": portalLinkInstallation, "code": portalLinkCode, "cert_pin": portalLinkCert,
+				"insecure": portalLinkInsecure,
 			})
 			var status p2pnode.PortalStatus
 			if err := ctrlPost("/ctrl/portal", payload, &status); err != nil {
@@ -386,6 +388,8 @@ var (
 			fmt.Printf("      --join    %s:%d \\\n", myIP, enrollPort)
 			fmt.Printf("      --token   %s \\\n", token)
 			fmt.Printf("      --ca-hash %s\n", fp)
+			fmt.Printf("\n  Other users of that machine can see the token while the command runs. To keep it from\n")
+			fmt.Printf("  them, leave --token out and set it in the %s environment variable.\n", joinTokenEnv)
 			return nil
 		},
 	}
@@ -563,6 +567,7 @@ func init() {
 	portalCmd.AddCommand(portalStatusCmd)
 	portalLinkCmd.Flags().StringVar(&portalLinkInstallation, "installation", "", "Installation id issued by the portal")
 	portalLinkCmd.Flags().StringVar(&portalLinkCode, "code", "", "One-time registration code issued by the portal")
+	portalLinkCmd.Flags().BoolVar(&portalLinkInsecure, "insecure", false, "accept a portal reached over plain http: the link secret and user tokens then cross the network unencrypted")
 	portalLinkCmd.Flags().StringVar(&portalLinkCert, "cert", "", "sha256 fingerprint of the portal's certificate, if no public authority signed it")
 	servicesCmd.AddCommand(servicesLsCmd)
 	servicesCmd.AddCommand(servicesLogsCmd)

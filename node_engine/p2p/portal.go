@@ -14,6 +14,7 @@ import (
 	"go_node_engine/logger"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -77,6 +78,11 @@ const (
 	portalMaxMessage = 1 << 20
 	// portalMaxConcurrent bounds the requests answered at the same time.
 	portalMaxConcurrent = 8
+	// portalMaxQueued bounds the requests waiting to be answered on top of those.
+	portalMaxQueued = 64
+	// portalMaxClockSkew is how far ahead of this node's clock a link state may be
+	// dated and still be taken over from another member.
+	portalMaxClockSkew = 5 * time.Minute
 	// portalMaxStreams bounds the addon requests answered at the same time. They have
 	// a limit of their own because one can stay open for long (a streamed answer), and
 	// must not keep the network's API from being answered.
@@ -108,6 +114,37 @@ type PortalLink struct {
 	LinkedAt int64 `json:"linked_at"`
 	// Unlinked marks a link that was removed, so the removal spreads like a link does.
 	Unlinked bool `json:"unlinked,omitempty"`
+	// Insecure lets the portal be reached without TLS although it is not on this
+	// machine. The link secret and the user tokens then cross the network in the clear.
+	Insecure bool `json:"insecure,omitempty"`
+}
+
+// checkTransport reports why an address must not be used for this link: plain HTTP
+// carries the link secret in the clear, so it is refused unless the address is on this
+// machine or the link was explicitly created as insecure.
+func (l PortalLink) checkTransport(address *url.URL) error {
+	switch address.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := address.Hostname()
+		if ip := net.ParseIP(host); l.Insecure || host == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+		return fmt.Errorf("%s is not an https address; link with --insecure to use it regardless", address.Redacted())
+	}
+	return fmt.Errorf("%q is not an http(s) URL", address.Redacted())
+}
+
+// acceptable reports why a link state received from another member is not taken over.
+func (l PortalLink) acceptable() error {
+	if !l.active() {
+		return nil // a removal carries no addresses
+	}
+	if _, err := l.endpoint("", false); err != nil {
+		return err
+	}
+	return l.checkKeySource()
 }
 
 func (l PortalLink) active() bool {
@@ -164,14 +201,30 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { retu
 // endpoint returns the address of one of the portal's endpoints for nodes.
 func (l PortalLink) endpoint(path string, webSocket bool) (string, error) {
 	base, err := url.Parse(strings.TrimRight(l.URL, "/"))
-	if err != nil || base.Host == "" || (base.Scheme != "https" && base.Scheme != "http") {
+	if err != nil || base.Host == "" {
 		return "", fmt.Errorf("portal address %q is not an http(s) URL", l.URL)
+	}
+	if err := l.checkTransport(base); err != nil {
+		return "", fmt.Errorf("portal address: %w", err)
 	}
 	if webSocket {
 		base.Scheme = map[string]string{"https": "wss", "http": "ws"}[base.Scheme]
 	}
 	base.Path += path
 	return base.String(), nil
+}
+
+// checkKeySource reports why the address the user-token keys are read from must not
+// be used: whoever can alter what it serves decides which tokens the network accepts.
+func (l PortalLink) checkKeySource() error {
+	keys, err := url.Parse(l.JWKSURI)
+	if err != nil || keys.Host == "" {
+		return fmt.Errorf("jwks_uri %q is not an http(s) URL", l.JWKSURI)
+	}
+	if err := l.checkTransport(keys); err != nil {
+		return fmt.Errorf("jwks_uri: %w", err)
+	}
+	return nil
 }
 
 type portalRegistration struct {
@@ -191,15 +244,14 @@ type portalRegistered struct {
 // LinkPortal registers this node's network with a portal, using the one-time code the
 // portal issued for the installation, and stores the link with the network
 // credentials. The other members pick it up from this node.
-func LinkPortal(nodeUUID, portalURL, installationID, code, certPin string) (PortalLink, error) {
-	creds, enrolled := LoadCreds()
-	if !enrolled {
+func LinkPortal(nodeUUID, portalURL, installationID, code, certPin string, insecure bool) (PortalLink, error) {
+	if _, enrolled := LoadCreds(); !enrolled {
 		return PortalLink{}, errors.New("this node is not part of a p2p network yet")
 	}
 	if installationID == "" || code == "" {
 		return PortalLink{}, errors.New("an installation id and a registration code are required")
 	}
-	link := PortalLink{URL: strings.TrimRight(portalURL, "/"), InstallationID: installationID, CertPin: certPin}
+	link := PortalLink{URL: strings.TrimRight(portalURL, "/"), InstallationID: installationID, CertPin: certPin, Insecure: insecure}
 	target, err := link.endpoint("/p2p/v1/register", false)
 	if err != nil {
 		return PortalLink{}, err
@@ -222,9 +274,11 @@ func LinkPortal(nodeUUID, portalURL, installationID, code, certPin string) (Port
 		return PortalLink{}, errors.New("the portal's answer lacks link_secret, issuer or jwks_uri")
 	}
 	link.LinkSecret, link.Issuer, link.JWKSURI, link.Audience = registered.LinkSecret, registered.Issuer, registered.JWKSURI, registered.Audience
+	if err := link.checkKeySource(); err != nil {
+		return PortalLink{}, err
+	}
 	link.LinkedAt = time.Now().Unix()
-	creds.Portal = &link
-	if err := SaveCreds(creds); err != nil {
+	if _, err := UpdateCreds(func(creds *Creds) error { creds.Portal = &link; return nil }); err != nil {
 		return PortalLink{}, err
 	}
 	logger.InfoLogger("p2p portal: network linked to %s as installation %s", link.URL, link.InstallationID)
@@ -234,12 +288,14 @@ func LinkPortal(nodeUUID, portalURL, installationID, code, certPin string) (Port
 // UnlinkPortal removes the network's portal link. The removal spreads to the other
 // members the same way a link does.
 func UnlinkPortal() error {
-	creds, enrolled := LoadCreds()
-	if !enrolled {
+	_, err := UpdateCreds(func(creds *Creds) error {
+		creds.Portal = &PortalLink{Unlinked: true, LinkedAt: time.Now().Unix()}
+		return nil
+	})
+	if errors.Is(err, errNotEnrolled) {
 		return errors.New("this node is not part of a p2p network yet")
 	}
-	creds.Portal = &PortalLink{Unlinked: true, LinkedAt: time.Now().Unix()}
-	return SaveCreds(creds)
+	return err
 }
 
 // portalState is the link as stored on this node: the zero value when the network was
@@ -295,6 +351,7 @@ type portalLinkRequest struct {
 	InstallationID string `json:"installation_id"`
 	Code           string `json:"code"`
 	CertPin        string `json:"cert_pin"`
+	Insecure       bool   `json:"insecure"`
 }
 
 func (c *Controller) portalLinkHandler(w http.ResponseWriter, r *http.Request) {
@@ -303,7 +360,7 @@ func (c *Controller) portalLinkHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if _, err := LinkPortal(c.NodeUUID, req.URL, req.InstallationID, req.Code, req.CertPin); err != nil {
+	if _, err := LinkPortal(c.NodeUUID, req.URL, req.InstallationID, req.Code, req.CertPin, req.Insecure); err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -412,21 +469,23 @@ func (c *Controller) portalGateway() string {
 func (c *Controller) syncPortalLink() {
 	mine := portalState()
 	newest, from := mine.LinkedAt, ""
+	// The later state wins, so one dated in the future would win over every change
+	// made until then. A member whose clock runs that far ahead is not followed.
+	latest := time.Now().Add(portalMaxClockSkew).Unix()
 	for uuid, notice := range c.portalNotices() {
-		if notice.LinkedAt > newest {
+		if notice.LinkedAt > newest && notice.LinkedAt <= latest {
 			newest, from = notice.LinkedAt, uuid
 		}
 	}
 	if from != "" {
 		if link, err := c.fetchPortalLink(from); err != nil {
 			logger.ErrorLogger("p2p portal: cannot fetch the link from %s: %v", from, err)
-		} else if link.LinkedAt > mine.LinkedAt {
-			if creds, ok := LoadCreds(); ok {
-				creds.Portal = &link
-				if SaveCreds(creds) == nil {
-					mine = link
-					logger.InfoLogger("p2p portal: link state taken over from %s", from)
-				}
+		} else if err := link.acceptable(); err != nil {
+			logger.ErrorLogger("p2p portal: the link held by %s is not taken over: %v", from, err)
+		} else if link.LinkedAt > mine.LinkedAt && link.LinkedAt <= latest {
+			if _, err := UpdateCreds(func(creds *Creds) error { creds.Portal = &link; return nil }); err == nil {
+				mine = link
+				logger.InfoLogger("p2p portal: link state taken over from %s", from)
 			}
 		}
 	}
@@ -666,6 +725,7 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 
 	verifier := newTokenVerifier(link)
 	slots := make(chan struct{}, portalMaxConcurrent)
+	queued := make(chan struct{}, portalMaxConcurrent+portalMaxQueued)
 	streams := make(chan struct{}, portalMaxStreams)
 	var open sync.Map // request id -> cancel, for the addon requests being answered
 	for {
@@ -698,10 +758,23 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 				}(msg)
 				continue
 			}
-			slots <- struct{}{}
+			// Never wait here: this loop also reads the portal's pongs and cancels.
+			select {
+			case queued <- struct{}{}:
+			default:
+				body, _ := json.Marshal(map[string]string{"message": "too many requests are waiting"})
+				_ = send(portalMessage{Type: "response", ID: msg.ID, Status: http.StatusTooManyRequests, Body: body})
+				continue
+			}
 			running.Add(1)
 			go func(req portalMessage) {
 				defer running.Done()
+				defer func() { <-queued }()
+				select {
+				case slots <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
 				defer func() { <-slots }()
 				_ = send(c.answerPortal(verifier, req))
 			}(msg)

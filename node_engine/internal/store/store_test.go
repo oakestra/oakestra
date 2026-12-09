@@ -2,6 +2,8 @@ package store
 
 import (
 	"go_node_engine/model"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -46,5 +48,33 @@ func TestUpsertRemoveLoad(t *testing.T) {
 	recs, _ = Load()
 	if len(recs) != 1 || recs[0].Service.Instance != 1 {
 		t.Fatalf("after remove: got %v; want only instance 1", recs)
+	}
+}
+
+// A store that cannot be parsed is kept, not overwritten by the next write.
+func TestCorruptStoreIsMovedAside(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path, err := storePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const corrupt = `[{"job_name": "a.b.c.d", "serv`
+	if err := os.WriteFile(path, []byte(corrupt), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	records, err := Load()
+	if err != nil || len(records) != 0 {
+		t.Fatalf("Load = %v, %v; want an empty store", records, err)
+	}
+	if err := Upsert(Record{JobName: "e.f.g.h", Service: model.Service{Sname: "e.f.g.h"}}); err != nil {
+		t.Fatal(err)
+	}
+	kept, _ := filepath.Glob(path + ".corrupt-*")
+	if len(kept) != 1 {
+		t.Fatalf("copies of the corrupt store: %v; want one", kept)
+	}
+	if data, _ := os.ReadFile(kept[0]); string(data) != corrupt {
+		t.Errorf("the copy holds %q", data)
 	}
 }

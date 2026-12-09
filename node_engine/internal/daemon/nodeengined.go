@@ -117,7 +117,7 @@ func main() {
 		// the parameters stay for the next start, and `NodeEngine portal link` does
 		// the same by hand.
 		if pending := configs.P2P.PendingPortal; pending.URL != "" {
-			if _, err := p2pnode.LinkPortal(configs.NodeUUID, pending.URL, pending.Installation, pending.Code, pending.CertPin); err != nil {
+			if _, err := p2pnode.LinkPortal(configs.NodeUUID, pending.URL, pending.Installation, pending.Code, pending.CertPin, pending.Insecure); err != nil {
 				logger.ErrorLogger("P2P: linking to the portal failed: %v", err)
 			} else {
 				configs.P2P.PendingPortal = config.PendingPortal{}
@@ -144,7 +144,8 @@ func main() {
 	switch configs.OverlayNetwork {
 	case config.AutoOakNetwork:
 		logger.InfoLogger("Looking for local NetManager socket.")
-		_ = exec.Command("systemctl", "enable", "netmanager").Run() // survive reboot
+		// enabled at boot along with the NodeEngine, in both modes; see cmd/root.go
+		_ = exec.Command("systemctl", "enable", "netmanager").Run()
 		cmd := exec.Command("systemctl", "start", "netmanager")
 		_ = cmd.Run()
 		model.EnableOverlay()

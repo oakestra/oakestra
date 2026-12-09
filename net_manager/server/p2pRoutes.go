@@ -74,6 +74,10 @@ func p2pServicesHandler(writer http.ResponseWriter, request *http.Request) {
 	_, _ = writer.Write(P2PRegistry.Snapshot())
 }
 
+// maxAdvertiseBody bounds an advertised registry entry. An entry carries every instance
+// of a job the node hosts, with a status detail of up to 4 KB each.
+const maxAdvertiseBody = 4 << 20
+
 // POST /p2p/service — advertise a locally-hosted service into the gossip registry.
 // The NodeEngine sends the entry with ServiceIPs it allocated; the NetManager fills in
 // the namespace IPs (it owns them) and the node's public endpoint.
@@ -81,7 +85,7 @@ func p2pAdvertiseHandler(writer http.ResponseWriter, request *http.Request) {
 	if !p2pReady(writer) {
 		return
 	}
-	body, _ := io.ReadAll(request.Body)
+	body, _ := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxAdvertiseBody))
 	var entry p2p.RegistryEntry
 	if err := json.Unmarshal(body, &entry); err != nil {
 		writer.WriteHeader(http.StatusBadRequest)

@@ -196,6 +196,32 @@ func callerOf(r *http.Request) (name string, mayWrite bool) {
 	return user.Name, authorize(user, http.MethodPost) == nil
 }
 
+// mayDeploy reports why the caller may not deploy an SLA. A privileged container, and
+// one that mounts a directory of its host, has the run of the node it lands on: a
+// portal user needs the Admin role to ask for either. The CLI on a member node may,
+// since whoever runs it is root there already.
+func mayDeploy(r *http.Request, sla []byte) error {
+	user, relayed := r.Context().Value(portalUserKey{}).(PortalUser)
+	if !relayed || slices.Contains(user.Roles, RoleAdmin) {
+		return nil
+	}
+	services, err := ExpandSLA(sla)
+	if err != nil {
+		return nil // refused for what it is when it is deployed
+	}
+	for _, s := range services {
+		if s.Service.Privileged {
+			return fmt.Errorf("%s asks for a privileged container, which needs the %s role", s.JobName, RoleAdmin)
+		}
+		for _, v := range s.Service.Volumes {
+			if v.CSIDriver == HostpathCSIDriver {
+				return fmt.Errorf("%s mounts a directory of its host, which needs the %s role", s.JobName, RoleAdmin)
+			}
+		}
+	}
+	return nil
+}
+
 // shownSLA returns the SLA entry a service is shown with: what was submitted, with the
 // address the service actually got, and without its environment for a caller who may
 // only read (environment variables are where credentials end up).

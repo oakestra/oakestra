@@ -99,6 +99,7 @@ type PendingPortal struct {
 	Installation string `json:"installation"` // installation id issued by the portal
 	Code         string `json:"code"`         // one-time registration code
 	CertPin      string `json:"cert_pin"`     // optional sha256 fingerprint of the portal's certificate
+	Insecure     bool   `json:"insecure"`     // accept a portal reached over plain http
 }
 
 // PendingEnroll carries one-shot enrollment parameters from the boot/config command
@@ -326,7 +327,17 @@ func writeLocked(conf ConfFile) error {
 		logger.ErrorLogger("Failed to create config directory %s: %v\n", confDir, err)
 		return err
 	}
-	return os.WriteFile(confPath, data, 0644)
+	// The file is world-readable, as tools run by other users read the node's mode from
+	// it, except while it holds a join token or a portal registration code: those are
+	// secrets until the daemon has used and cleared them.
+	perm := os.FileMode(0644)
+	if conf.P2P.Pending.Token != "" || conf.P2P.PendingPortal.Code != "" {
+		perm = 0600
+	}
+	if err := os.WriteFile(confPath, data, perm); err != nil {
+		return err
+	}
+	return os.Chmod(confPath, perm) // WriteFile keeps the mode of a file that exists
 }
 
 // Default returns the built-in node configuration used when no config file

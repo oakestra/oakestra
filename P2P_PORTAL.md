@@ -677,6 +677,10 @@ orchestrator accepts:
 - Fields read per microservice: `virtualization`, `code`, `cmd`, `environment`, `port`, `memory`,
   `vcpus`, `vgpus`, `storage`, `one_shot`, `privileged`, `volumes`, `addresses.rr_ip`,
   `visibility` and `p2p_restart_policy`. Other fields are ignored.
+- The four names may hold letters, digits, `_` and `-` only.
+- A service that is `privileged`, or mounts a directory of its host through the
+  `csi.oakestra.io/hostpath` driver, has the run of the node it lands on. A relayed request that
+  asks for either is answered with `403` unless the user holds the `Admin` role.
 - An SLA can add services to an application that already exists by naming that application.
 - `visibility` and the address rules are described in [P2P_MODE.md](P2P_MODE.md), §9.5 and §9.6.
 
@@ -745,8 +749,11 @@ The fingerprint only covers the portal's own address. If the JWKS document is se
 address, that address needs a certificate the nodes trust; the simplest setup serves the JWKS
 document from the portal.
 
-Plain `http://` portal addresses are accepted, for development only: the link secret and the user
-tokens would cross the network unprotected.
+A plain `http://` portal address is accepted when the portal runs on the node itself
+(`localhost` or a loopback address). Anywhere else the link secret and the user tokens would cross
+the network unprotected, so the node refuses the address unless the network is linked with
+`--insecure` (`--portal-insecure` at boot), for development only. The same goes for the
+`jwks_uri` the portal answers with.
 
 ---
 

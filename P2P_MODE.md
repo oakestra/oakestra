@@ -304,7 +304,13 @@ Properties:
 - **Any member can onboard, and only members can.** Every member runs `/enroll`, and only
   members hold the PSK to hand out and can mint tokens.
 - **Tokens** are single-use, have a TTL (`--ttl`, default 1 h), and are stored as hashes only. Reuse,
-  expiry and unknown tokens are rejected with `403`.
+  expiry and unknown tokens are rejected with `403`. Of two requests presenting the same token at
+  the same moment only one is admitted. The token can be given in the `OAKESTRA_P2P_TOKEN`
+  environment variable instead of `--token`, which keeps it out of the process list; while it waits
+  in `/etc/oakestra/conf.json` for the daemon to use it, that file is readable by root only.
+- **A token admits a new node, not a replacement for a member.** A join that names the UUID of a
+  member with another certificate is refused with `403` and does not use up the token: the member
+  has to be revoked first.
 - **The `--ca-hash` pin** is the fingerprint of the admitting member's self-signed cert. It
   arrives out of band in the copy-pasted command, so a man in the middle on `:50106` cannot
   impersonate the member without failing the pin check.
@@ -352,20 +358,24 @@ the wire than an unencrypted one, and the host does not have to fragment it.
 
 `NodeEngine revoke <node-uuid>` calls `/ctrl/revoke` on the local daemon, which runs `RevokeAndRotate`:
 
-1. Remove the node from the local roster.
+1. Remove the node from the local roster and add it to the list of revoked nodes.
 2. Mint a new random PSK.
-3. Fan out `/ctrl/rotate {gossip_key, roster}` to every other live member over mTLS. The control
-   plane is unaffected by the PSK change, so the fan-out keeps working mid-rotation.
+3. Fan out `/ctrl/rotate {gossip_key, roster, revoked}` to every other live member over mTLS. The
+   control plane is unaffected by the PSK change, so the fan-out keeps working mid-rotation. A
+   member the rotation does not reach is offered it again every 30 s for 10 minutes.
 4. Each member (and finally the revoker itself) saves the new credentials and calls NetManager
    `/p2p/rotate`. That installs the new key in the memberlist keyring, makes it primary, drops the
-   old one, and re-keys the data plane. No restart is needed.
+   old one, and re-keys the data plane. No restart is needed. Tunnel packets sealed under the old
+   data key are still opened for 60 s, since members do not rotate at the same instant.
 
-The revoked node still holds only the old PSK, so it can no longer read or inject gossip or
-tunnel traffic. Memberlist then declares it dead, and its registry entries, including its
-`__roster__` fingerprint, are removed (see [§10.2](#102-host-failure--failover)).
+The revoked node still holds only the old PSK, so it can no longer read or inject gossip, nor,
+once the 60 s have passed, tunnel traffic. Its certificate stops being accepted on the control
+plane at once, including on a resumed TLS session, even though its `__roster__` announcement
+stays in the registry until memberlist declares it dead (see [§10.2](#102-host-failure--failover)).
+Enrolling the node again with a new token makes it a member again.
 
 If the daemon is down, the CLI falls back to removing the node from the local roster only. A
-member that missed the rotation fan-out cannot decrypt gossip any more and has to re-enroll.
+member the rotation never reached cannot decrypt gossip any more and has to re-enroll.
 
 ---
 
@@ -1250,7 +1260,11 @@ The shared-subnet work applies to **both** modes:
   `creds.json`. Other members learn the joiner's fingerprint from its own `__roster__`
   advertisement, which is trusted because it arrived over PSK-authenticated gossip. Any PSK holder
   can therefore introduce an identity, so the PSK is the root of trust.
-- **Rotation reaches live members only.** A member that is offline during `revoke` has the old PSK
-  and must re-enroll.
+- **Rotation reaches live members only.** A member that is offline during `revoke`, and for the
+  10 minutes the rotation is retried, has the old PSK and must re-enroll.
+- **The tunnel has no replay protection and one key for all members.** A captured tunnel datagram
+  that is sent again is delivered again, and any member can seal packets with any source address.
+  The checks on incoming callers therefore hold against a proxy that does not apply the rules, not
+  against a member that forges packets.
 - **Planned restarts without `--maintenance` trigger failover**, because graceful leave and crash
   both raise `NotifyLeave`.

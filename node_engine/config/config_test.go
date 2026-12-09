@@ -241,3 +241,50 @@ func TestReadKeepsValidVirtualizations(t *testing.T) {
 		t.Fatalf("got %+v; want %+v", got.Virtualizations, conf.Virtualizations)
 	}
 }
+
+// The config file is world-readable except while it holds a secret the daemon has yet
+// to use.
+func TestConfigHoldingASecretIsNotWorldReadable(t *testing.T) {
+	useTempConfig(t)
+	mode := func() os.FileMode {
+		t.Helper()
+		info, err := os.Stat(confPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Mode().Perm()
+	}
+
+	conf := Default()
+	if err := Write(conf); err != nil {
+		t.Fatal(err)
+	}
+	if mode() != 0644 {
+		t.Errorf("mode without secrets: %o; want 644", mode())
+	}
+
+	conf.P2P.Pending.Token = "abc.def"
+	if err := Write(conf); err != nil {
+		t.Fatal(err)
+	}
+	if mode() != 0600 {
+		t.Errorf("mode with a pending join token: %o; want 600", mode())
+	}
+
+	conf.P2P.Pending.Token = ""
+	conf.P2P.PendingPortal.Code = "one-time"
+	if err := Write(conf); err != nil {
+		t.Fatal(err)
+	}
+	if mode() != 0600 {
+		t.Errorf("mode with a pending portal code: %o; want 600", mode())
+	}
+
+	conf.P2P.PendingPortal = PendingPortal{}
+	if err := Write(conf); err != nil {
+		t.Fatal(err)
+	}
+	if mode() != 0644 {
+		t.Errorf("mode once the secrets are cleared: %o; want 644", mode())
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -97,12 +98,20 @@ type AddonInfo struct {
 
 var (
 	addonNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	notAlnum         = regexp.MustCompile(`[^a-zA-Z0-9]`)
+	// addonVolumePattern is what a named volume of an addon may be called.
+	addonVolumePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
+	notAlnum           = regexp.MustCompile(`[^a-zA-Z0-9]`)
 
 	// ErrAddonExists and ErrAddonUnknown are returned by InstallAddon and RemoveAddon.
 	ErrAddonExists  = errors.New("addon already installed")
 	ErrAddonUnknown = errors.New("addon not installed")
 )
+
+// validPort reports whether s is a port number.
+func validPort(s string) bool {
+	port, err := strconv.Atoi(s)
+	return err == nil && port >= 1 && port <= 65535 && strconv.Itoa(port) == s
+}
 
 // alnum reduces a name to what a job name segment may contain.
 func alnum(name string) string { return notAlnum.ReplaceAllString(name, "") }
@@ -136,8 +145,18 @@ func (d AddonDefinition) validate() error {
 		}
 		seen[short] = s.ServiceName
 		for _, v := range s.Volumes {
-			if source, _, _ := strings.Cut(v, ":"); strings.HasPrefix(source, "/") || strings.HasPrefix(source, ".") {
-				return fmt.Errorf("addon %s: service %s mounts the host path %s; a p2p network only gives addons named volumes", d.Name, s.ServiceName, source)
+			// The name becomes a directory under the addon's own one on the host; a
+			// path, or anything that could lead out of that directory, is refused.
+			if source, _, _ := strings.Cut(v, ":"); !addonVolumePattern.MatchString(source) {
+				return fmt.Errorf("addon %s: service %s mounts %q; a p2p network only gives addons named volumes, "+
+					"whose names are lowercase letters, digits, '_' and '-'", d.Name, s.ServiceName, source)
+			}
+		}
+		for container, host := range s.Ports {
+			port, proto, hasProto := strings.Cut(container, "/")
+			if !validPort(port) || !validPort(host) || (hasProto && proto != "tcp" && proto != "udp") {
+				return fmt.Errorf("addon %s: service %s publishes %q on %q; ports are numbers from 1 to 65535, "+
+					"optionally followed by /tcp or /udp for the container's", d.Name, s.ServiceName, container, host)
 			}
 		}
 	}

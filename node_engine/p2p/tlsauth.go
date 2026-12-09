@@ -2,7 +2,6 @@ package p2p
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"net/http"
 	"sync"
@@ -27,6 +26,7 @@ type rosterVerifier struct {
 	mu        sync.Mutex
 	cached    map[string]bool
 	refreshed time.Time
+	epoch     uint64 // credsEpoch the cache was built at
 }
 
 func newRosterVerifier(nm *NMClient) *rosterVerifier {
@@ -36,19 +36,27 @@ func newRosterVerifier(nm *NMClient) *rosterVerifier {
 func (rv *rosterVerifier) trusted() map[string]bool {
 	rv.mu.Lock()
 	defer rv.mu.Unlock()
-	if time.Since(rv.refreshed) < 10*time.Second && len(rv.cached) > 0 {
+	// A change of the credentials, a revocation above all, takes effect at once.
+	epoch := credsEpoch.Load()
+	if time.Since(rv.refreshed) < 10*time.Second && len(rv.cached) > 0 && rv.epoch == epoch {
 		return rv.cached
 	}
 	fps := map[string]bool{}
-	if creds, ok := LoadCreds(); ok {
-		for _, fp := range creds.Roster {
-			fps[fp] = true
-		}
+	creds, _ := LoadCreds()
+	for _, fp := range creds.Roster {
+		fps[fp] = true
+	}
+	// A revoked node's announcement stays in the registry until the membership layer
+	// drops the node; neither it nor its certificate is trusted meanwhile.
+	revokedFP := map[string]bool{}
+	for _, fp := range creds.Revoked {
+		revokedFP[fp] = true
 	}
 	if rv.nm != nil {
 		if entries, err := rv.nm.Services(); err == nil {
 			for _, e := range entries {
-				if e.JobName == RosterJobName && e.Meta != "" {
+				_, revoked := creds.Revoked[e.NodeUUID]
+				if e.JobName == RosterJobName && e.Meta != "" && !revoked && !revokedFP[e.Meta] {
 					fps[e.Meta] = true
 				}
 			}
@@ -57,17 +65,21 @@ func (rv *rosterVerifier) trusted() map[string]bool {
 	if len(fps) > 0 {
 		rv.cached = fps
 		rv.refreshed = time.Now()
+		rv.epoch = epoch
 	}
 	return fps
 }
 
 // verifyPeer is the custom TLS callback: accept iff the presented cert's
-// fingerprint is in the roster. Used symmetrically for client and server certs.
-func (rv *rosterVerifier) verifyPeer(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-	if len(rawCerts) == 0 {
+// fingerprint is in the roster. Used symmetrically for client and server certs. It is
+// set as VerifyConnection, which unlike VerifyPeerCertificate also runs when a session
+// is resumed: a member revoked since its last connection must not get back in with a
+// session ticket.
+func (rv *rosterVerifier) verifyPeer(state tls.ConnectionState) error {
+	if len(state.PeerCertificates) == 0 {
 		return errors.New("no peer certificate presented")
 	}
-	if rv.trusted()[Fingerprint(rawCerts[0])] {
+	if rv.trusted()[Fingerprint(state.PeerCertificates[0].Raw)] {
 		return nil
 	}
 	return errors.New("peer certificate fingerprint not in the member roster")
@@ -81,10 +93,10 @@ func (rv *rosterVerifier) serverTLSConfig(nodeUUID string) (*tls.Config, error) 
 		return nil, err
 	}
 	return &tls.Config{
-		Certificates:          []tls.Certificate{cert},
-		ClientAuth:            tls.RequireAnyClientCert,
-		VerifyPeerCertificate: rv.verifyPeer,
-		MinVersion:            tls.VersionTLS12,
+		Certificates:     []tls.Certificate{cert},
+		ClientAuth:       tls.RequireAnyClientCert,
+		VerifyConnection: rv.verifyPeer,
+		MinVersion:       tls.VersionTLS12,
 	}, nil
 }
 
@@ -96,10 +108,10 @@ func (rv *rosterVerifier) clientTLSConfig(nodeUUID string) (*tls.Config, error) 
 		return nil, err
 	}
 	return &tls.Config{
-		Certificates:          []tls.Certificate{cert},
-		InsecureSkipVerify:    true, //nolint:gosec // roster-pinned via VerifyPeerCertificate
-		VerifyPeerCertificate: rv.verifyPeer,
-		MinVersion:            tls.VersionTLS12,
+		Certificates:       []tls.Certificate{cert},
+		InsecureSkipVerify: true, //nolint:gosec // roster-pinned via VerifyConnection
+		VerifyConnection:   rv.verifyPeer,
+		MinVersion:         tls.VersionTLS12,
 	}, nil
 }
 

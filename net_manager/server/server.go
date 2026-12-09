@@ -86,7 +86,10 @@ func createListener(port int) net.Listener {
 		}
 		return listener
 	}
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
+	// The API has no authentication of its own: whoever reaches it can register the
+	// node, advertise services and rotate keys. Like the unix socket, the TCP port is
+	// for the NodeEngine on this machine only.
+	listener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
 		log.Fatalf("Could not create listener: %s", err)
 	}
@@ -192,6 +195,14 @@ func register(writer http.ResponseWriter, request *http.Request) {
 	)
 
 	if requestStruct.Mode == "p2p" {
+		// Without the network secret gossip and the tunnel would run unencrypted, and
+		// anyone could join the mesh. A NodeEngine in p2p mode always has one.
+		if requestStruct.GossipKey == "" {
+			logger.ErrorLogger().Println("p2p: registration carries no gossip key, refusing to start an unencrypted p2p network")
+			model.WorkerID = ""
+			writer.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		registerP2P(requestStruct)
 	} else {
 		registerCluster(requestStruct)
@@ -275,16 +286,11 @@ func registerP2P(req registerRequest) {
 	// data-plane encryption: the AEAD key is derived from the same network
 	// secret as the gossip PSK. The tunnel and the container interfaces get a
 	// smaller MTU to make room for what sealing adds to each packet.
-	mtuOverhead := 0
-	if req.GossipKey != "" {
-		Proxy, err = proxy.NewEncrypted(localIP(), proxy.DeriveDataKey(req.GossipKey))
-		if err != nil {
-			logger.ErrorLogger().Printf("p2p: data-plane encryption setup failed: %v", err)
-		}
-		mtuOverhead = proxy.DataEncryptionOverhead
-	} else {
-		Proxy = proxy.New(localIP())
+	Proxy, err = proxy.NewEncrypted(localIP(), proxy.DeriveDataKey(req.GossipKey))
+	if err != nil {
+		log.Fatalf("p2p: data-plane encryption setup failed: %v", err)
 	}
+	mtuOverhead := proxy.DataEncryptionOverhead
 
 	if req.GlobalIPRange != "" {
 		if err := Proxy.SetGlobalSubnetwork(req.GlobalIPRange); err != nil {
@@ -313,8 +319,14 @@ func localIP() netip.Addr {
 // startDatapath connects the proxy to Env's resolver and starts it. Shared by
 // both modes, once Env and Proxy exist.
 func startDatapath() {
-	// namespace IPs are only unique per node: lookups must prefer this node's instances
-	Env.Resolver().SetLocalNode(net.ParseIP(model.NetConfig.NodePublicAddress))
+	// namespace IPs are only unique per node: lookups must prefer this node's instances.
+	// Without a valid address no instance counts as local, and the check on incoming
+	// callers (resolver.AdmitCaller) would let everything through.
+	nodeIP := net.ParseIP(model.NetConfig.NodePublicAddress)
+	if nodeIP == nil {
+		log.Fatalf("NodePublicAddress %q is not an IP address", model.NetConfig.NodePublicAddress)
+	}
+	Env.Resolver().SetLocalNode(nodeIP)
 	// must be set before Listen starts the read loops, or Datapath sees a nil resolver
 	Proxy.SetResolver(Env.Resolver())
 	Proxy.Listen()

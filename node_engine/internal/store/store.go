@@ -5,11 +5,14 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"go_node_engine/logger"
 	"go_node_engine/model"
 	"go_node_engine/util/iotools"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 const storeFileName = "deployments.json"
@@ -65,7 +68,15 @@ func loadLocked() ([]Record, error) {
 	}
 	var records []Record
 	if err := json.Unmarshal(data, &records); err != nil {
-		// A corrupt store must not wedge startup; treat as empty.
+		// A corrupt store must not wedge startup, so the node goes on with an empty
+		// one. The file is moved aside first: the next write would replace it, and
+		// with it the only trace of the instances that may still be running.
+		aside := fmt.Sprintf("%s.corrupt-%d", path, time.Now().Unix())
+		if renameErr := os.Rename(path, aside); renameErr != nil {
+			return nil, fmt.Errorf("deployment store %s is corrupt (%v) and could not be moved aside: %w", path, err, renameErr)
+		}
+		logger.ErrorLogger("deployment store %s is corrupt (%v): kept as %s, starting with an empty one. "+
+			"Instances it listed may still be running and are no longer managed", path, err, aside)
 		return []Record{}, nil
 	}
 	return records, nil

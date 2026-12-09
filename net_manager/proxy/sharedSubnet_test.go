@@ -115,3 +115,38 @@ func TestDataPlaneEncryption(t *testing.T) {
 		}
 	})
 }
+
+func TestDataKeyRotationKeepsOpeningTheOldKeyForAWhile(t *testing.T) {
+	seal := func(secret string, plain string) []byte {
+		t.Helper()
+		peer := &Tunnel{}
+		if err := peer.EnableDataEncryption(DeriveDataKey(secret)); err != nil {
+			t.Fatal(err)
+		}
+		return append([]byte(nil), peer.crypt.seal([][]byte{[]byte(plain)}, &sealScratch{})[0]...)
+	}
+	tunnel := &Tunnel{}
+	for _, secret := range []string{"old-secret", "new-secret"} {
+		if err := tunnel.EnableDataEncryption(DeriveDataKey(secret)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, secret := range []string{"new-secret", "old-secret"} {
+		if got, ok := tunnel.crypt.open(seal(secret, "payload")); !ok || string(got) != "payload" {
+			t.Errorf("packet sealed under %s right after the rotation: open = %q, %v", secret, got, ok)
+		}
+	}
+	if _, ok := tunnel.crypt.open(seal("never-used", "payload")); ok {
+		t.Error("a packet sealed under an unrelated key was accepted")
+	}
+
+	// once the grace period is over the old key is as good as any other
+	tunnel.crypt.previous.Load().until = 0
+	if _, ok := tunnel.crypt.open(seal("old-secret", "payload")); ok {
+		t.Error("the old key was still accepted after the grace period")
+	}
+	if got, ok := tunnel.crypt.open(seal("new-secret", "payload")); !ok || string(got) != "payload" {
+		t.Errorf("the current key after the grace period: open = %q, %v", got, ok)
+	}
+}

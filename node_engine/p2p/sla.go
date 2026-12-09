@@ -171,6 +171,11 @@ func ExpandSLA(data []byte) ([]DeployableService, error) {
 			if ms.Name == "" || ms.Namespace == "" {
 				return nil, errors.New("microservice_name and microservice_namespace are required")
 			}
+			for _, name := range []string{app.Name, app.Namespace, ms.Name, ms.Namespace} {
+				if !nameSegment.MatchString(name) {
+					return nil, fmt.Errorf("invalid name %q: application and microservice names and namespaces may only hold letters, digits, '_' and '-'", name)
+				}
+			}
 			jobName := fmt.Sprintf("%s.%s.%s.%s", app.Name, app.Namespace, ms.Name, ms.Namespace)
 			if err := ms.Visibility.Validate(); err != nil {
 				return nil, fmt.Errorf("%s: visibility: %w", jobName, err)

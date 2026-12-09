@@ -40,11 +40,14 @@ func custodyDir() (string, error) {
 }
 
 func custodyPath(jobName string, instance int) (string, error) {
+	// The name becomes a file name, and a record can come from another member.
+	if !validJobName(jobName) {
+		return "", fmt.Errorf("invalid job name %q", jobName)
+	}
 	dir, err := custodyDir()
 	if err != nil {
 		return "", err
 	}
-	// job names are dot-separated alnum segments; safe as a filename
 	return filepath.Join(dir, fmt.Sprintf("%s.%d.json", jobName, instance)), nil
 }
 

@@ -118,16 +118,37 @@ install_from_source() {
     ) || fail "Failed to build or install the Oakestra Net Manager."
 }
 
+# Checks a downloaded archive against the checksums published with the release, before
+# anything from it is run. Releases older than the checksum file are installed as they
+# are, with a warning. This catches a corrupted or swapped archive; it is no signature:
+# the checksums come from the same place as the archives.
+verify_checksum() {
+    archive=$1
+    if [ ! -s "$workdir/SHA256SUMS" ]; then
+        echo "Warning: release $tag publishes no checksums, $archive is installed unverified." >&2
+        return 0
+    fi
+    expected=$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$workdir/SHA256SUMS")
+    [ -n "$expected" ] || fail "The checksums of release $tag do not list $archive."
+    actual=$(sha256sum "$archive" | awk '{ print $1 }')
+    [ "$expected" = "$actual" ] ||
+        fail "Checksum mismatch for $archive: expected $expected, got $actual. Nothing was installed from it."
+}
+
 install_from_release() {
     tag=$1
+    is_tag "$tag" || fail "'$tag' is not a release tag."
     echo "🏷️  Installing Oakestra Node Engine and Net Manager version $tag"
 
     workdir=$(mktemp -d) || fail "Could not create a temporary directory."
     trap 'rm -rf "$workdir"' EXIT
 
+    wget -q -O "$workdir/SHA256SUMS" "$RELEASE_URL/$tag/SHA256SUMS" || rm -f "$workdir/SHA256SUMS"
+
     (
         mkdir "$workdir/node_engine" && cd "$workdir/node_engine" &&
             wget -c "$RELEASE_URL/$tag/NodeEngine_$ARCH.tar.gz" &&
+            verify_checksum "NodeEngine_$ARCH.tar.gz" &&
             tar -xzf "NodeEngine_$ARCH.tar.gz" &&
             chmod +x install.sh &&
             ./install.sh "$ARCH"
@@ -137,8 +158,14 @@ install_from_release() {
     # Older versions only have it on the oakestra-net releases, so fall back to those.
     (
         mkdir "$workdir/net_manager" && cd "$workdir/net_manager" || exit 1
-        wget -q -c "$RELEASE_URL/$tag/NetManager_$ARCH.tar.gz" ||
+        # The checksums cover what this repository released, not the older
+        # oakestra-net releases.
+        if wget -q -c "$RELEASE_URL/$tag/NetManager_$ARCH.tar.gz"; then
+            verify_checksum "NetManager_$ARCH.tar.gz"
+        else
             wget -c "$NET_RELEASE_URL/$tag/NetManager_$ARCH.tar.gz"
+            echo "Warning: NetManager $tag comes from the oakestra-net releases, which publish no checksums." >&2
+        fi
         [ -s "NetManager_$ARCH.tar.gz" ] &&
             tar -xzf "NetManager_$ARCH.tar.gz" &&
             chmod +x install.sh &&
@@ -150,11 +177,14 @@ detect_arch
 
 case "$OAKESTRA_VERSION" in
     "" | main)
-        tag=$(curl -sfL "$RAW_URL/main/version.txt") || fail "Could not look up the latest stable version."
+        tag=$(curl -sfL "$RAW_URL/main/version.txt" | tr -d '[:space:]')
+        [ -n "$tag" ] || fail "Could not look up the latest stable version."
         install_from_release "$tag"
         ;;
     alpha)
-        tag=alpha-$(curl -sfL "$RAW_URL/develop/version.txt") || fail "Could not look up the latest alpha version."
+        tag=$(curl -sfL "$RAW_URL/develop/version.txt" | tr -d '[:space:]')
+        [ -n "$tag" ] || fail "Could not look up the latest alpha version."
+        tag=alpha-$tag
         install_from_release "$tag"
         ;;
     *)

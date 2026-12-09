@@ -88,14 +88,17 @@ jobs:
         run: |
           gh api "repos/$GH_REPO/releases/generate-notes" -f tag_name="$TAG" --jq .body > notes.md
 
+          # scripts/InstallOakestraWorker.sh checks what it downloads against this file.
+          sha256sum NodeEngine_*.tar.gz NetManager_*.tar.gz > SHA256SUMS
+
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" NodeEngine_*.tar.gz NetManager_*.tar.gz --clobber
+            gh release upload "$TAG" NodeEngine_*.tar.gz NetManager_*.tar.gz SHA256SUMS --clobber
             # Stable notes are often edited by hand, so only alphas get overwritten.
             if [[ "$TAG" == alpha-* ]]; then
               gh release edit "$TAG" --notes-file notes.md
             fi
           else
-            gh release create "$TAG" NodeEngine_*.tar.gz NetManager_*.tar.gz \
+            gh release create "$TAG" NodeEngine_*.tar.gz NetManager_*.tar.gz SHA256SUMS \
               --verify-tag --prerelease --notes-file notes.md
           fi
 

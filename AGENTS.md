@@ -112,6 +112,8 @@ Root Orchestrator  (1 per deployment)
 | `NodeEngine` | This repo (`node_engine/`) | Runs on Linux workers. Connects to cluster via MQTT (10003). Receives deployment commands, manages containers/unikernels/VMs. Exposes CLI: `NodeEngine status`, `NodeEngine conf`, `NodeEngine logs`, `NodeEngine stop`. |
 | `NetManager` | This repo (`net_manager/`) | Handles P2P overlay networking between workers (port 50103). Paired with NodeEngine, which starts it as the `netmanager` systemd service. |
 
+**Workers start at boot.** Starting a worker (`NodeEngine -d ...`) also runs `systemctl enable` for the `nodeengine` and `netmanager` units, in cluster mode and in p2p mode alike: after a reboot a cluster worker registers with its cluster again, and a p2p node restores its persisted deployments. `NodeEngine stop` stops the services but leaves them enabled; `sudo systemctl disable nodeengine netmanager` keeps a worker from coming back at the next boot.
+
 ### P2P Mode (clusterless workers)
 
 Workers can alternatively run **standalone in a peer-to-peer mesh** — no root or cluster
@@ -365,7 +367,7 @@ The service managers are built from source like every other component (`docker c
 | root/cluster service manager | Python 3.10, Flask, flask-smorest | pymongo, paho-mqtt (cluster), flask-socketio |
 | Databases | MongoDB 8.0, Redis | — |
 | Messaging | Eclipse Mosquitto 2.0 (MQTT) | — |
-| Networking | oakestra-net (external Go repo) | — |
+| Networking | NetManager (`net_manager/`) + root and cluster service managers, in this repo | — |
 | Observability | Grafana, Loki 2.9.2, Alloy 1.17.0, Prometheus 3.13.2, node_exporter 1.12.1, cAdvisor 0.60.5 | — |
 | Python logging | structlog 26.1.0 + standard-library bridge | JSON schema v1, stdout only |
 

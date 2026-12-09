@@ -61,10 +61,16 @@ func regKey(jobName, nodeUUID string) string { return jobName + "|" + nodeUUID }
 type Registry struct {
 	mu      sync.RWMutex
 	entries map[string]RegistryEntry // regKey -> entry
+	// gone holds the nodes that left, and when (unix seconds). Their entries are
+	// refused while they are listed; see DeleteByNode.
+	gone map[string]int64
+	// absent holds the nodes that have entries but were not members at the last
+	// sweep; see DropOrphans.
+	absent map[string]bool
 }
 
 func NewRegistry() *Registry {
-	return &Registry{entries: make(map[string]RegistryEntry)}
+	return &Registry{entries: make(map[string]RegistryEntry), gone: map[string]int64{}, absent: map[string]bool{}}
 }
 
 // Put inserts/updates a locally-originated entry, bumping its version.
@@ -88,15 +94,65 @@ func (r *Registry) Delete(jobName, nodeUUID string) {
 	delete(r.entries, regKey(jobName, nodeUUID))
 }
 
-// DeleteByNode removes all entries hosted by a node (used on NodeLeave).
+// DeleteByNode removes all entries hosted by a node (used on NodeLeave), and refuses
+// them from then on. Merge has no notion of absence: a peer that has not noticed the
+// node is gone yet still holds its entries, and the next anti-entropy round with it
+// would put them back. A tombstone as Withdraw publishes is no option here, since the
+// entries are the node's own to version: one that was only unreachable for a while
+// would find its services overwritten. So the removal stays local, until the node is
+// seen again (NodeBack).
 func (r *Registry) DeleteByNode(nodeUUID string) []RegistryEntry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.gone[nodeUUID] = time.Now().Unix()
 	removed := make([]RegistryEntry, 0)
 	for k, e := range r.entries {
 		if e.NodeUUID == nodeUUID {
 			removed = append(removed, e)
 			delete(r.entries, k)
+		}
+	}
+	return removed
+}
+
+// NodeBack accepts the entries of a node again (used on NodeJoin).
+func (r *Registry) NodeBack(nodeUUID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.gone, nodeUUID)
+	delete(r.absent, nodeUUID)
+}
+
+// DropOrphans removes the entries of nodes that are no members, given the current
+// ones. It catches what DeleteByNode cannot: entries of a node this one never saw
+// leave, received from a peer that still held them. A node has to be missing at two
+// sweeps in a row, as its entries can arrive just before the news that it joined.
+func (r *Registry) DropOrphans(members []string) []RegistryEntry {
+	live := make(map[string]bool, len(members))
+	for _, uuid := range members {
+		live[uuid] = true
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	removed := make([]RegistryEntry, 0)
+	missing := map[string]bool{}
+	for k, e := range r.entries {
+		if live[e.NodeUUID] {
+			continue
+		}
+		if !r.absent[e.NodeUUID] {
+			missing[e.NodeUUID] = true
+			continue
+		}
+		removed = append(removed, e)
+		delete(r.entries, k)
+	}
+	r.absent = missing
+	// A node that left long ago is covered by the sweep above.
+	expired := time.Now().Add(-TombstoneTTL).Unix()
+	for uuid, since := range r.gone {
+		if since < expired {
+			delete(r.gone, uuid)
 		}
 	}
 	return removed
@@ -162,6 +218,9 @@ func (r *Registry) Merge(buf []byte) int {
 	defer r.mu.Unlock()
 	changed := 0
 	for _, e := range incoming {
+		if _, left := r.gone[e.NodeUUID]; left {
+			continue // see DeleteByNode
+		}
 		k := regKey(e.JobName, e.NodeUUID)
 		if prev, ok := r.entries[k]; !ok || e.Version > prev.Version {
 			r.entries[k] = e

@@ -227,7 +227,15 @@ docker exec root_scheduler env 2>/dev/null | grep -E "MANAGER_URL|RESOURCE_ABSTR
 
 docker exec root_resource_abstractor env 2>/dev/null | grep -E "MONGO_URL|MONGO_PORT" || echo "root_resource_abstractor not running"
 
-docker exec root_service_manager env 2>/dev/null | grep -E "SYSTEM_MANAGER|ROOT_MONGO|JWT" || echo "root_service_manager not running"
+docker exec root_service_manager env 2>/dev/null | grep -E "SYSTEM_MANAGER|ROOT_MONGO|JWT|INSTANCE_IP_RANGE" || echo "root_service_manager not running"
+```
+
+```bash
+# Addons plane (containers are absent with override-no-addons.yml; a 1-DOC deployment
+# names the root ones addons_manager / addons_monitor, without the root_ prefix)
+for c in root_addons_manager root_addons_monitor addons_manager addons_monitor cluster_addons_manager cluster_addons_monitor; do
+    plane=$(docker exec "$c" env 2>/dev/null | grep ^ORCHESTRATION_PLANE=) && echo "$c: $plane"
+done
 ```
 
 ```bash
@@ -245,6 +253,8 @@ docker exec cluster_service_manager env 2>/dev/null | grep -E "ROOT_SERVICE_MANA
 - `CLUSTER_ADDRESS` must be non-empty in cluster_manager and must be the **IP/hostname at which the ROOT can reach this cluster manager** (typically the cluster host's default-route IP). It must NOT be `localhost`, `127.0.0.1`, `0.0.0.0`, or a Docker-internal address like `172.17.x.x` / `172.19.x.x` (those are the docker bridge gateway and not routable from the root). In 1-DOC deployments, `CLUSTER_ADDRESS` should equal `SYSTEM_MANAGER_URL`.
 - `REDIS_ADDR` must match `redis://:rootRedis@root_redis:6379` (root) or `redis://:clusterRedis@cluster_redis:6479` (cluster)
 - `CLUSTER_LOCATION` format: `latitude,longitude,radius` (e.g., `48.1,11.6,1000`)
+- `INSTANCE_IP_RANGE` on root_service_manager is the range instance IPs are allocated from. Unset means the default `10.20.0.0/14`. If it is set, every worker's `/etc/netmanager/tuncfg.json` must carry the same range as `GlobalSubnetwork`, or instances on different workers cannot reach each other (see 9.3b). The range must not overlap a network the nodes sit on.
+- `ORCHESTRATION_PLANE` must be `root` on the root addons manager and monitor and `cluster` on the cluster ones. It decides which addons may be installed (an addon whose `scope` does not list the plane is refused with "cannot be installed at the <plane>: its scope is ...") and prefixes the names of the addon containers the monitor starts. Unset falls back to `root`, which makes a cluster addons manager refuse cluster-scoped addons.
 
 ---
 
@@ -526,6 +536,11 @@ NodeEngine --version 2>/dev/null || /usr/local/bin/NodeEngine --version 2>/dev/n
 NodeEngine status 2>/dev/null || true
 ```
 
+**Worker came back after a reboot.** This is intended: starting a worker enables the
+`nodeengine` and `netmanager` units at boot, in cluster and p2p mode alike. `NodeEngine stop`
+does not undo it. Check with `systemctl is-enabled nodeengine netmanager`, and turn it off with
+`sudo systemctl disable nodeengine netmanager`.
+
 ### 9.3 NetManager Log Location and Status
 
 NetManager writes its log to a **static path** that cannot be configured: `/var/log/oakestra/netmanager.log`.
@@ -544,6 +559,44 @@ systemctl status netmanager 2>/dev/null
 journalctl -u netmanager -n 50 --no-pager 2>/dev/null | grep -iE "error|fail|refused|panic|timeout"
 ps aux | grep -i NetManager
 ```
+
+### 9.3b Overlay Address Ranges
+
+Every worker uses the **same** bridge subnet, `10.18.0.0/26`; namespace IPs are unique per
+node only. The per-node subnet that root and cluster used to hand out is deprecated:
+`GET /api/net/subnet` on the root service manager and the MQTT subnet request to the cluster
+service manager are still answered, but always with the fixed `10.18.0.0`. A
+`[DEPRECATED] subnet request from <node>` line in the cluster service manager log is an
+older NetManager asking, not an error.
+
+| Range | Purpose |
+|---|---|
+| `10.18.0.0/26` | Bridge subnet, identical on every worker |
+| `10.20.0.0/14` | Instance IPs, unique system-wide (configurable, see below) |
+| `10.30.0.0/16` | Service IPs |
+
+```bash
+# Bridge and tunnel addresses on the worker
+ip -4 addr show | grep -E "10\.(18|19|20|30)\."
+ip route | grep -E "10\.(16|18|20|30)\."
+
+# Instance range configured on this worker (absent = default 10.20.0.0/14)
+grep -o '"GlobalSubnetwork"[^,}]*' /etc/netmanager/tuncfg.json 2>/dev/null || echo "GlobalSubnetwork not set: default 10.20.0.0/14"
+
+# P2P mode: the range the network was created with
+sudo grep -o '"global_ip_range"[^,}]*' /etc/oakestra/p2p/creds.json 2>/dev/null
+```
+
+What to look for:
+- **A host network overlapping one of the ranges** (a LAN or VPN in `10.18.x`, `10.20.x`-`10.23.x`
+  or `10.30.x`): overlay traffic or host traffic is routed to the wrong place. Change the
+  instance range (`INSTANCE_IP_RANGE` on the root service manager plus `GlobalSubnetwork` on
+  every worker; in p2p mode `p2p.global_ip_range` on the node that creates the network).
+- **Workers with different instance ranges**: instances are deployed but cannot reach each
+  other across workers. All workers and the root service manager must agree.
+- **A worker with a bridge subnet other than `10.18.0.0/26`** (for instance `10.19.x.x`): it
+  runs a NetManager from before the shared subnet. Mixed versions in one cluster do not
+  interoperate; update the worker.
 
 ### 9.4 NodeEngine Configuration
 
@@ -748,8 +801,13 @@ echo "=== Marketplace Manager ==="
 curl -s --connect-timeout 5 "http://localhost:11102/status" 2>/dev/null || echo "marketplace_manager not responding"
 
 # Check addons_monitor docker socket access
-docker exec addons_monitor ls /var/run/docker.sock 2>/dev/null || echo "WARN: addons_monitor cannot access docker socket"
+docker exec root_addons_monitor ls /var/run/docker.sock 2>/dev/null ||
+    docker exec addons_monitor ls /var/run/docker.sock 2>/dev/null ||
+    echo "WARN: the addons monitor cannot access the docker socket"
 ```
+
+An addon refused with "cannot be installed at the <plane>: its scope is ..." was built for
+another plane. The plane of each addons manager is its `ORCHESTRATION_PLANE` (STEP 3).
 
 ---
 

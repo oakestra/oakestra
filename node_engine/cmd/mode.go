@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go_node_engine/config"
+	"os"
 	"os/exec"
 
 	"github.com/spf13/cobra"
@@ -27,7 +28,7 @@ func init() {
 
 	modeP2PCmd.Flags().BoolVar(&modeP2PInit, "init", false, "Genesis: create a brand-new p2p network")
 	modeP2PCmd.Flags().StringVar(&modeP2PJoin, "join", "", "Enrollment bootstrap address ip:port")
-	modeP2PCmd.Flags().StringVar(&modeP2PToken, "token", "", "Single-use join token")
+	modeP2PCmd.Flags().StringVar(&modeP2PToken, "token", "", "Single-use join token (or set "+joinTokenEnv+")")
 	modeP2PCmd.Flags().StringVar(&modeP2PCaHash, "ca-hash", "", "Trust-anchor pin (sha256:...)")
 
 	modeClusterCmd.Flags().IntVarP(&clusterPort, "port", "p", 10100, "Cluster orchestrator port")
@@ -75,6 +76,9 @@ var (
 		Use:   "p2p",
 		Short: "Configure the worker for peer-to-peer mode",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if modeP2PToken == "" {
+				modeP2PToken = os.Getenv(joinTokenEnv)
+			}
 			return applyP2PStartup(modeP2PInit, modeP2PJoin, modeP2PToken, modeP2PCaHash)
 		},
 	}
@@ -228,7 +232,7 @@ func dedupeAppend(list []string, v string) []string {
 
 // stashPortalLink stores the parameters of a portal registration for the daemon, which
 // registers the network with the portal once the node has its p2p network.
-func stashPortalLink(portalURL, installation, code, certPin string) error {
+func stashPortalLink(portalURL, installation, code, certPin string, insecure bool) error {
 	if installation == "" || code == "" {
 		return errors.New("--portal requires both --installation and --portal-code")
 	}
@@ -236,6 +240,6 @@ func stashPortalLink(portalURL, installation, code, certPin string) error {
 	if err != nil {
 		return err
 	}
-	conf.P2P.PendingPortal = config.PendingPortal{URL: portalURL, Installation: installation, Code: code, CertPin: certPin}
+	conf.P2P.PendingPortal = config.PendingPortal{URL: portalURL, Installation: installation, Code: code, CertPin: certPin, Insecure: insecure}
 	return config.Write(conf)
 }

@@ -149,7 +149,10 @@ func (r *ServiceResolver) GetTableEntryByServiceIP(q Query) ServiceLookup {
 
 // AdmitCaller is the receiving node's half of visibility. The calling node's
 // proxy already refuses to route what the rules forbid, but that only holds
-// while every node runs an honest proxy; this check does not depend on it.
+// while every node runs an unmodified proxy; this check catches one that does
+// not apply the rules. It is no defence against a member that forges packets:
+// the caller is identified by the packet's source address, which whoever holds
+// the network secret can set at will.
 //
 // A packet for a namespace address no local service holds is not this check's
 // business and is let through. A caller that cannot be identified, because its

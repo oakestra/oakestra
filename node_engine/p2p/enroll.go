@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"go_node_engine/config"
 	"go_node_engine/logger"
+	"go_node_engine/util/iotools"
 	"io"
 	"io/fs"
 	"math/big"
@@ -23,7 +24,10 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -47,7 +51,18 @@ type Creds struct {
 	GlobalIPRange string `json:"global_ip_range,omitempty"`
 	// Portal is the network's link to a portal, if it has or had one; see portal.go.
 	Portal *PortalLink `json:"portal,omitempty"`
+	// Revoked holds the members that were locked out, node UUID -> cert fingerprint. A
+	// revoked node's own announcement of its fingerprint can outlive the revocation in
+	// the gossiped registry; it is not trusted while the node is listed here.
+	Revoked map[string]string `json:"revoked,omitempty"`
 }
+
+// credsMu serialises every read-modify-write of the stored credentials and tokens.
+var credsMu sync.Mutex
+
+// credsEpoch counts the changes to the stored credentials, so that what was derived
+// from them (the trusted fingerprints) is known to be stale.
+var credsEpoch atomic.Uint64
 
 // GlobalIPRange returns the range of network-wide unique addresses of the network this
 // node belongs to.
@@ -93,7 +108,15 @@ func CredsAccessError() error {
 	return err
 }
 
+// SaveCreds stores the credentials. To change the stored ones use UpdateCreds, which
+// does not lose a change made in between.
 func SaveCreds(c Creds) error {
+	credsMu.Lock()
+	defer credsMu.Unlock()
+	return saveCreds(c)
+}
+
+func saveCreds(c Creds) error {
 	dir, err := credsDir()
 	if err != nil {
 		return err
@@ -102,7 +125,32 @@ func SaveCreds(c Creds) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "creds.json"), data, 0o600)
+	// LoadCreds runs concurrently (on every TLS handshake, among others) and must
+	// never see a partly written file.
+	if err := iotools.WriteFileAtomic(filepath.Join(dir, "creds.json"), data, 0o600); err != nil {
+		return err
+	}
+	credsEpoch.Add(1)
+	return nil
+}
+
+// errNotEnrolled is returned when the node has no stored credentials.
+var errNotEnrolled = errors.New("this node is not enrolled in a p2p network")
+
+// UpdateCreds changes the stored credentials: change is given the current ones and
+// what it leaves in them is stored, unless it returns an error. Concurrent updates
+// are applied one after the other.
+func UpdateCreds(change func(*Creds) error) (Creds, error) {
+	credsMu.Lock()
+	defer credsMu.Unlock()
+	creds, ok := LoadCreds()
+	if !ok {
+		return Creds{}, errNotEnrolled
+	}
+	if err := change(&creds); err != nil {
+		return Creds{}, err
+	}
+	return creds, saveCreds(creds)
 }
 
 // EnsureIdentity loads or creates the node's keypair + self-signed cert (the private key
@@ -215,7 +263,7 @@ func saveTokens(list []issuedToken) error {
 		return err
 	}
 	data, _ := json.Marshal(list)
-	return os.WriteFile(filepath.Join(dir, "tokens.json"), data, 0o600)
+	return iotools.WriteFileAtomic(filepath.Join(dir, "tokens.json"), data, 0o600)
 }
 
 // MintToken creates a single-use join token "<id>.<secret>" valid for ttl. Only the
@@ -231,6 +279,8 @@ func MintToken(ttl time.Duration) (string, error) {
 	}
 	token := hex.EncodeToString(idB) + "." + hex.EncodeToString(secretB)
 	sum := sha256.Sum256([]byte(token))
+	credsMu.Lock()
+	defer credsMu.Unlock()
 	list := loadTokens()
 	list = append(list, issuedToken{
 		ID:     hex.EncodeToString(idB),
@@ -240,7 +290,8 @@ func MintToken(ttl time.Duration) (string, error) {
 	return token, saveTokens(list)
 }
 
-// consumeToken validates a presented token and marks it used (single-use).
+// consumeToken validates a presented token and marks it used (single-use). The caller
+// holds credsMu, so that of two requests presenting the same token only one passes.
 func consumeToken(token string) error {
 	sum := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(sum[:])
@@ -280,6 +331,18 @@ type enrollResponse struct {
 	Portal *PortalLink `json:"portal,omitempty"`
 }
 
+// maxEnrollBody bounds the body of an enrollment request, which anyone can send.
+const maxEnrollBody = 16 << 10
+
+var (
+	// nodeUUIDPattern and fingerprintPattern are what a joiner may present as its
+	// identity: both end up in the roster every member receives.
+	nodeUUIDPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	fingerprintPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+	errUUIDTaken = errors.New("a member with this node UUID exists already: revoke it before enrolling the node anew")
+)
+
 // ServeEnrollment runs the members-only onboarding endpoint on :<enrollPort> over TLS
 // with the node's self-signed cert. Every member runs it — "any node can onboard".
 func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
@@ -288,36 +351,7 @@ func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
 		return err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("/enroll", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		body, _ := io.ReadAll(r.Body)
-		var req enrollRequest
-		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, "bad request", http.StatusBadRequest)
-			return
-		}
-		if err := consumeToken(req.Token); err != nil {
-			logger.ErrorLogger("p2p enroll: rejected join from %s: %v", req.NodeUUID, err)
-			http.Error(w, err.Error(), http.StatusForbidden)
-			return
-		}
-		creds, ok := LoadCreds()
-		if !ok {
-			http.Error(w, "this node is not an enrolled member", http.StatusServiceUnavailable)
-			return
-		}
-		// Admit: roster the new node's fingerprint (a PSK-authenticated
-		// roster update; gossiped to the mesh via the registry on next advertisement).
-		creds.Roster[req.NodeUUID] = req.Fingerprint
-		_ = SaveCreds(creds)
-
-		seeds := []string{fmt.Sprintf("%s:%d", requestHostIP(r), gossipPort)}
-		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange, Portal: creds.Portal})
-		logger.InfoLogger("p2p enroll: admitted %s (%s)", req.NodeUUID, req.Fingerprint[:23])
-	})
+	mux.HandleFunc("/enroll", enrollHandler(gossipPort))
 
 	server := &http.Server{
 		Addr:      fmt.Sprintf(":%d", enrollPort),
@@ -326,6 +360,58 @@ func ServeEnrollment(nodeUUID string, enrollPort, gossipPort int) error {
 	}
 	logger.InfoLogger("p2p: enrollment endpoint listening on :%d (TLS)", enrollPort)
 	return server.ListenAndServeTLS("", "")
+}
+
+// enrollHandler admits the node a join request comes from, if it presents a valid token.
+func enrollHandler(gossipPort int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req enrollRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxEnrollBody)).Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		// Checked before the token is spent, so a malformed request does not use it up.
+		if !nodeUUIDPattern.MatchString(req.NodeUUID) || !fingerprintPattern.MatchString(req.Fingerprint) {
+			http.Error(w, "node_uuid or fingerprint is malformed", http.StatusBadRequest)
+			return
+		}
+		creds, err := UpdateCreds(func(creds *Creds) error {
+			// A token admits a new node. It does not let its holder take the place of
+			// a member: that member has to be revoked first.
+			if known, isMember := creds.Roster[req.NodeUUID]; isMember && known != req.Fingerprint {
+				return errUUIDTaken
+			}
+			if err := consumeToken(req.Token); err != nil {
+				return err
+			}
+			// Admit: roster the new node's fingerprint (a PSK-authenticated
+			// roster update; gossiped to the mesh via the registry on next advertisement).
+			if creds.Roster == nil {
+				creds.Roster = map[string]string{}
+			}
+			creds.Roster[req.NodeUUID] = req.Fingerprint
+			delete(creds.Revoked, req.NodeUUID)
+			return nil
+		})
+		if err != nil {
+			status := http.StatusForbidden
+			if errors.Is(err, errNotEnrolled) {
+				status = http.StatusServiceUnavailable
+			}
+			logger.ErrorLogger("p2p enroll: rejected join from %s: %v", req.NodeUUID, err)
+			http.Error(w, err.Error(), status)
+			return
+		}
+
+		seeds := []string{fmt.Sprintf("%s:%d", requestHostIP(r), gossipPort)}
+		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange, Portal: creds.Portal})
+		logger.InfoLogger("p2p enroll: admitted %s (%s)", req.NodeUUID, req.Fingerprint[:23])
+
+	}
 }
 
 // requestHostIP extracts the IP the joiner reached us on (best seed address for it).
@@ -397,13 +483,17 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 // gossip PSK and data key rotated on every member, which Controller.RevokeAndRotate
 // does; this is the fallback the CLI uses when the daemon is not running.
 func Revoke(nodeUUID string) error {
-	creds, ok := LoadCreds()
-	if !ok {
-		return errors.New("this node is not enrolled in a p2p network")
-	}
-	if _, present := creds.Roster[nodeUUID]; !present {
-		return fmt.Errorf("node %s is not in the roster", nodeUUID)
-	}
-	delete(creds.Roster, nodeUUID)
-	return SaveCreds(creds)
+	_, err := UpdateCreds(func(creds *Creds) error {
+		fp, present := creds.Roster[nodeUUID]
+		if !present {
+			return fmt.Errorf("node %s is not in the roster", nodeUUID)
+		}
+		delete(creds.Roster, nodeUUID)
+		if creds.Revoked == nil {
+			creds.Revoked = map[string]string{}
+		}
+		creds.Revoked[nodeUUID] = fp
+		return nil
+	})
+	return err
 }

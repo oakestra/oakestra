@@ -1,12 +1,14 @@
 package proxy
 
 import (
+	"NetManager/clock"
 	"NetManager/logger"
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"net/netip"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -42,7 +44,22 @@ func DeriveDataKey(secret string) []byte {
 // while the read loops are running.
 type dataCrypt struct {
 	aead atomic.Pointer[cipher.AEAD]
+	// previous is the cipher a rotation replaced. Members do not rotate at the same
+	// instant, so what a peer sealed under the old key is still opened for a while.
+	previous atomic.Pointer[retiredCipher]
 }
+
+// retiredCipher is a replaced cipher and when it stops being accepted, in coarse
+// clock seconds.
+type retiredCipher struct {
+	aead  cipher.AEAD
+	until int64
+}
+
+// DataKeyGrace is how long packets sealed under the previous key are still opened
+// after a rotation. It covers the time a rotation takes to reach every member; a
+// revoked node keeps that long before its traffic is dropped.
+const DataKeyGrace = 60 * time.Second
 
 // sealScratch holds the buffers one batch is sealed into, reused across batches.
 type sealScratch struct {
@@ -57,7 +74,9 @@ func (t *Tunnel) EnableDataEncryption(key []byte) error {
 	if err != nil {
 		return err
 	}
-	t.crypt.aead.Store(&aead)
+	if old := t.crypt.aead.Swap(&aead); old != nil {
+		t.crypt.previous.Store(&retiredCipher{aead: *old, until: time.Now().Add(DataKeyGrace).Unix()})
+	}
 	logger.InfoLogger().Println("Data-plane encryption enabled (XChaCha20-Poly1305) 🔒")
 	return nil
 }
@@ -109,7 +128,22 @@ func (c *dataCrypt) open(buf []byte) (plain []byte, ok bool) {
 	if len(buf) < nonceSize+aead.Overhead() {
 		return nil, false
 	}
+	// Opening in place destroys the ciphertext when it fails, so while a replaced key
+	// is still accepted a copy is kept to try that one on. That is the minute after a
+	// rotation; otherwise nothing is copied.
+	old := c.previous.Load()
+	if old != nil && clock.Unix() > old.until {
+		c.previous.CompareAndSwap(old, nil)
+		old = nil
+	}
+	var sealed []byte
+	if old != nil {
+		sealed = append(sealed, buf[nonceSize:]...)
+	}
 	plain, err := aead.Open(buf[nonceSize:nonceSize], buf[:nonceSize], buf[nonceSize:], nil)
+	if err != nil && old != nil {
+		plain, err = old.aead.Open(buf[nonceSize:nonceSize], buf[:nonceSize], sealed, nil)
+	}
 	if err != nil {
 		return nil, false
 	}

@@ -156,7 +156,16 @@ func TestAddonDefinitionsThatAreRefused(t *testing.T) {
 		"no scope":    {func(d *AddonDefinition) { d.Scope = nil }, "its scope is root, cluster"},
 		"host path": {func(d *AddonDefinition) {
 			d.Services[0].Volumes = []string{"/var/run/docker.sock:/var/run/docker.sock"}
-		}, "host path"},
+		}, "named volumes"},
+		"volume leaving the addon's directory": {func(d *AddonDefinition) {
+			d.Services[0].Volumes = []string{"x/../../../../:/host"}
+		}, "named volumes"},
+		"host port with more in it": {func(d *AddonDefinition) {
+			d.Services[0].Ports = map[string]string{"8080/tcp": "8095;9999"}
+		}, "ports are numbers"},
+		"unknown protocol": {func(d *AddonDefinition) {
+			d.Services[0].Ports = map[string]string{"8080/icmp": "8095"}
+		}, "ports are numbers"},
 		"ui not a service": {func(d *AddonDefinition) { d.UI.Service = "nope" }, "not one of its services"},
 		"bad name":         {func(d *AddonDefinition) { d.Name = "Open AI" }, "lowercase"},
 		"same short name":  {func(d *AddonDefinition) { d.Services[1].ServiceName = "o_o_a" }, "cannot be told apart"},

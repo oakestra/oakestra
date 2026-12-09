@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"go_node_engine/config"
+	"go_node_engine/internal/store"
 	"go_node_engine/logger"
 	"go_node_engine/model"
 	"go_node_engine/p2p/scheduling"
@@ -90,7 +91,9 @@ func newBidRequest(job DeployableService) BidRequest {
 // (runtime and CSI drivers) plus currently-free resources.
 func (c *Controller) evaluateBid(req BidRequest) BidResponse {
 	node := model.GetNodeInfo()
-	freeMem := float64(node.MemoryMB) * (1 - node.MemoryUsed/100)
+	// What was accepted but is not running yet uses no memory so far, and is not to be
+	// promised a second time.
+	freeMem := float64(node.MemoryMB)*(1-node.MemoryUsed/100) - float64(c.reservedMemory())
 
 	// Accept SLA virtualization names ("container") as well as runtime ids ("docker").
 	req.Runtime = runtimeFor(req.Runtime)
@@ -131,6 +134,30 @@ func (c *Controller) evaluateBid(req BidRequest) BidResponse {
 		CSIDrivers: csiDrivers,
 		Reason:     strings.Join(reasons, "; "),
 	}
+}
+
+// reservedMemory is the memory, in MB, of the instances this node accepted and is still
+// creating.
+func (c *Controller) reservedMemory() int {
+	c.stateMu.Lock()
+	creating := map[instanceKey]bool{}
+	for key, s := range c.statuses {
+		if s.status == StatusCreating {
+			creating[key] = true
+		}
+	}
+	c.stateMu.Unlock()
+	if len(creating) == 0 {
+		return 0
+	}
+	reserved := 0
+	records, _ := store.Load()
+	for _, rec := range records {
+		if creating[instanceKey{rec.JobName, rec.Service.Instance}] {
+			reserved += rec.Service.Memory
+		}
+	}
+	return reserved
 }
 
 // Placement defaults, used when the config leaves them unset.

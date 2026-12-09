@@ -54,6 +54,15 @@ type Controller struct {
 	// runInline makes launch create the instance before it returns. Tests only.
 	runInline bool
 
+	// assignMu makes accepting an instance one step: checking that there is room for it
+	// and that it is not hosted here yet, and recording it, which is what the next
+	// check sees.
+	assignMu sync.Mutex
+	// deploying holds the jobs a deployment received by this node is creating, so a
+	// second request for the same job does not create it a second time. Guarded by
+	// stateMu.
+	deploying map[string]bool
+
 	// stateMu guards statuses and createdAwaitingDeploy.
 	stateMu sync.Mutex
 	// statuses holds the last reported status of each locally hosted instance, so an
@@ -287,7 +296,27 @@ func (c *Controller) deployServices(services []DeployableService, localOnly bool
 	for i := range services {
 		job := &services[i]
 		// Creating a service that exists leaves it alone. A client whose request was
-		// cut off asks again, and must not get a second copy or a refusal for it.
+		// cut off asks again, and must not get a second copy or a refusal for it. The
+		// same goes for one that is being created by a request still under way.
+		c.stateMu.Lock()
+		underWay := c.deploying[job.JobName]
+		if !underWay {
+			if c.deploying == nil {
+				c.deploying = map[string]bool{}
+			}
+			c.deploying[job.JobName] = true
+			defer func(name string) {
+				c.stateMu.Lock()
+				delete(c.deploying, name)
+				c.stateMu.Unlock()
+			}(job.JobName)
+		}
+		c.stateMu.Unlock()
+		if underWay {
+			results[i] = DeployResult{JobName: job.JobName, Status: ResultExists,
+				Detail: "the service is being created by another request and was left as it is"}
+			continue
+		}
 		if len(c.instancesOf(job.JobName)) > 0 {
 			results[i] = DeployResult{JobName: job.JobName, RRIP: c.serviceDetails()[job.JobName].RRIP,
 				Status: ResultExists, Detail: "the service exists already and was left as it is; remove it first to change it"}
@@ -519,12 +548,20 @@ func (c *Controller) bidHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if !validJobName(req.JobName) {
+		http.Error(w, "invalid job name", http.StatusBadRequest)
+		return
+	}
 	writeJSON(w, c.evaluateBid(req))
 }
 
 func (c *Controller) assignHandler(w http.ResponseWriter, r *http.Request) {
 	var req AssignRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := checkJob(req.Job); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -536,26 +573,40 @@ func (c *Controller) assignHandler(w http.ResponseWriter, r *http.Request) {
 // background: pulling an image or publishing a volume can take many minutes, far longer
 // than whoever asked should wait for an answer. Until it runs it is listed as CREATING.
 func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
+	rec, err := c.reserveInstance(req)
+	if err != nil {
+		return AssignResponse{Ok: false, Reason: err.Error()}
+	}
+	c.launch(rec)
+	return AssignResponse{Ok: true}
+}
+
+// reserveInstance checks that this node can take an instance and records it as being
+// created, in one step: two assignments arriving together are not both promised the
+// same room, nor is one instance accepted twice.
+func (c *Controller) reserveInstance(req AssignRequest) (store.Record, error) {
 	job := req.Job
+	c.assignMu.Lock()
+	defer c.assignMu.Unlock()
 
 	// TOCTOU re-check: capacity may be gone since we bid.
 	check := c.evaluateBid(newBidRequest(job))
 	if !check.Ok {
-		return AssignResponse{Ok: false, Reason: "resources no longer available"}
+		return store.Record{}, errors.New("resources no longer available")
 	}
 	if c.hostsInstance(job.JobName, job.Service.Instance) {
-		return AssignResponse{Ok: false, Reason: "this node hosts the instance already"}
+		return store.Record{}, errors.New("this node hosts the instance already")
 	}
 
 	instanceIP, err := c.ipam.AllocGlobal(c.globalTakenNow())
 	if err != nil {
-		return AssignResponse{Ok: false, Reason: err.Error()}
+		return store.Record{}, err
 	}
 
 	if job.Service.Addon != "" {
 		if err := c.ensureAddonSocket(job.Service.Addon); err != nil {
 			c.ipam.Free(appOf(job.JobName), instanceIP)
-			return AssignResponse{Ok: false, Reason: err.Error()}
+			return store.Record{}, err
 		}
 	}
 
@@ -572,14 +623,15 @@ func (c *Controller) handleAssign(req AssignRequest) AssignResponse {
 	}
 	if err := store.Upsert(rec); err != nil {
 		c.ipam.Free(appOf(job.JobName), instanceIP)
-		return AssignResponse{Ok: false, Reason: err.Error()}
+		return store.Record{}, err
 	}
+	// From here on the instance counts against what this node can still take.
+	c.setStatus(rec.JobName, rec.Service.Instance, StatusCreating, creatingDetail)
 	// The host is always one of its own custodians.
 	_ = SaveCustody(CustodyRecord{Job: job, HostUUID: c.NodeUUID, Generation: req.Generation})
 
 	logger.InfoLogger("p2p: accepted %s.%d (gen %d, instance IP %s)", job.JobName, job.Service.Instance, req.Generation, instanceIP)
-	c.launch(rec)
-	return AssignResponse{Ok: true}
+	return rec, nil
 }
 
 // hostsInstance reports whether this node has a deployment record of the instance.
@@ -728,6 +780,10 @@ func (c *Controller) ReportStatus(svc model.Service) {
 func (c *Controller) custodyHandler(w http.ResponseWriter, r *http.Request) {
 	var rec CustodyRecord
 	if err := json.NewDecoder(r.Body).Decode(&rec); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := checkJob(rec.Job); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -928,6 +984,8 @@ func (c *Controller) maintenanceHandler(w http.ResponseWriter, r *http.Request) 
 type rotateRequest struct {
 	GossipKey string            `json:"gossip_key"`
 	Roster    map[string]string `json:"roster,omitempty"`
+	// Revoked are the members locked out so far, node UUID -> cert fingerprint.
+	Revoked map[string]string `json:"revoked,omitempty"`
 }
 
 // revokeHandler (local CLI entry): evict a member and rotate the network keys so it can
@@ -976,14 +1034,22 @@ func (c *Controller) RevokeAndRotate(revokedUUID string) error {
 	if err != nil {
 		return err
 	}
-	rotate := rotateRequest{GossipKey: newKey, Roster: creds.Roster}
+	rotate := rotateRequest{GossipKey: newKey, Roster: creds.Roster, Revoked: creds.Revoked}
+	var missed []MemberInfo
 	for _, m := range members {
 		if m.UUID == c.NodeUUID || m.UUID == revokedUUID {
 			continue
 		}
 		if err := c.postPeer(m, "/ctrl/rotate", rotate, nil); err != nil {
-			logger.ErrorLogger("p2p: key rotation to %s failed: %v — it can re-sync via re-enrollment", m.UUID, err)
+			logger.ErrorLogger("p2p: key rotation to %s failed: %v — trying again in the background", m.UUID, err)
+			missed = append(missed, m)
 		}
+	}
+	// A member that keeps the old key cannot gossip with the rest any more, and the
+	// revoked node can still talk to it. The control API does not depend on the key, so
+	// the rotation is offered to it again for a while.
+	if len(missed) > 0 {
+		go c.retryRotation(rotate, missed)
 	}
 
 	// Apply locally last.
@@ -1008,16 +1074,58 @@ func (c *Controller) rotateHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// retryRotation offers a key rotation again to the members it did not reach.
+func (c *Controller) retryRotation(rotate rotateRequest, missed []MemberInfo) {
+	for attempt := 1; attempt <= rotationRetries && len(missed) > 0; attempt++ {
+		time.Sleep(rotationRetryInterval)
+		// Superseded by a later rotation, which goes to every member anyway.
+		if creds, ok := LoadCreds(); !ok || creds.GossipKey != rotate.GossipKey {
+			return
+		}
+		var still []MemberInfo
+		for _, m := range missed {
+			if err := c.postPeer(m, "/ctrl/rotate", rotate, nil); err != nil {
+				still = append(still, m)
+			} else {
+				logger.InfoLogger("p2p: key rotation reached %s", m.UUID)
+			}
+		}
+		missed = still
+	}
+	for _, m := range missed {
+		logger.ErrorLogger("p2p: key rotation never reached %s: it is cut off from the network until it is enrolled again", m.UUID)
+	}
+}
+
+var (
+	rotationRetries       = 20
+	rotationRetryInterval = 30 * time.Second
+)
+
 func (c *Controller) applyRotation(req rotateRequest) error {
-	creds, ok := LoadCreds()
-	if !ok {
+	_, err := UpdateCreds(func(creds *Creds) error {
+		creds.GossipKey = req.GossipKey
+		if req.Roster != nil {
+			creds.Roster = req.Roster
+		}
+		for uuid, fp := range req.Revoked {
+			if creds.Revoked == nil {
+				creds.Revoked = map[string]string{}
+			}
+			creds.Revoked[uuid] = fp
+		}
+		// a member enrolled again since it was revoked is a member
+		for uuid, fp := range creds.Roster {
+			if creds.Revoked[uuid] == fp {
+				delete(creds.Revoked, uuid)
+			}
+		}
+		return nil
+	})
+	if errors.Is(err, errNotEnrolled) {
 		return fmt.Errorf("no p2p credentials")
 	}
-	creds.GossipKey = req.GossipKey
-	if req.Roster != nil {
-		creds.Roster = req.Roster
-	}
-	if err := SaveCreds(creds); err != nil {
+	if err != nil {
 		return err
 	}
 	// Rotate the live gossip keyring + data-plane key in the NetManager (no restart).
@@ -1324,6 +1432,11 @@ func (c *Controller) logsHandler(w http.ResponseWriter, r *http.Request) {
 	if tail <= 0 {
 		tail = 100
 	}
+	// The name becomes a file name here and part of a URL below.
+	if !validJobName(job) {
+		http.Error(w, "invalid job name", http.StatusBadRequest)
+		return
+	}
 	path := filepath.Join(model.GetNodeInfo().LogDirectory, taskid.Generate(job, instance))
 	data, err := os.ReadFile(path)
 	if err == nil {
@@ -1349,9 +1462,9 @@ func (c *Controller) logsHandler(w http.ResponseWriter, r *http.Request) {
 					if m.UUID != e.NodeUUID {
 						continue
 					}
-					url := fmt.Sprintf("%s://%s:%d/ctrl/logs?job=%s&instance=%d&tail=%d",
-						c.scheme, m.IP(), c.ControlPort, job, instance, tail)
-					req, _ := http.NewRequest(http.MethodGet, url, nil)
+					target := fmt.Sprintf("%s://%s:%d/ctrl/logs?job=%s&instance=%d&tail=%d",
+						c.scheme, m.IP(), c.ControlPort, url.QueryEscape(job), instance, tail)
+					req, _ := http.NewRequest(http.MethodGet, target, nil)
 					req.Header.Set("X-Oakestra-Proxied", "1")
 					if resp, err := c.peers.Do(req); err == nil {
 						defer func() { _ = resp.Body.Close() }()
@@ -1575,6 +1688,10 @@ func (c *Controller) buildApplications() []apiApplication {
 func (c *Controller) apiDeployHandler(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	createdBy, _ := callerOf(r)
+	if err := mayDeploy(r, body); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	results := c.DeploySLAAs(body, false, createdBy)
 
 	// Group the scheduling results into root-shaped applications.

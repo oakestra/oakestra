@@ -185,7 +185,7 @@ func newPortalNode(t *testing.T, portal *fakePortal, peerPort int, members ...st
 		maintenance: map[string]int64{},
 	}
 	if portal != nil {
-		if _, err := LinkPortal("self", portal.URL, testInstallation, "one-time", ""); err != nil {
+		if _, err := LinkPortal("self", portal.URL, testInstallation, "one-time", "", false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,13 +230,13 @@ func TestLinkPortalNeedsAValidRegistrationCode(t *testing.T) {
 	if _, err := Genesis("self", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LinkPortal("self", portal.URL, testInstallation, "wrong", ""); err == nil {
+	if _, err := LinkPortal("self", portal.URL, testInstallation, "wrong", "", false); err == nil {
 		t.Fatal("a registration with a wrong code was accepted")
 	}
 	if portalState().active() {
 		t.Fatal("a refused registration left a link behind")
 	}
-	link, err := LinkPortal("self", portal.URL, testInstallation, "one-time", "")
+	link, err := LinkPortal("self", portal.URL, testInstallation, "one-time", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +403,7 @@ func TestMemberInMaintenanceIsNotMadeGateway(t *testing.T) {
 // A member that was not there when the network was linked (or unlinked) learns of it
 // from the gossip and fetches the link from a member that has it.
 func TestMemberPicksUpTheLinkFromAnotherMember(t *testing.T) {
-	link := PortalLink{URL: "https://portal.example", InstallationID: testInstallation, LinkSecret: "s", Issuer: "i", JWKSURI: "j", LinkedAt: 1000}
+	link := PortalLink{URL: "https://portal.example", InstallationID: testInstallation, LinkSecret: "s", Issuer: "i", JWKSURI: "https://portal.example/jwks", LinkedAt: 1000}
 	var served atomic.Value
 	served.Store(link)
 	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

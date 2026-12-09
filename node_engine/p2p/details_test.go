@@ -63,7 +63,7 @@ func linkedSingleNodeMesh(t *testing.T) (*Controller, *registryNetManager, *fake
 	if _, err := Genesis("self", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LinkPortal("self", portal.URL, testInstallation, "one-time", ""); err != nil {
+	if _, err := LinkPortal("self", portal.URL, testInstallation, "one-time", "", false); err != nil {
 		t.Fatal(err)
 	}
 	return c, nm, portal
