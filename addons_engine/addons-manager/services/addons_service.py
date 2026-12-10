@@ -23,6 +23,7 @@ class AddonOutOfScope(Exception):
 def addon_scope(marketplace_addon):
     return marketplace_addon.get("scope") or DEFAULT_SCOPE
 
+
 addons_service = None
 
 

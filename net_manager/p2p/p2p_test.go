@@ -9,9 +9,12 @@ import (
 	"time"
 )
 
-func sampleEntry(job, node, hostIP, sip string) RegistryEntry {
+// sampleJob is the job the sample registry entries are of.
+const sampleJob = "app.ns.svc.ns"
+
+func sampleEntry(node, hostIP, sip string) RegistryEntry {
 	return RegistryEntry{
-		JobName:    job,
+		JobName:    sampleJob,
 		NodeUUID:   node,
 		Generation: 0,
 		Instances: []InstanceEntry{{
@@ -30,10 +33,10 @@ func sampleEntry(job, node, hostIP, sip string) RegistryEntry {
 
 func TestRegistryMergeLWW(t *testing.T) {
 	r := NewRegistry()
-	r.Put(sampleEntry("app.ns.svc.ns", "nodeA", "10.0.0.1", "10.30.1.5"))
+	r.Put(sampleEntry("nodeA", "10.0.0.1", "10.30.1.5"))
 
 	// A stale remote (lower version) must not overwrite.
-	stale := sampleEntry("app.ns.svc.ns", "nodeA", "10.0.0.9", "10.30.1.5")
+	stale := sampleEntry("nodeA", "10.0.0.9", "10.30.1.5")
 	stale.Version = 0
 	r.Merge(mustJSON([]RegistryEntry{stale}))
 	got := r.FindByJob("app.ns.svc.ns")
@@ -42,7 +45,7 @@ func TestRegistryMergeLWW(t *testing.T) {
 	}
 
 	// A newer remote (higher version) wins.
-	newer := sampleEntry("app.ns.svc.ns", "nodeA", "10.0.0.2", "10.30.1.5")
+	newer := sampleEntry("nodeA", "10.0.0.2", "10.30.1.5")
 	newer.Version = 100
 	r.Merge(mustJSON([]RegistryEntry{newer}))
 	got = r.FindByJob("app.ns.svc.ns")
@@ -53,7 +56,7 @@ func TestRegistryMergeLWW(t *testing.T) {
 
 func TestTableEntryConversion(t *testing.T) {
 	r := NewRegistry()
-	r.Put(sampleEntry("app.ns.svc.ns", "nodeA", "10.0.0.1", "10.30.1.5"))
+	r.Put(sampleEntry("nodeA", "10.0.0.1", "10.30.1.5"))
 	entries := r.TableEntriesForServiceIP("10.30.1.5")
 	if len(entries) != 1 {
 		t.Fatalf("got %d table entries; want 1", len(entries))
@@ -79,10 +82,10 @@ func TestGossipConvergence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start A: %v", err)
 	}
-	defer mA.Shutdown()
+	defer func() { _ = mA.Shutdown() }()
 
 	// A advertises a service before B joins.
-	regA.Put(sampleEntry("app.ns.svc.ns", "nodeA", "127.0.0.1", "10.30.1.5"))
+	regA.Put(sampleEntry("nodeA", "127.0.0.1", "10.30.1.5"))
 
 	regB := NewRegistry()
 	mB, err := StartMembership(MembershipConfig{
@@ -92,7 +95,7 @@ func TestGossipConvergence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start B: %v", err)
 	}
-	defer mB.Shutdown()
+	defer func() { _ = mB.Shutdown() }()
 
 	// Join triggers an immediate push/pull state sync; poll for convergence.
 	deadline := time.Now().Add(5 * time.Second)
@@ -121,7 +124,7 @@ func TestWrongTokenCannotJoin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start A: %v", err)
 	}
-	defer mA.Shutdown()
+	defer func() { _ = mA.Shutdown() }()
 
 	regB := NewRegistry()
 	mB, err := StartMembership(MembershipConfig{
@@ -129,7 +132,7 @@ func TestWrongTokenCannotJoin(t *testing.T) {
 		Seeds: []string{"127.0.0.1:57421"},
 	}, regB)
 	if err == nil {
-		defer mB.Shutdown()
+		defer func() { _ = mB.Shutdown() }()
 	}
 	// The wrong key must prevent B from forming a 2-node cluster with A.
 	time.Sleep(500 * time.Millisecond)
@@ -199,7 +202,7 @@ func TestWithdrawPropagatesAsATombstone(t *testing.T) {
 	const job, node = "app.ns.svc.ns", "node-a"
 
 	local := NewRegistry()
-	local.Put(sampleEntry(job, node, "10.0.0.1", "10.30.30.10"))
+	local.Put(sampleEntry(node, "10.0.0.1", "10.30.30.10"))
 
 	// A peer that has the entry and has not heard about the withdrawal yet.
 	peer := NewRegistry()
@@ -269,7 +272,7 @@ func TestMembersAdvertiseTheConfiguredAddress(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	defer m.Shutdown()
+	defer func() { _ = m.Shutdown() }()
 
 	members := m.Members()
 	if len(members) != 1 || members[0].Addr != "203.0.113.7:57415" {

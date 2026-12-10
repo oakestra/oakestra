@@ -103,10 +103,8 @@ var (
 // ensures the node has a stable NodeUUID. Actual enrollment happens
 // in the daemon / NetManager when it boots with mode=p2p.
 func applyP2PStartup(initNet bool, join, token, caHash string) error {
-	if !initNet && join == "" {
-		// Neither genesis nor a join target: only valid if the node is already enrolled.
-		// We allow it (bare re-join with stored creds) but warn on a fresh node below.
-	}
+	// Neither genesis nor a join target is allowed: a bare re-join with stored creds. On a
+	// fresh node the daemon then creates a new network.
 	if join != "" && (token == "" || caHash == "") {
 		return errors.New("--join requires both --token and --ca-hash")
 	}
@@ -219,15 +217,6 @@ func showMode() error {
 		fmt.Printf("Mode: cluster 🟢\n  cluster: %s:%d\n", conf.ClusterAddress, conf.ClusterPort)
 	}
 	return nil
-}
-
-func dedupeAppend(list []string, v string) []string {
-	for _, e := range list {
-		if e == v {
-			return list
-		}
-	}
-	return append(list, v)
 }
 
 // stashPortalLink stores the parameters of a portal registration for the daemon, which

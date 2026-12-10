@@ -101,7 +101,10 @@ sla_schema = {
                                                 "scope": {
                                                     "enum": ["service", "app", "shared", "platform"]
                                                 },
-                                                "apps": {"type": "array", "items": {"type": "string"}},
+                                                "apps": {
+                                                    "type": "array",
+                                                    "items": {"type": "string"},
+                                                },
                                             },
                                         },
                                         "outbound": {
@@ -109,7 +112,10 @@ sla_schema = {
                                             "additionalProperties": False,
                                             "properties": {
                                                 "scope": {"enum": ["service", "app", "shared"]},
-                                                "apps": {"type": "array", "items": {"type": "string"}},
+                                                "apps": {
+                                                    "type": "array",
+                                                    "items": {"type": "string"},
+                                                },
                                             },
                                         },
                                     },

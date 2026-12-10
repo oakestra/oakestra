@@ -8,8 +8,9 @@ import (
 	"testing"
 )
 
-func statusOf(nm *registryNetManager, job string) (status, detail string) {
-	if inst := nm.instances(job); len(inst) == 1 {
+// statusOf returns the advertised status of the one instance of scalingJob.
+func statusOf(nm *registryNetManager) (status, detail string) {
+	if inst := nm.instances(scalingJob); len(inst) == 1 {
 		return inst[0].Status, inst[0].StatusDetail
 	}
 	return "", ""
@@ -27,7 +28,7 @@ func TestCreateAnswersBeforeTheInstanceRuns(t *testing.T) {
 	if len(created) != 1 || created[0].Status != ResultScheduled {
 		t.Fatalf("create: %+v", created)
 	}
-	if status, detail := statusOf(nm, scalingJob); status != StatusCreating || detail == "" {
+	if status, detail := statusOf(nm); status != StatusCreating || detail == "" {
 		t.Fatalf("while it is prepared: status %q, detail %q; want CREATING with a detail", status, detail)
 	}
 	if !c.hostsInstance(scalingJob, 0) {
@@ -35,8 +36,8 @@ func TestCreateAnswersBeforeTheInstanceRuns(t *testing.T) {
 	}
 
 	close(release)
-	waitFor(t, "RUNNING", func() bool { s, _ := statusOf(nm, scalingJob); return s == StatusRunning })
-	if _, detail := statusOf(nm, scalingJob); detail != "" {
+	waitFor(t, "RUNNING", func() bool { s, _ := statusOf(nm); return s == StatusRunning })
+	if _, detail := statusOf(nm); detail != "" {
 		t.Errorf("a running instance still carries the detail %q", detail)
 	}
 }
@@ -49,7 +50,7 @@ func TestAnInstanceThatCannotStartIsListedAsFailed(t *testing.T) {
 	if created := c.DeploySLA([]byte(scalingSLA), false); created[0].Status != ResultScheduled {
 		t.Fatalf("create: %+v", created)
 	}
-	status, detail := statusOf(nm, scalingJob)
+	status, detail := statusOf(nm)
 	if status != StatusFailed || detail != "NodePublishVolume: pull model failed" {
 		t.Fatalf("status %q, detail %q; want FAILED with the runtime's reason", status, detail)
 	}

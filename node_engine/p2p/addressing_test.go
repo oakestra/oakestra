@@ -20,9 +20,9 @@ func appSLA(app, visibility string) []byte {
 }
 
 // foreignService is how another node advertises one instance of a service.
-func foreignService(node, job, rr, instanceIP string, createdAt int64, visibility model.Visibility) RegistryEntry {
+func foreignService(node, job, rr, instanceIP string, createdAt int64) RegistryEntry {
 	return RegistryEntry{
-		JobName: job, NodeUUID: node, CreatedAt: createdAt, Visibility: visibility,
+		JobName: job, NodeUUID: node, CreatedAt: createdAt,
 		Instances: []InstanceEntry{{InstanceNumber: 0, Status: "RUNNING", ServiceIP: []ServiceIPEntry{
 			{Type: "RR", Address: rr}, {Type: "InstanceNumber", Address: instanceIP},
 		}}},
@@ -38,15 +38,19 @@ func deployed(t *testing.T, c *Controller, sla []byte) DeployResult {
 	return res
 }
 
-func localRecord(t *testing.T, job string) store.Record {
+// webJob is the service these tests deploy on the local node.
+const webJob = "one.test.web.prod"
+
+// localRecord returns this node's deployment record of webJob.
+func localRecord(t *testing.T) store.Record {
 	t.Helper()
 	records, _ := store.Load()
 	for _, rec := range records {
-		if rec.JobName == job {
+		if rec.JobName == webJob {
 			return rec
 		}
 	}
-	t.Fatalf("no local record for %s", job)
+	t.Fatalf("no local record for %s", webJob)
 	return store.Record{}
 }
 
@@ -96,8 +100,8 @@ func TestAllocationAvoidsAddressesTheGroupUsesElsewhere(t *testing.T) {
 	c, nm, _ := newSingleNodeMesh(t)
 	first := netip.MustParsePrefix(c.ipam.ServiceBlock("one.test")).Addr().Next().String()
 	nm.foreign = []RegistryEntry{
-		foreignService("peer", "one.test.db.prod", first, "10.20.200.1", 1, model.Visibility{}),
-		foreignService("peer", "far.test.db.prod", netip.MustParseAddr(first).Next().String(), "10.20.200.2", 1, model.Visibility{}),
+		foreignService("peer", "one.test.db.prod", first, "10.20.200.1", 1),
+		foreignService("peer", "far.test.db.prod", netip.MustParseAddr(first).Next().String(), "10.20.200.2", 1),
 	}
 	if got := deployed(t, c, appSLA("one", `{}`)).RRIP; got != netip.MustParseAddr(first).Next().String() {
 		t.Errorf("got %s; want the first address free in the app, the one after %s", got, first)
@@ -109,27 +113,27 @@ func TestAllocationAvoidsAddressesTheGroupUsesElsewhere(t *testing.T) {
 func TestServiceCreatedLaterGivesUpAContestedAddress(t *testing.T) {
 	c, nm, _ := newSingleNodeMesh(t)
 	res := deployed(t, c, appSLA("one", `{}`))
-	const job = "one.test.web.prod"
+	const job = webJob
 
 	// An unrelated app holding the same address is no clash at all.
-	nm.foreign = []RegistryEntry{foreignService("peer", "far.test.db.prod", res.RRIP, "10.20.200.1", 1, model.Visibility{})}
+	nm.foreign = []RegistryEntry{foreignService("peer", "far.test.db.prod", res.RRIP, "10.20.200.1", 1)}
 	c.reconcileAddresses()
-	if got := localRecord(t, job); got.RRip != res.RRIP || got.RREpoch != 0 {
+	if got := localRecord(t); got.RRip != res.RRIP || got.RREpoch != 0 {
 		t.Fatalf("moved to %s (epoch %d) for a service it cannot see", got.RRip, got.RREpoch)
 	}
 
 	// A service of the same app, created after ours: it has to move, we stay.
-	later := localRecord(t, job).CreatedAt + 100
-	nm.foreign = []RegistryEntry{foreignService("peer", "one.test.db.prod", res.RRIP, "10.20.200.1", later, model.Visibility{})}
+	later := localRecord(t).CreatedAt + 100
+	nm.foreign = []RegistryEntry{foreignService("peer", "one.test.db.prod", res.RRIP, "10.20.200.1", later)}
 	c.reconcileAddresses()
-	if got := localRecord(t, job); got.RRip != res.RRIP {
+	if got := localRecord(t); got.RRip != res.RRIP {
 		t.Fatalf("the service created first moved to %s", got.RRip)
 	}
 
 	// Created before ours: we move.
-	nm.foreign = []RegistryEntry{foreignService("peer", "one.test.db.prod", res.RRIP, "10.20.200.1", 1, model.Visibility{})}
+	nm.foreign = []RegistryEntry{foreignService("peer", "one.test.db.prod", res.RRIP, "10.20.200.1", 1)}
 	c.reconcileAddresses()
-	moved := localRecord(t, job)
+	moved := localRecord(t)
 	if moved.RRip == res.RRIP || moved.RREpoch != 1 {
 		t.Fatalf("after the clash: address %s, epoch %d; want a new address and epoch 1", moved.RRip, moved.RREpoch)
 	}
@@ -154,7 +158,7 @@ func TestServiceCreatedLaterGivesUpAContestedAddress(t *testing.T) {
 func TestOtherHostsAdoptTheNewServiceAddress(t *testing.T) {
 	c, nm, _ := newSingleNodeMesh(t)
 	res := deployed(t, c, appSLA("one", `{}`))
-	const job = "one.test.web.prod"
+	const job = webJob
 	records, _ := store.Load()
 	rec := records[0]
 	rec.Service.Instance = 1 // we host instance 1; "aaa" hosts instance 0
@@ -162,11 +166,11 @@ func TestOtherHostsAdoptTheNewServiceAddress(t *testing.T) {
 	_ = store.Upsert(rec)
 	c.advertiseJob(job)
 
-	elsewhere := foreignService("aaa", job, res.RRIP, "10.20.200.9", rec.CreatedAt, model.Visibility{})
-	rival := foreignService("peer", "one.test.db.prod", res.RRIP, "10.20.200.1", 1, model.Visibility{})
+	elsewhere := foreignService("aaa", job, res.RRIP, "10.20.200.9", rec.CreatedAt)
+	rival := foreignService("peer", "one.test.db.prod", res.RRIP, "10.20.200.1", 1)
 	nm.foreign = []RegistryEntry{elsewhere, rival}
 	c.reconcileAddresses()
-	if got := localRecord(t, job); got.RRip != res.RRIP {
+	if got := localRecord(t); got.RRip != res.RRIP {
 		t.Fatalf("a node not hosting the lowest instance picked a new address: %s", got.RRip)
 	}
 
@@ -174,7 +178,7 @@ func TestOtherHostsAdoptTheNewServiceAddress(t *testing.T) {
 	elsewhere.Instances[0].ServiceIP[0].Address = "10.30.99.9"
 	nm.foreign = []RegistryEntry{elsewhere, rival}
 	c.reconcileAddresses()
-	if got := localRecord(t, job); got.RRip != "10.30.99.9" || got.RREpoch != 1 {
+	if got := localRecord(t); got.RRip != "10.30.99.9" || got.RREpoch != 1 {
 		t.Fatalf("did not adopt the new address: %s, epoch %d", got.RRip, got.RREpoch)
 	}
 }
@@ -184,12 +188,12 @@ func TestOtherHostsAdoptTheNewServiceAddress(t *testing.T) {
 func TestInstanceCreatedLaterGivesUpAContestedInstanceAddress(t *testing.T) {
 	c, nm, _ := newSingleNodeMesh(t)
 	deployed(t, c, appSLA("one", `{}`))
-	const job = "one.test.web.prod"
-	before := localRecord(t, job)
+	const job = webJob
+	before := localRecord(t)
 
-	nm.foreign = []RegistryEntry{foreignService("peer", "far.test.db.prod", "10.30.1.1", before.InstanceIP, 1, model.Visibility{})}
+	nm.foreign = []RegistryEntry{foreignService("peer", "far.test.db.prod", "10.30.1.1", before.InstanceIP, 1)}
 	c.reconcileAddresses()
-	after := localRecord(t, job)
+	after := localRecord(t)
 	if after.InstanceIP == before.InstanceIP {
 		t.Fatal("kept an instance address an older instance holds elsewhere")
 	}
@@ -206,7 +210,7 @@ func TestInstanceCreatedLaterGivesUpAContestedInstanceAddress(t *testing.T) {
 func TestNodeWithHigherUUIDLeavesAContestedBlock(t *testing.T) {
 	c, nm, _ := newSingleNodeMesh(t) // this node is "self"
 	deployed(t, c, appSLA("one", `{}`))
-	instanceIP := localRecord(t, "one.test.web.prod").InstanceIP
+	instanceIP := localRecord(t).InstanceIP
 	mine := c.ipam.Claims()
 
 	claim := func(node string, claims BlockClaims) RegistryEntry {
@@ -235,7 +239,7 @@ func TestNodeWithHigherUUIDLeavesAContestedBlock(t *testing.T) {
 	if moved.Service["one.test"] != mine.Service["one.test"] {
 		t.Error("left a service block over an app outside our group")
 	}
-	if localRecord(t, "one.test.web.prod").InstanceIP != instanceIP {
+	if localRecord(t).InstanceIP != instanceIP {
 		t.Error("an address already handed out changed with the block")
 	}
 	nm.mu.Lock()
@@ -293,7 +297,7 @@ func TestDeploymentLinkingClashingGroupsIsRefused(t *testing.T) {
 	if len(*running) != before {
 		t.Error("a refused deployment started something")
 	}
-	if got := localRecord(t, "one.test.web.prod").RRip; got != one.RRIP {
+	if got := localRecord(t).RRip; got != one.RRIP {
 		t.Errorf("a running service was given a new address: %s", got)
 	}
 
