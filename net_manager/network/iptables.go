@@ -14,6 +14,7 @@ type IpTable interface {
 	Append(string, string, ...string) error
 	AppendUnique(string, string, ...string) error
 	Delete(string, string, ...string) error
+	DeleteIfExists(string, string, ...string) error
 	DeleteChain(string, string) error
 	AddChain(string, string) error
 }
@@ -39,6 +40,10 @@ func (t *oakestraIpTable) AppendUnique(table string, chain string, params ...str
 
 func (t *oakestraIpTable) Delete(table string, chain string, params ...string) error {
 	return t.iptable.Delete(table, chain, params...)
+}
+
+func (t *oakestraIpTable) DeleteIfExists(table string, chain string, params ...string) error {
+	return t.iptable.DeleteIfExists(table, chain, params...)
 }
 
 func (t *oakestraIpTable) DeleteChain(table string, chain string) error {

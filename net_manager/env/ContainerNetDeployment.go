@@ -4,6 +4,7 @@ import (
 	"NetManager/logger"
 	"NetManager/mqtt"
 	"NetManager/network"
+	"errors"
 	"fmt"
 	"net"
 	"runtime/debug"
@@ -33,6 +34,16 @@ func InitContainerDeployment(env *Environment) {
 // AttachNetworkToContainer Attach a Docker container to the bridge and the current network environment
 func (h *ContainerDeyplomentHandler) DeployNetwork(pid int, sname string, instancenumber int, portmapping string) (net.IP, net.IP, error) {
 	env := h.env
+	env.containerLock.Lock()
+	defer env.containerLock.Unlock()
+
+	key := fmt.Sprintf("%s.%d", sname, instancenumber)
+	env.deployedServicesLock.RLock()
+	_, exists := env.deployedServices[key]
+	env.deployedServicesLock.RUnlock()
+	if exists {
+		return nil, nil, fmt.Errorf("container network %s already exists or needs cleanup", key)
+	}
 
 	cleanup := func(veth *netlink.Veth) {
 		_ = netlink.LinkDel(veth)
@@ -146,7 +157,7 @@ func (h *ContainerDeyplomentHandler) DeployNetwork(pid int, sname string, instan
 	}
 
 	env.deployedServicesLock.Lock()
-	env.deployedServices[fmt.Sprintf("%s.%d", sname, instancenumber)] = service{
+	env.deployedServices[key] = service{
 		ip:          ip,
 		ipv6:        ipv6,
 		sname:       sname,
@@ -154,28 +165,56 @@ func (h *ContainerDeyplomentHandler) DeployNetwork(pid int, sname string, instan
 		veth:        vethIfce,
 	}
 	env.deployedServicesLock.Unlock()
-	logger.DebugLogger().Printf("New deployedServices table: %v", env.deployedServices)
 	return ip, ipv6, nil
 }
 
-func (env *Environment) DetachContainer(sname string, instance int) {
-	snameAndInstance := fmt.Sprintf("%s.%d", sname, instance)
+// DetachContainer tears down the legacy service/instance assignment without
+// needing the container's PID. Keep the record until every operation succeeds.
+func (env *Environment) DetachContainer(sname string, instance int) error {
+	env.containerLock.Lock()
+	defer env.containerLock.Unlock()
+
+	key := fmt.Sprintf("%s.%d", sname, instance)
 	env.deployedServicesLock.RLock()
-	s, ok := env.deployedServices[snameAndInstance]
+	s, ok := env.deployedServices[key]
 	env.deployedServicesLock.RUnlock()
-	if ok {
-		_ = env.RemoveNsIPEntry(s.ip)
-		env.deployedServicesLock.Lock()
-		delete(env.deployedServices, snameAndInstance)
-		env.deployedServicesLock.Unlock()
-		env.freeContainerAddress(s.ip)
-		env.freeContainerAddress(s.ipv6)
-		_ = network.ManageContainerPorts(s.ip, s.portmapping, network.ClosePorts)
-		_ = network.ManageContainerPorts(s.ipv6, s.portmapping, network.ClosePorts)
-		_ = netlink.LinkDel(s.veth)
-		// if no interest registered delete all remaining info about the service
-		if !mqtt.MqttIsInterestRegistered(sname) {
-			env.RemoveServiceEntries(sname)
+	if !ok {
+		return nil
+	}
+
+	var errs []error
+	for _, ip := range []net.IP{s.ip, s.ipv6} {
+		if err := network.ManageContainerPorts(ip, s.portmapping, network.ClosePorts); err != nil {
+			errs = append(errs, fmt.Errorf("remove port mappings for %s: %w", ip, err))
 		}
 	}
+	if s.veth != nil {
+		host, bridge := s.veth.Name, env.config.HostBridgeName
+		for _, direction := range [][2]string{{bridge, host}, {host, bridge}} {
+			if err := network.ManageContainerForwardRule(direction[0], direction[1], network.ClosePorts); err != nil {
+				errs = append(errs, fmt.Errorf("remove forwarding rule %s to %s: %w", direction[0], direction[1], err))
+			}
+		}
+		if err := deleteContainerVeth(host); err != nil {
+			errs = append(errs, fmt.Errorf("delete veth %s: %w", host, err))
+		}
+	}
+	if len(errs) != 0 {
+		return errors.Join(errs...)
+	}
+
+	for _, ip := range []net.IP{s.ip, s.ipv6} {
+		if ip != nil {
+			_ = env.RemoveNsIPEntry(ip) // A translation may not have been cached.
+		}
+	}
+	env.deployedServicesLock.Lock()
+	delete(env.deployedServices, key)
+	env.deployedServicesLock.Unlock()
+	if !env.IsServiceDeployed(sname) && !mqtt.MqttIsInterestRegistered(sname) {
+		env.RemoveServiceEntries(sname)
+	}
+	env.freeContainerAddress(s.ip)
+	env.freeContainerAddress(s.ipv6)
+	return nil
 }

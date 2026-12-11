@@ -176,30 +176,26 @@ func ManageContainerPorts(localContainerAddress net.IP, portmapping string, oper
 			return errors.New("invalid Port Mapping")
 		}
 		var destination string
-
-		if ok4 := localContainerAddress.To4(); ok4 != nil {
+		var table IpTable
+		if localContainerAddress.To4() != nil {
 			destination = fmt.Sprintf("%s:%s", localContainerAddress, containerPort)
-		} else if ok6 := localContainerAddress.To16(); ok6 != nil {
+			table = iptable
+		} else if localContainerAddress.To16() != nil {
 			destination = fmt.Sprintf("[%s]:%s", localContainerAddress, containerPort)
+			table = ip6table
 		}
 		args := []string{"-p", portType, "--dport", hostPort, "-j", "DNAT", "--to-destination", destination}
 
-		err := errors.New("invalid Operation")
-		// Make operation on table according to IP address version
-		if ok4 := localContainerAddress.To4(); ok4 != nil {
-			if operation == OpenPorts {
-				err = iptable.Append("nat", chain, args...)
-			}
-			if operation == ClosePorts {
-				err = iptable.Delete("nat", chain, args...)
-			}
-		} else if ok6 := localContainerAddress.To16(); ok6 != nil {
-			if operation == OpenPorts {
-				err = ip6table.Append("nat", chain, args...)
-			}
-			if operation == ClosePorts {
-				err = ip6table.Delete("nat", chain, args...)
-			}
+		var err error
+		switch {
+		case table == nil:
+			err = errors.New("invalid Operation")
+		case operation == OpenPorts:
+			err = table.Append("nat", chain, args...)
+		case operation == ClosePorts:
+			err = table.DeleteIfExists("nat", chain, args...)
+		default:
+			err = fmt.Errorf("invalid rule operation %q", operation)
 		}
 		if err != nil {
 			log.Printf("ERROR: %v", err)
@@ -221,4 +217,18 @@ func isValidPort(port string) bool {
 		return false
 	}
 	return true
+}
+
+// ManageContainerForwardRule adds or removes the IPv4 FORWARD rule that allows
+// traffic from in to out. Removing an already absent rule succeeds.
+func ManageContainerForwardRule(in, out string, operation PortOperation) error {
+	args := []string{"-i", in, "-o", out, "-j", "ACCEPT"}
+	switch operation {
+	case OpenPorts:
+		return iptable.Append("filter", "FORWARD", args...)
+	case ClosePorts:
+		return iptable.DeleteIfExists("filter", "FORWARD", args...)
+	default:
+		return fmt.Errorf("invalid rule operation %q", operation)
+	}
 }
