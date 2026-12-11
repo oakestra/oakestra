@@ -32,6 +32,7 @@ import (
 	"github.com/containerd/containerd/oci"
 	"github.com/containerd/containerd/plugin"
 	docker_remote "github.com/containerd/containerd/remotes/docker"
+	"github.com/distribution/reference"
 	"github.com/opencontainers/runtime-spec/specs-go"
 	toml "github.com/pelletier/go-toml/v2"
 	"github.com/shirou/gopsutil/docker"
@@ -182,41 +183,9 @@ func (r *ContainerRuntime) Stop() {
 
 // Deploy deploys a service
 func (r *ContainerRuntime) Deploy(service model.Service, statusChangeNotificationHandler func(service model.Service)) error {
-	var image ctd.Image
-
-	// pull the given image
-	sysimg, err := r.containerClient.ImageService().Get(r.ctx, service.Image)
-	if err == nil {
-		image = ctd.NewImage(r.containerClient, sysimg)
-	} else {
-		logger.ErrorLogger("Error retrieving the image: %v \n Trying to pull the image online.", err)
-
-		remoteOpt := []ctd.RemoteOpt{ctd.WithPullUnpack}
-		if service.Platform != "" {
-			remoteOpt = append(remoteOpt, ctd.WithPlatform(service.Platform))
-		}
-		image, err = r.containerClient.Pull(r.ctx, service.Image, remoteOpt...)
-
-		if err != nil {
-			// avoid crashing for HTTP based registires in local infrastructures
-			if strings.Contains(err.Error(), "http: server gave HTTP response to HTTPS client") {
-				alwaysPlainHTTP := func(string) (bool, error) {
-					return true, nil
-				}
-				ropts := []docker_remote.RegistryOpt{
-					docker_remote.WithPlainHTTP(alwaysPlainHTTP),
-				}
-				resolver := docker_remote.NewResolver(docker_remote.ResolverOptions{
-					Hosts: docker_remote.ConfigureDefaultRegistries(ropts...),
-				})
-				image, err = r.containerClient.Pull(r.ctx, service.Image, ctd.WithPullUnpack, ctd.WithResolver(resolver))
-				if err != nil {
-					return err
-				}
-			} else {
-				return err
-			}
-		}
+	image, err := r.resolveImage(service)
+	if err != nil {
+		return err
 	}
 
 	taskId := taskid.Generate(service.Sname, service.Instance)
@@ -255,6 +224,85 @@ func (r *ContainerRuntime) Deploy(service model.Service, statusChangeNotificatio
 	return nil
 }
 
+// resolveImage returns the image the service runs with. A floating tag is
+// fetched again on every deployment, so that redeploying picks up what the
+// registry holds now instead of the copy pulled the first time. Any other
+// reference names a fixed image, so a copy already on the node is used as
+// it is. A node that cannot reach the registry still deploys with what it
+// has, rather than refusing to start a service it could run.
+func (r *ContainerRuntime) resolveImage(service model.Service) (ctd.Image, error) {
+	cached, cachedErr := r.cachedImage(service.Image)
+	if cachedErr == nil && !floatingTag(service.Image) {
+		return cached, nil
+	}
+	if cachedErr != nil {
+		logger.InfoLogger("Image %s not on the node, pulling it", service.Image)
+	}
+
+	image, err := r.pullImage(service)
+	switch {
+	case err == nil:
+		return image, nil
+	case cachedErr == nil:
+		logger.ErrorLogger("Unable to refresh %s: %v. Deploying the copy already on the node.", service.Image, err)
+		return cached, nil
+	default:
+		return nil, err
+	}
+}
+
+// cachedImage returns the image stored under ref on this node.
+func (r *ContainerRuntime) cachedImage(ref string) (ctd.Image, error) {
+	sysimg, err := r.containerClient.ImageService().Get(r.ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	return ctd.NewImage(r.containerClient, sysimg), nil
+}
+
+// pullImage fetches the service's image from its registry. The reference is
+// passed on as the SLA gave it, since that is what the image is stored under.
+func (r *ContainerRuntime) pullImage(service model.Service) (ctd.Image, error) {
+	remoteOpt := []ctd.RemoteOpt{ctd.WithPullUnpack}
+	if service.Platform != "" {
+		remoteOpt = append(remoteOpt, ctd.WithPlatform(service.Platform))
+	}
+	image, err := r.containerClient.Pull(r.ctx, service.Image, remoteOpt...)
+	if err == nil {
+		return image, nil
+	}
+	// avoid crashing for HTTP based registries in local infrastructures
+	if !strings.Contains(err.Error(), "http: server gave HTTP response to HTTPS client") {
+		return nil, err
+	}
+	alwaysPlainHTTP := func(string) (bool, error) {
+		return true, nil
+	}
+	ropts := []docker_remote.RegistryOpt{
+		docker_remote.WithPlainHTTP(alwaysPlainHTTP),
+	}
+	resolver := docker_remote.NewResolver(docker_remote.ResolverOptions{
+		Hosts: docker_remote.ConfigureDefaultRegistries(ropts...),
+	})
+	plainHTTP := make([]ctd.RemoteOpt, 0, len(remoteOpt)+1)
+	plainHTTP = append(plainHTTP, remoteOpt...)
+	plainHTTP = append(plainHTTP, ctd.WithResolver(resolver))
+	return r.containerClient.Pull(r.ctx, service.Image, plainHTTP...)
+}
+
+// floatingTag reports whether ref names a tag that can point at a new image
+// later: :latest, or no tag at all, which containerd reads as :latest. A
+// digest, or any other tag, is taken to name one image for good.
+func floatingTag(ref string) bool {
+	named, err := reference.ParseDockerRef(ref)
+	if err != nil {
+		// containerd parses the reference the same way and will report it.
+		return false
+	}
+	tagged, ok := named.(reference.Tagged)
+	return ok && tagged.Tag() == "latest"
+}
+
 // Undeploy undeploys a service
 func (r *ContainerRuntime) Undeploy(service string, instance int) error {
 	taskId := taskid.Generate(service, instance)
@@ -266,7 +314,7 @@ func (r *ContainerRuntime) Undeploy(service string, instance int) error {
 		return nil
 	}
 	logger.ErrorLogger("Unable to undeploy service %s instance %d: not found", service, instance)
-	return fmt.Errorf("service not found")
+	return model.ErrInstanceNotRunning
 }
 
 func (r *ContainerRuntime) containerCreationRoutine(
@@ -358,6 +406,15 @@ func (r *ContainerRuntime) containerCreationRoutine(
 		r.mountedVolumes[taskId] = mountedVolumes
 		r.channelLock.Unlock()
 	}
+	// ---- an addon's containers get the directory of the addon's API socket
+	if service.Addon != "" {
+		specOpts = append(specOpts, oci.WithMounts([]specs.Mount{{
+			Destination: model.AddonSocketMount,
+			Type:        "bind",
+			Source:      model.AddonSocketHostDir(service.Addon),
+			Options:     []string{"rbind", "rw"},
+		}}))
+	}
 	// ---- add resolve file with default google dns
 	resolvconfFile, err := getResolveConfFile()
 	if err != nil {
@@ -447,6 +504,7 @@ func (r *ContainerRuntime) containerCreationRoutine(
 	case <-*killChannel:
 		// kill requested
 		service.Status = model.SERVICE_DEAD
+		service.StatusDetail = "Container was stopped"
 		if model.GetNodeInfo().Overlay {
 			_ = requests.DetachNetworkFromTask(service.Sname, service.Instance)
 		}
@@ -462,6 +520,11 @@ func (r *ContainerRuntime) containerCreationRoutine(
 		service.Status = model.SERVICE_COMPLETED
 	} else {
 		service.Status = model.SERVICE_DEAD
+	}
+	// replaces the startup text, which no longer says anything about the container
+	service.StatusDetail = fmt.Sprintf("Container exited with code %d", exitStatus.ExitCode())
+	if err := exitStatus.Error(); err != nil {
+		service.StatusDetail += ": " + err.Error()
 	}
 
 	//detaching network

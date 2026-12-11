@@ -104,6 +104,7 @@ def test_tablequery_service_ip_local(add_interest):
             "app_name": "aaa",
             "instance_list": [job_instance],
             "query_key": "172.30.0.1",
+            "visibility": {},
         },
     )
 
@@ -136,6 +137,7 @@ def test_tablequery_service_name_local(add_interest):
             "app_name": "aaa",
             "instance_list": [job_instance],
             "query_key": "aaa",
+            "visibility": {},
         },
     )
 
@@ -180,6 +182,7 @@ def test_tablequery_service_ip_root(add_interest, requests_mock):
             "app_name": "aaa",
             "instance_list": [job_instance],
             "query_key": "172.30.0.1",
+            "visibility": {},
         },
     )
 
@@ -221,6 +224,7 @@ def test_tablequery_service_name_root(add_interest, requests_mock):
             "app_name": "aaa",
             "instance_list": [job_instance],
             "query_key": "aaa",
+            "visibility": {},
         },
     )
 
@@ -260,3 +264,16 @@ def test_remove_interest(requests_mock):
     interests.remove_interest("app1.aa", "dafsdòf22")
     mongodb_client.mongo_remove_interest.assert_called_with("app1.aa", "dafsdòf22")
     assert adapter.call_count == 1
+
+
+@patch("network.tablequery.interests.add_interest")
+def test_tablequery_carries_the_service_visibility(add_interest):
+    job = _get_fake_job("aaa")
+    job["visibility"] = {"inbound": {"scope": "platform"}, "outbound": {"scope": "service"}}
+    mongodb_client.mongo_find_job_by_name = MagicMock(return_value=job)
+    mqtt_client.mqtt_publish_tablequery_result = MagicMock()
+
+    _tablequery_handler("baba", {"sname": "aaa"})
+
+    result = mqtt_client.mqtt_publish_tablequery_result.call_args[0][1]
+    assert result["visibility"] == job["visibility"]

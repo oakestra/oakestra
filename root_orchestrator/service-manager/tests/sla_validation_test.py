@@ -55,3 +55,31 @@ def test_sla_missing_field():
     }
 
     assert not sla_validation.valid_sla(sla)
+
+
+def test_sla_visibility():
+    sla = {
+        "app_name": "app",
+        "app_ns": "app",
+        "microservice_name": "service",
+        "microservice_namespace": "service",
+    }
+
+    for visibility in [
+        {},
+        {"inbound": {"scope": "platform"}},
+        {"inbound": {"scope": "shared", "apps": ["other.ns"]}, "outbound": {"scope": "service"}},
+        {"outbound": {"scope": "shared", "apps": ["other.ns"]}},
+    ]:
+        sla["visibility"] = visibility
+        assert sla_validation.valid_sla(sla), visibility
+
+    for visibility in [
+        "app",
+        {"outbound": {"scope": "platform"}},
+        {"inbound": {"scope": "shared"}},
+        {"inbound": {"scope": "app", "apps": ["other.ns"]}},
+        {"outbound": {"scope": "cluster"}},
+    ]:
+        sla["visibility"] = visibility
+        assert not sla_validation.valid_sla(sla), visibility

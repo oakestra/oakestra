@@ -70,7 +70,7 @@ export OAKESTRA_VERSION=develop
 ./scripts/StartOakestraRoot.sh 
 ```
 
-> Tip: The `OAK_VERSION` variable can be set to a branch or a specific version. A branch triggers a custom build, while a specific version (E.g., v0.4.401) uses the release images for that version. Check [root-orchestrator/README.md](/root_orchestrator/README.md) for further details.
+> Tip: The `OAKESTRA_VERSION` variable can be set to a branch or a specific version. A branch triggers a custom build, while a specific version (E.g., v0.4.401) uses the release images for that version. Check [root-orchestrator/README.md](/root_orchestrator/README.md) for further details.
 > Tip: we provide a set of compose override files for every need. Full documentation is available [here](https://www.oakestra.io/docs/manuals/advanced-cluster-setup/#compose-overrides) and the available override files are stored in `/root-orchestrator/override-*.yaml`. To add an override export the overrides file variable `OVERRIDE_FILES`. E.g., `export OAK_OVERRIDES=override-no-dashboard.yml,override-no-network.yml`. 
 
 The following ports are exposed:
@@ -121,7 +121,7 @@ export OAKESTRA_VERSION=develop
 ./scripts/StartOakestraCluster.sh 
 ```
 
-> Tip: The `OAK_VERSION` variable can be set to a branch or a specific version. A branch triggers a custom build, while a specific version (E.g., v0.4.401) uses the release images for that version. Check [cluster-orchestrator/README.md](/cluster_orchestrator/README.md) for further details.
+> Tip: The `OAKESTRA_VERSION` variable can be set to a branch or a specific version. A branch triggers a custom build, while a specific version (E.g., v0.4.401) uses the release images for that version. Check [cluster-orchestrator/README.md](/cluster_orchestrator/README.md) for further details.
 > Tip: we provide a set of compose override files for every need. Full documentation is available [here](https://www.oakestra.io/docs/manuals/advanced-cluster-setup/#compose-overrides) and the available override files are stored in `/cluster-orchestrator/override-*.yaml`. 
 
 The following ports must be exposed:
@@ -136,20 +136,19 @@ The following ports must be exposed:
   - iptable
   - ip utils
 - port 50103 available to all worker nodes
+- Go, when building from a branch
 
-Compile and install the binary with:
-```
-cd node_engine/build
-./build.sh
-./install.sh $(dpkg --print-architecture)
+Clone the repo and build and install the Node Engine and the Net Manager (the worker side of the overlay network) with:
+```bash
+export OAKESTRA_VERSION=develop
+./scripts/InstallOakestraWorker.sh
 ```
 
-Compile and install the Net Manager (the worker side of the overlay network) the same way:
-```
-cd net_manager/build
-./build.sh
-./install.sh $(dpkg --print-architecture)
-```
+> Tip: The `OAKESTRA_VERSION` variable can be set to a branch or a specific version. A branch is built from your clone of the repository, while a specific version (E.g., v0.4.401) installs the release binaries for that version. If it is not set, the latest stable release is installed.
+
+> Tip: If the branch is not the one you have checked out, the script asks whether to switch to it or to build the current branch. For unattended runs, answer in advance with `export OAKESTRA_SWITCH_BRANCH=yes` or `export OAKESTRA_SWITCH_BRANCH=no`.
+
+To build the two components by hand instead, use `build.sh` and `install.sh` in `node_engine/build` and `net_manager/build`.
 
 See [net_manager/README.md](net_manager/README.md) for its configuration options.
 

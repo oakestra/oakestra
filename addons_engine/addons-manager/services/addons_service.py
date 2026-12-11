@@ -10,6 +10,20 @@ logger = get_logger(__name__)
 MARKETPLACE_ADDR = os.environ.get("MARKETPLACE_ADDR") or "http://localhost:11102"
 MARKETPLACE_API = f"{MARKETPLACE_ADDR}/api/v1/marketplace/addons"
 
+# Where this addons manager runs: "root" or "cluster".
+ORCHESTRATION_PLANE = os.environ.get("ORCHESTRATION_PLANE") or "root"
+# Where an addon may be installed when its definition does not say.
+DEFAULT_SCOPE = ["root", "cluster"]
+
+
+class AddonOutOfScope(Exception):
+    """The addon's definition does not allow installing it where this manager runs."""
+
+
+def addon_scope(marketplace_addon):
+    return marketplace_addon.get("scope") or DEFAULT_SCOPE
+
+
 addons_service = None
 
 
@@ -55,6 +69,16 @@ def install_addon(addon):
         )
         return None
 
+    scope = addon_scope(marketplace_addon)
+    if ORCHESTRATION_PLANE not in scope:
+        raise AddonOutOfScope(
+            f"Addon {marketplace_addon.get('name')} cannot be installed at the "
+            f"{ORCHESTRATION_PLANE}: its scope is {', '.join(scope)}."
+        )
+
+    addon["scope"] = scope
+    if marketplace_addon.get("ui"):
+        addon["ui"] = marketplace_addon["ui"]
     addon["name"] = marketplace_addon.get("name")
     addon["description"] = marketplace_addon.get("description", "")
     addon["services"] = services

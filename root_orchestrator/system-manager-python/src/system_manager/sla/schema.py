@@ -90,6 +90,36 @@ sla_schema = {
                                         },
                                     },
                                 },
+                                "visibility": {
+                                    "type": "object",
+                                    "additionalProperties": False,
+                                    "properties": {
+                                        "inbound": {
+                                            "type": "object",
+                                            "additionalProperties": False,
+                                            "properties": {
+                                                "scope": {
+                                                    "enum": ["service", "app", "shared", "platform"]
+                                                },
+                                                "apps": {
+                                                    "type": "array",
+                                                    "items": {"type": "string"},
+                                                },
+                                            },
+                                        },
+                                        "outbound": {
+                                            "type": "object",
+                                            "additionalProperties": False,
+                                            "properties": {
+                                                "scope": {"enum": ["service", "app", "shared"]},
+                                                "apps": {
+                                                    "type": "array",
+                                                    "items": {"type": "string"},
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
                                 "added_files": {
                                     "type": "array",
                                     "items": {

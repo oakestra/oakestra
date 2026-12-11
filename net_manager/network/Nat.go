@@ -126,6 +126,18 @@ func EnableMasquerading(address string, mask string, addressipv6 string, ipv6pre
 		log.Fatal(err.Error())
 	}
 
+	// Allows reaching ports exposed by containers from the host machine
+	err = iptable.AppendUnique("nat", "POSTROUTING", "-s", address+mask, "-o", bridgeName,
+		"-m", "conntrack", "--ctstate", "DNAT", "-j", "MASQUERADE")
+	if err != nil {
+		log.Fatal(err.Error())
+	}
+	err = ip6table.AppendUnique("nat", "POSTROUTING", "-s", addressipv6+ipv6prefix, "-o", bridgeName,
+		"-m", "conntrack", "--ctstate", "DNAT", "-j", "MASQUERADE")
+	if err != nil {
+		log.Fatal(err.Error())
+	}
+
 	// masquerating towards additional interfaces
 	ifaces := []string{"en", "eth", "wl"}
 	localifces, _ := net.Interfaces()

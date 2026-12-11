@@ -2,6 +2,7 @@ package mqtt
 
 import (
 	"NetManager/logger"
+	"NetManager/scope"
 	"encoding/json"
 	"errors"
 	"log"
@@ -38,6 +39,8 @@ type TableQueryResponse struct {
 	JobName      string            `json:"app_name"`
 	InstanceList []ServiceInstance `json:"instance_list"`
 	QueryKey     string            `json:"query_key"`
+	// Visibility is the job's inbound and outbound scope; absent means the default.
+	Visibility scope.Visibility `json:"visibility"`
 }
 
 type ServiceInstance struct {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go_node_engine/config"
 	"go_node_engine/model"
+	"go_node_engine/p2p"
 	"net"
 	"net/http"
 	"sync"
@@ -17,6 +18,16 @@ type registerRequest struct {
 	ClientId          string `json:"client_id"`
 	ClusterAddress    string `json:"cluster_address"`
 	NodePublicAddress string `json:"node_public_address"`
+	// P2P mode fields. Mode "" or "cluster" => cluster mode.
+	Mode       string   `json:"mode,omitempty"`
+	GossipKey  string   `json:"gossip_key,omitempty"`
+	Seeds      []string `json:"seeds,omitempty"`
+	GossipPort int      `json:"gossip_port,omitempty"`
+	Discovery  string   `json:"discovery,omitempty"`
+	// GlobalIPRange is the p2p network's range of network-wide unique addresses, which
+	// the NetManager has to translate like Service IPs.
+	GlobalIPRange string `json:"global_ip_range,omitempty"`
+	ControlPort   int    `json:"control_port,omitempty"`
 }
 
 type connectNetworkRequest struct {
@@ -108,6 +119,25 @@ func RegisterSelfToNetworkComponent(configs config.ConfFile) error {
 		ClusterAddress:    model.GetNodeInfo().ClusterAddress,
 		NodePublicAddress: publicIp,
 	}
+
+	// In p2p mode, hand the NetManager the gossip parameters instead of a cluster address
+	// The NetManager then starts the p2p membership + registry resolver.
+	if configs.NodeModeOrDefault() == config.MODE_P2P {
+		request.Mode = "p2p"
+		request.ClientId = configs.NodeUUID
+		request.GossipPort = configs.P2P.GossipPort
+		request.ControlPort = p2p.DefaultControlPort
+		seeds := configs.P2P.BootstrapPeers
+		// The gossip PSK and seed list come from enrollment/genesis.
+		if creds, ok := p2p.LoadCreds(); ok {
+			request.GossipKey = creds.GossipKey
+			seeds = append(seeds, creds.Seeds...)
+		}
+		request.Seeds = seeds
+		request.Discovery = configs.P2P.Discovery
+		request.GlobalIPRange = p2p.GlobalIPRange()
+	}
+
 	jsonReq, err := json.Marshal(request)
 	if err != nil {
 		return err
