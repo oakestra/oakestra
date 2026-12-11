@@ -141,6 +141,12 @@ A refusal is `403` with `{"message": …}`. Services an addon deploys are record
 `created_by` `addon:<name>`, which is what "deployed itself" is decided by. The addon's own
 services were deployed by whoever installed it, so an addon cannot remove itself.
 
+Naming a service or application the network does not have is not a refusal: it answers `404`,
+as the same request from a member does, so an addon that removes one of its services twice can
+take the second answer as done. While a member cannot be asked what it holds, absence proves
+nothing, and the answer is `503`: ask again. A node asks the network again before either
+answer, so a service deployed a moment ago is not reported as missing.
+
 If the addon's service moves to another node, the socket is there too: every node serves it for
 the addons it hosts.
 

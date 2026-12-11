@@ -370,6 +370,63 @@ func TestAddonOperatesOakestraThroughItsSocket(t *testing.T) {
 	}
 }
 
+// An addon that removes what is already gone is told it is not there, not that it does
+// not own it: the second removal is the addon repeating itself, and a refusal it can
+// never satisfy would leave it undeploying for good.
+func TestAddonRemovingWhatIsGoneIsNotRefused(t *testing.T) {
+	c, _, _ := addonMesh(t)
+	if _, err := c.InstallAddon(parseAddon(t, nil), CreatedByCLI); err != nil {
+		t.Fatal(err)
+	}
+	client := socketClient("openai-api")
+	const engineJob = "openaiapi.ooa.engine.ooa"
+	sla := `{"sla_version":"v2.0","applications":[{"application_name":"openaiapi","application_namespace":"ooa",
+		"microservices":[{"microservice_name":"engine","microservice_namespace":"ooa","virtualization":"container",
+		"code":"docker.io/vllm/vllm-openai:v0.29.0","memory":10}]}]}`
+	if status, body := onSocket(t, client, "POST", "/api/application", sla); status != 200 {
+		t.Fatalf("deploy: %d %s", status, body)
+	}
+	if status, body := onSocket(t, client, "DELETE", "/api/service/"+engineJob, ""); status != 200 {
+		t.Fatalf("remove its own service: %d %s", status, body)
+	}
+
+	for name, path := range map[string]string{
+		"the same service again":     "/api/service/" + engineJob,
+		"a service never deployed":   "/api/service/openaiapi.ooa.ghost.ooa",
+		"the emptied application":    "/api/application/openaiapi.ooa",
+		"an application never there": "/api/application/ghost.ns",
+	} {
+		if status, body := onSocket(t, client, "DELETE", path, ""); status != http.StatusNotFound {
+			t.Errorf("%s: %d %s; want 404", name, status, body)
+		}
+	}
+}
+
+// While a member cannot be asked, a service nobody reported may still be running
+// there, so the addon is told to ask again instead of that its service is gone.
+func TestAddonIsToldToAskAgainWhileAMemberIsSilent(t *testing.T) {
+	c, nm, _ := addonMesh(t)
+	if _, err := c.InstallAddon(parseAddon(t, nil), CreatedByCLI); err != nil {
+		t.Fatal(err)
+	}
+	mute := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "busy", http.StatusInternalServerError)
+	}))
+	t.Cleanup(mute.Close)
+	muteURL, _ := url.Parse(mute.URL)
+	c.ControlPort, _ = strconv.Atoi(muteURL.Port())
+	nm.mu.Lock()
+	nm.others = []MemberInfo{{UUID: "other", Addr: "127.0.0.1:7946"}}
+	nm.mu.Unlock()
+	c.details.invalidate()
+
+	client := socketClient("openai-api")
+	status, body := onSocket(t, client, "DELETE", "/api/service/openaiapi.ooa.engine.ooa", "")
+	if status != http.StatusServiceUnavailable {
+		t.Errorf("remove while a member is silent: %d %s; want 503", status, body)
+	}
+}
+
 // uiBackend stands for an addon's UI container.
 func uiBackend(t *testing.T) (port int, seen func() http.Header) {
 	t.Helper()

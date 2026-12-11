@@ -48,6 +48,9 @@ type detailsCache struct {
 	mu      sync.Mutex
 	view    map[string]serviceDetail
 	fetched time.Time
+	// partial records that a member did not answer while this view was built, so
+	// a service absent from it may still be running somewhere.
+	partial bool
 }
 
 func (d *detailsCache) invalidate() {
@@ -126,11 +129,22 @@ func (c *Controller) detailsHandler(w http.ResponseWriter, _ *http.Request) {
 // job name: this node's records merged with those of every member that answers in
 // time. Do not modify the returned map.
 func (c *Controller) serviceDetails() map[string]serviceDetail {
+	view, _ := c.serviceDetailsView(false)
+	return view
+}
+
+// serviceDetailsView returns the merged view and whether every member answered while
+// it was built. A view built without some of them is no proof that a service is gone,
+// which is what a caller deciding on absence needs to know. With fresh set, the view
+// is built again even when the cached one is still young: a service deployed a moment
+// ago is worth one round of questions before a request is turned down for naming a
+// service nobody reported. Do not modify the returned map.
+func (c *Controller) serviceDetailsView(fresh bool) (map[string]serviceDetail, bool) {
 	c.details.mu.Lock()
-	if c.details.view != nil && time.Since(c.details.fetched) < detailsMaxAge {
-		view := c.details.view
+	if c.details.view != nil && !fresh && time.Since(c.details.fetched) < detailsMaxAge {
+		view, partial := c.details.view, c.details.partial
 		c.details.mu.Unlock()
-		return view
+		return view, !partial
 	}
 	c.details.mu.Unlock()
 
@@ -138,7 +152,11 @@ func (c *Controller) serviceDetails() map[string]serviceDetail {
 	members, _ := c.nm.Members()
 	ctx, cancel := context.WithTimeout(context.Background(), detailsTimeout)
 	defer cancel()
-	answers := make(chan []serviceDetail, len(members))
+	type answer struct {
+		held    []serviceDetail
+		replied bool
+	}
+	answers := make(chan answer, len(members))
 	asked := 0
 	for _, m := range members {
 		if m.UUID == c.NodeUUID {
@@ -146,8 +164,8 @@ func (c *Controller) serviceDetails() map[string]serviceDetail {
 		}
 		asked++
 		go func(m MemberInfo) {
-			var held []serviceDetail
-			defer func() { answers <- held }()
+			var a answer
+			defer func() { answers <- a }()
 			url := fmt.Sprintf("%s://%s:%d/ctrl/details", c.scheme, m.IP(), c.ControlPort)
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 			if err != nil {
@@ -158,13 +176,19 @@ func (c *Controller) serviceDetails() map[string]serviceDetail {
 				return
 			}
 			defer func() { _ = resp.Body.Close() }()
-			if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&held) != nil {
-				held = nil
+			if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&a.held) != nil {
+				return
 			}
+			a.replied = true
 		}(m)
 	}
+	partial := false
 	for ; asked > 0; asked-- {
-		for _, d := range <-answers {
+		a := <-answers
+		if !a.replied {
+			partial = true
+		}
+		for _, d := range a.held {
 			if known, ok := view[d.JobName]; ok {
 				d = known.merge(d)
 			}
@@ -173,9 +197,9 @@ func (c *Controller) serviceDetails() map[string]serviceDetail {
 	}
 
 	c.details.mu.Lock()
-	c.details.view, c.details.fetched = view, time.Now()
+	c.details.view, c.details.fetched, c.details.partial = view, time.Now(), partial
 	c.details.mu.Unlock()
-	return view
+	return view, !partial
 }
 
 // portalUserKey is the request context key of the portal user a relayed request

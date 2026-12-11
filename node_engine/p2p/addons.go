@@ -105,6 +105,16 @@ var (
 	// ErrAddonExists and ErrAddonUnknown are returned by InstallAddon and RemoveAddon.
 	ErrAddonExists  = errors.New("addon already installed")
 	ErrAddonUnknown = errors.New("addon not installed")
+
+	// errAddonNoSuchJob says the addon named a service or application the network
+	// does not have. Removing what is already gone is the addon repeating itself,
+	// not reaching beyond what it owns, so it is answered like the handlers answer
+	// it, with 404, and an addon can take its own removal as done.
+	errAddonNoSuchJob = errors.New("not found")
+	// errAddonAskAgain says nobody reported the service, but a member was silent
+	// while that was established. The addon is told to ask again rather than left
+	// to conclude that what it deployed is gone.
+	errAddonAskAgain = errors.New("the network could not be asked in full; try again")
 )
 
 // validPort reports whether s is a port number.
@@ -729,8 +739,15 @@ func (c *Controller) addonAPI(addon string) http.Handler {
 			return
 		}
 		if err := c.authorizeAddon(addon, r.Method, r.URL.Path, body); err != nil {
+			status := http.StatusForbidden
+			switch {
+			case errors.Is(err, errAddonNoSuchJob):
+				status = http.StatusNotFound
+			case errors.Is(err, errAddonAskAgain):
+				status = http.StatusServiceUnavailable
+			}
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": err.Error()})
 			return
 		}
@@ -781,22 +798,36 @@ func (c *Controller) authorizeAddon(addon, method, path string, body []byte) err
 		if owns(parts[1]) {
 			return nil
 		}
-		return fmt.Errorf("service %s was not deployed by this addon", parts[1])
+		view, complete := c.serviceDetailsView(true)
+		if _, exists := view[parts[1]]; exists {
+			if view[parts[1]].CreatedBy == creator {
+				return nil
+			}
+			return fmt.Errorf("service %s was not deployed by this addon", parts[1])
+		}
+		if !complete {
+			return fmt.Errorf("%w: service %s", errAddonAskAgain, parts[1])
+		}
+		return fmt.Errorf("%w: service %s", errAddonNoSuchJob, parts[1])
 	case len(parts) == 2 && parts[0] == "application" && method == http.MethodDelete:
+		view, complete := c.serviceDetailsView(true)
 		found := false
-		for job := range c.serviceDetails() {
+		for job, d := range view {
 			if id, _, _ := appIDOf(job); id != parts[1] {
 				continue
 			}
-			if !owns(job) {
+			if d.CreatedBy != creator {
 				return fmt.Errorf("application %s has services this addon did not deploy", parts[1])
 			}
 			found = true
 		}
-		if !found {
-			return fmt.Errorf("application %s was not deployed by this addon", parts[1])
+		if found {
+			return nil
 		}
-		return nil
+		if !complete {
+			return fmt.Errorf("%w: application %s", errAddonAskAgain, parts[1])
+		}
+		return fmt.Errorf("%w: application %s", errAddonNoSuchJob, parts[1])
 	}
 	return fmt.Errorf("an addon may not %s %s", method, path)
 }
