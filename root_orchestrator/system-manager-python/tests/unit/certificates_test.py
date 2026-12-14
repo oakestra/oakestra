@@ -11,11 +11,10 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from flask import Flask
+from system_manager.blueprints import certificates_blueprints, clusters_blueprints
+from system_manager.blueprints.certificates_blueprints import ClusterCertRenewController
+from system_manager.utils import certificates
 from werkzeug.exceptions import HTTPException
-
-from ..blueprints import certificates_blueprints, clusters_blueprints
-from ..blueprints.certificates_blueprints import ClusterCertRenewController
-from ..utils import certificates
 
 # ---------------------------------------------------------------------------
 # Helpers
