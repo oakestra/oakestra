@@ -1,7 +1,7 @@
 ![workflow code style](https://github.com/oakestra/oakestra/actions/workflows/super-linter.yml/badge.svg)
 ![worker artifacts](https://github.com/oakestra/oakestra/actions/workflows/worker_artifacts.yml/badge.svg)
 ![net manager tests](https://github.com/oakestra/oakestra/actions/workflows/net_manager_tests.yml/badge.svg)
-![system artifacts](https://github.com/oakestra/oakestra/actions/workflows/root_system_manager_tests.yml/badge.svg)
+![system artifacts](https://github.com/oakestra/oakestra/actions/workflows/root_orchestrator_tests.yml/badge.svg)
 [![Stable](https://img.shields.io/badge/Latest%20Stable-🎸Bass%20v0.4.400-green.svg)](https://github.com/oakestra/oakestra/tree/v0.4.400)
 [![Github Downloads](https://img.shields.io/github/downloads/oakestra/oakestra/total.svg)]()
 ![Oakestra](res/oakestra-white.png)

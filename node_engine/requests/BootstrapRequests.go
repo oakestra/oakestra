@@ -63,11 +63,11 @@ func WorkerBootstrap(cfg config.ConfFile) (config.ConfFile, error) {
 		return cfg, nil
 	}
 	if certFilesPresent(cfg) {
-		logger.InfoLogger().Printf("Recreating worker certificates.")
+		logger.InfoLogger("Recreating worker certificates.")
 	}
 
 	baseURL := fmt.Sprintf("https://%s:%d", cfg.ClusterAddress, cfg.ClusterPort)
-	logger.InfoLogger().Printf("Bootstrapping worker certificates from %s", baseURL)
+	logger.InfoLogger("Bootstrapping worker certificates from %s", baseURL)
 
 	caPath, client, err := fetchClusterCA(cfg, baseURL)
 	if err != nil {
@@ -122,7 +122,7 @@ func WorkerBootstrap(cfg config.ConfFile) (config.ConfFile, error) {
 	cfg.WorkerKeyFile = keyPath
 	cfg.ClusterCaFile = caPath
 	cfg.ClusterSSL = true
-	logger.InfoLogger().Printf("Worker certificates installed in %s", CERT_DIR)
+	logger.InfoLogger("Worker certificates installed in %s", CERT_DIR)
 	return clearToken(cfg)
 }
 
@@ -187,7 +187,7 @@ func fetchClusterCA(cfg config.ConfFile, baseURL string) (string, *http.Client, 
 	// TOFU (cfg.ClusterGatewayTrust == "" or "insecure"): no trust anchor yet —
 	// fetch the internal root CA over an unverified connection and pin it for
 	// the redemption call that follows.
-	logger.InfoLogger().Printf("No trust anchor configured — fetching cluster CA without server verification (TOFU).")
+	logger.InfoLogger("No trust anchor configured — fetching cluster CA without server verification (TOFU).")
 	insecureClient := &http.Client{
 		Transport: &http.Transport{TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true, // #nosec G402 -- intentional TOFU bootstrap
