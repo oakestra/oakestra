@@ -86,7 +86,7 @@ class ServiceController(MethodView):
                 del job["_id"]
             result, status = service_management.update_service(username, job, serviceid)
             if status != 200:
-                abort(status, result)
+                abort(status, message=result["message"])
             return {}
         except ConnectionError as e:
             abort(404, message=str(e))
@@ -139,7 +139,7 @@ class MultipleServicesControllerUser(Resource):
         username = get_jwt_auth_identity()
         result, status = service_management.user_services(appid, username)
         if status != 200:
-            abort(status, result)
+            abort(status, message=result["message"])
 
         return jsonify(result)
 
@@ -156,6 +156,6 @@ class MultipleServicesController(Resource):
     def get(self, *args, **kwargs):
         result, code = service_management.get_all_services()
         if code != 200:
-            abort(code, result)
+            abort(code, message=result["message"])
 
         return jsonify(result)

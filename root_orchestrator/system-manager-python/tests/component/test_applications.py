@@ -173,6 +173,7 @@ def test_get_application_of_another_user_not_found(client, create_user):
     response = client.get(f"/api/application/{app_id}", headers=bob)
 
     assert response.status_code == 404
+    assert response.get_json()["message"] == "Application not found"
 
 
 # ---------------------------------------------------------------------------- update

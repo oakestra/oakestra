@@ -149,6 +149,7 @@ def test_get_services_of_another_users_application_not_found(
     response = client.get(f"/api/services/{app_id}", headers=alice)
 
     assert response.status_code == 404
+    assert response.get_json()["message"] == "app not found"
 
 
 def test_get_all_services_requires_admin_role(client, admin_headers, create_user):
@@ -176,6 +177,7 @@ def test_update_service_not_implemented(client, admin_headers, app_id):
     response = client.put(f"/api/service/{job_id}", json=body, headers=admin_headers)
 
     assert response.status_code == 501
+    assert response.get_json()["message"] == "Not implemented"
 
 
 # ---------------------------------------------------------------------------- delete

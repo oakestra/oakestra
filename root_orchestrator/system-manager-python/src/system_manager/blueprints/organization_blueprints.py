@@ -49,7 +49,7 @@ class OrganizationControllerDelete(MethodView):
             else:
                 abort(501, message="Organization could not be deleted")
         except ConnectionError as e:
-            abort(404, message=e)
+            abort(404, message=str(e))
 
     @jwt_required()
     @require_role(Role.ADMIN)
