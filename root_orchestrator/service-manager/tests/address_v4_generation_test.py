@@ -4,10 +4,10 @@ from unittest.mock import MagicMock
 from network.subnetwork_management import (
     clear_instance_ip,
     clear_service_ip,
-    new_instance_ip,
     clear_subnetwork_ip,
-    new_service_ip,
+    new_instance_ip,
     new_job_rr_address,
+    new_service_ip,
     new_subnetwork_addr,
 )
 
