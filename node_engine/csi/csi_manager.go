@@ -65,7 +65,11 @@ func mountSingle(service model.Service, vol model.VolumeRequest) (MountedVolume,
 		return MountedVolume{}, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	// Drivers like the ModelPack one download the whole volume inside
+	// NodePublishVolume (several GB for an LLM) and delete the partial download
+	// when the context is canceled, so a short deadline makes large volumes
+	// fail on every retry.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 
 	mv := MountedVolume{
