@@ -15,6 +15,12 @@ func TestResolveSource(t *testing.T) {
 		{"a name that only starts like the subtree is placed inside it", base + "x/data", base,
 			base + "/mnt/oakestra/hostpathx/data"},
 		{"a relative source cannot climb out", "../../etc/passwd", base, base + "/etc/passwd"},
+		// A source that only looks as if it were inside the subtree: the
+		// prefix is there, the path it names is not.
+		{"climbing out of the subtree lands back in it", base + "/../../etc", base, base + "/mnt/etc"},
+		{"climbing past the root lands back in it", base + "/../../../../etc/shadow", base,
+			base + "/etc/shadow"},
+		{"a source inside the subtree is cleaned", base + "/addons/./x/../x", base, base + "/addons/x"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := resolveSource(c.source, c.base); got != c.want {

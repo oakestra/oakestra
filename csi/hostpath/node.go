@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -56,19 +57,21 @@ type nodeServer struct {
 // second copy of the base, at <base>/<base>/addons/..., consistent but not
 // where anybody looks for it.
 //
-// Anything that could lead out of the subtree is dropped first, so a relative
-// source cannot escape it.
+// A source is cleaned before it is compared with the subtree, or one that
+// only looks as if it were inside it (<base>/../../etc) would be used as it
+// is, and it is rooted before it is joined, since filepath.Join cleans its
+// result and would let a leading ".." climb out. What is left cannot leave
+// the subtree.
 func resolveSource(source, base string) string {
 	if base == "" {
 		return source
 	}
-	base = strings.TrimSuffix(base, "/")
-	if source == base || strings.HasPrefix(source, base+"/") {
+	base = filepath.Clean(base)
+	source = filepath.Clean(source)
+	if source == base || strings.HasPrefix(source, base+string(filepath.Separator)) {
 		return source
 	}
-	source = strings.ReplaceAll(source, "../", "")
-	source = strings.ReplaceAll(source, "./", "")
-	return base + "/" + strings.TrimPrefix(source, "/")
+	return filepath.Join(base, filepath.Join(string(filepath.Separator), source))
 }
 
 // NodePublishVolume bind-mounts the host directory onto the CSI target path.
