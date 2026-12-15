@@ -119,12 +119,23 @@ func MeetsBasicRequirements(job, candidate BaseResources) bool {
 // Schedulers use it to tell "no GPU capacity" apart from a generic capacity
 // shortage when nothing fits.
 func MeetsNonGPURequirements(job, candidate BaseResources) bool {
+	return MeetsVirtualizationRequirements(job, candidate) && MeetsCPUMemRequirements(job, candidate)
+}
+
+// MeetsVirtualizationRequirements reports whether candidate supports the job's
+// runtime. Only the first entry counts because a job runs on one runtime. A
+// job without one is malformed and never matches.
+func MeetsVirtualizationRequirements(job, candidate BaseResources) bool {
 	if len(job.Virtualization) == 0 {
 		return false
 	}
-	return slices.Contains(candidate.Virtualization, job.Virtualization[0]) &&
-		candidate.AvailableCPU >= job.AvailableCPU &&
-		candidate.AvailableMem >= job.AvailableMem
+	return slices.Contains(candidate.Virtualization, job.Virtualization[0])
+}
+
+// MeetsCPUMemRequirements reports whether candidate has at least the vCPUs and
+// memory the job asks for.
+func MeetsCPUMemRequirements(job, candidate BaseResources) bool {
+	return candidate.AvailableCPU >= job.AvailableCPU && candidate.AvailableMem >= job.AvailableMem
 }
 
 // Only containers get physical NVIDIA GPUs, which is what a candidate's vgpus
