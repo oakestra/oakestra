@@ -2,11 +2,9 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"log"
 	"os"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -46,7 +44,7 @@ func NewMountTracker(statePath string) *MountTracker {
 		mounts:    make(map[string]*MountRecord),
 		cleanupCh: make(chan string, 100),
 		stopCh:    make(chan struct{}),
-		unmount:   func(targetPath string) error { return syscall.Unmount(targetPath, 0) },
+		unmount:   unmountSyscall,
 	}
 
 	// Load existing state if available
@@ -131,30 +129,7 @@ func (mt *MountTracker) RemoveMount(targetPath string) error {
 
 // attemptUnmount performs the actual unmount and directory removal.
 func (mt *MountTracker) attemptUnmount(targetPath string) error {
-	if err := mt.unmount(targetPath); err != nil && !carriesNoMount(err) {
-		return err
-	}
-
-	// Only the empty directory the mount hung on is removed. A recursive
-	// delete here would take the volume's data with it whenever the unmount
-	// above found nothing to undo and the target holds real files, which is
-	// how a container that was published without a mount leaves it.
-	if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-
-	return nil
-}
-
-// carriesNoMount reports whether an error from umount(2) means the target
-// has no mount left to undo: EINVAL for a path that is not a mount point,
-// ENOENT for one that is gone. Both are the outcome this is after. Treating
-// EINVAL as a failure is what kept the record of a mount that vanished
-// without the plugin's knowledge, after a reboot or a manual umount, and a
-// record is never revalidated: every later publish of that volume became a
-// no-op, and the container got an empty directory for its volume.
-func carriesNoMount(err error) bool {
-	return errors.Is(err, syscall.EINVAL) || os.IsNotExist(err)
+	return detachMount(targetPath, mt.unmount)
 }
 
 // Forget drops the record for targetPath without touching the host, for a

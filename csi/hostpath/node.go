@@ -190,17 +190,12 @@ func (n *nodeServer) NodeUnpublishVolume(
 			log.Printf("[hostpath] Unpublished volume from %s", targetPath)
 		}
 	} else {
-		// Fallback to direct unmount if no tracker (shouldn't happen)
-		if err := syscall.Unmount(targetPath, 0); err != nil {
-			if !os.IsNotExist(err) {
-				log.Printf("[hostpath] Warning: unmount %q: %v", targetPath, err)
-			}
+		// Fallback to direct unmount if no tracker (shouldn't happen), the
+		// same teardown without the retries.
+		if err := detachMount(targetPath, unmountSyscall); err != nil {
+			log.Printf("[hostpath] Warning: unmount %q: %v", targetPath, err)
 		} else {
 			log.Printf("[hostpath] Unpublished volume from %s", targetPath)
-		}
-
-		if err := os.RemoveAll(targetPath); err != nil {
-			log.Printf("[hostpath] Warning: remove %q: %v", targetPath, err)
 		}
 	}
 
