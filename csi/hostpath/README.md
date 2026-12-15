@@ -39,6 +39,15 @@ docker run -d \
 | 1 | `volumes[].config.host_path` (explicit override in the `config` map) |
 | 2 | `volumes[].volume_id` used directly as an absolute host path |
 
+`BASE_MOUNT_PATH` (set to `/mnt/oakestra/hostpath` in the image) names the subtree the plugin
+exports, since it runs as a container with one host directory bind-mounted under that path. The
+source resolved above is placed inside it: `/srv/data` becomes
+`/mnt/oakestra/hostpath/srv/data`, and `..` is dropped first, so a source cannot escape the
+subtree. A source that already names the subtree is used as it is, so a descriptor written
+against the export (`/mnt/oakestra/hostpath/addons/x`) is not prefixed a second time. Mount the
+subtree on the same path inside the container, as below, or the plugin's view and the Node
+Engine's will not agree.
+
 ---
 
 ### Flags

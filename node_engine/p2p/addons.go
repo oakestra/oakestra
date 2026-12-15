@@ -52,7 +52,9 @@ const (
 	addonNamespace = "addon"
 	// HostpathCSIDriver backs an addon's named volumes.
 	HostpathCSIDriver = "csi.oakestra.io/hostpath"
-	// addonVolumeRoot is where an addon's named volumes live on the hosting node.
+	// addonVolumeRoot is where an addon's named volumes live on the hosting
+	// node. It names the subtree the hostpath driver exports by default; a
+	// driver exporting another one places them below that instead.
 	addonVolumeRoot = "/mnt/oakestra/hostpath/addons"
 	// addonCreatorPrefix starts the created_by of what an addon deployed itself.
 	addonCreatorPrefix = "addon:"

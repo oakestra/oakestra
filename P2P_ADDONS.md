@@ -97,7 +97,7 @@ for a node, `partially_active` or `failed` when some or all have stopped.
 | a service | A container service `<name>.addon.<service_name>.addon`, names reduced to letters and digits. |
 | `image`, `command`, `environment` | Unchanged. `command` is split on spaces. |
 | `ports` `{"8080/tcp": "8095"}` | Container port 8080 published on port 8095 of the node hosting the service. |
-| a named volume `"ooa_data:/data"` | A volume of the `csi.oakestra.io/hostpath` driver at `/mnt/oakestra/hostpath/addons/<name>/ooa_data` on the hosting node, writable by any user of the addon's containers. |
+| a named volume `"ooa_data:/data"` | A volume of the `csi.oakestra.io/hostpath` driver at `/mnt/oakestra/hostpath/addons/<name>/ooa_data` on the hosting node, created by that driver as root. |
 | a host path volume `"/var/run/docker.sock:…"` | **Refused.** |
 | `networks`, `labels` | Ignored. |
 | `root_<service>` or `cluster_<service>` in an environment value | Replaced by that service's address in the network. A bare `<service>` is replaced only where it is a URL's host (`http://ooa:8081`). |
@@ -189,7 +189,15 @@ environment stay as they are.
 - **No hooks.** A P2P network does not call addons on events.
 - **Named volumes need the hostpath CSI driver** on a node, and the data stays on that node. A
   service with a volume waits (`PENDING`, with the reason) until a node with the driver exists,
-  and after a failover to another node it starts with an empty volume.
+  and after a failover to another node it starts with an empty volume. The directory is the
+  driver's to create, and it creates it as root with mode 0750, so a service whose image runs as
+  another user cannot write to it.
+- **The path above holds for a driver that exports `/mnt/oakestra/hostpath`**, which its image
+  does by default (`BASE_MOUNT_PATH`). A driver exporting another subtree puts the addon's
+  volumes under that one instead. Nodes that ran addon volumes before the driver stopped
+  prefixing its export twice still have their data one level deeper, at
+  `/mnt/oakestra/hostpath/mnt/oakestra/hostpath/addons/<name>/<volume>`, and keep it there until
+  it is moved by hand.
 - **A published port is on whichever node hosts the service**, so an address clients use changes
   if the service moves.
 - **Containers only.** The socket is mounted into containers; unikernel and VM services have none.

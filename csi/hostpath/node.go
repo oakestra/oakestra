@@ -45,6 +45,32 @@ type nodeServer struct {
 	mountTracker *MountTracker
 }
 
+// resolveSource places a descriptor's source path inside the subtree the
+// plugin exports.
+//
+// BASE_MOUNT_PATH is optional and names that subtree: the plugin usually runs
+// as a container with one host directory bind-mounted under the same path, so
+// every source has to be reached through it (see README.md). A source that
+// already names the subtree is used as it is: a descriptor written against the
+// export, such as a p2p addon's named volume, would otherwise land below a
+// second copy of the base, at <base>/<base>/addons/..., consistent but not
+// where anybody looks for it.
+//
+// Anything that could lead out of the subtree is dropped first, so a relative
+// source cannot escape it.
+func resolveSource(source, base string) string {
+	if base == "" {
+		return source
+	}
+	base = strings.TrimSuffix(base, "/")
+	if source == base || strings.HasPrefix(source, base+"/") {
+		return source
+	}
+	source = strings.ReplaceAll(source, "../", "")
+	source = strings.ReplaceAll(source, "./", "")
+	return base + "/" + strings.TrimPrefix(source, "/")
+}
+
 // NodePublishVolume bind-mounts the host directory onto the CSI target path.
 //
 // Source resolution (in priority order):
@@ -73,14 +99,7 @@ func (n *nodeServer) NodePublishVolume(
 	if hp, ok := req.GetVolumeContext()["host_path"]; ok && hp != "" {
 		sourcePath = hp
 	}
-
-	// BASE_MOUNT_PATH is an optional environment variable that, if set, is prefixed to all source paths.
-	if base := os.Getenv("BASE_MOUNT_PATH"); base != "" {
-		// remove any ../ or ./ from the sourcePath to prevent escaping the base directory
-		sourcePath = strings.ReplaceAll(sourcePath, "../", "")
-		sourcePath = strings.ReplaceAll(sourcePath, "./", "")
-		sourcePath = fmt.Sprintf("%s/%s", base, sourcePath)
-	}
+	sourcePath = resolveSource(sourcePath, os.Getenv("BASE_MOUNT_PATH"))
 	if _, err := os.Stat(sourcePath); err != nil {
 		// stat failed, create path if not exist
 		if os.IsNotExist(err) {
