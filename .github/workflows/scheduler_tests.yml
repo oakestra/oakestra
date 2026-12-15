@@ -1,0 +1,47 @@
+name: Scheduler Tests
+
+on:
+  push:
+    branches: [develop]
+    paths:
+      - "scheduler/**"
+      - ".github/workflows/scheduler_tests.yml"
+  pull_request:
+    paths:
+      - "scheduler/**"
+      - ".github/workflows/scheduler_tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only supersede PR runs; every commit that lands on develop should get a result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scheduler:
+    name: Scheduler (vet + race tests)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: scheduler
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # setup-go >= v6 sets GOTOOLCHAIN=local, so the installed Go must satisfy
+      # go.mod on its own instead of auto-downloading a newer toolchain.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: scheduler/go.mod
+          cache-dependency-path: scheduler/go.sum
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -race ./...
