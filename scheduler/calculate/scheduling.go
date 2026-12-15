@@ -68,10 +68,26 @@ func collectJSONFields(t reflect.Type) []string {
 	return fields
 }
 
+// fieldsProvider is implemented by algorithms that know which candidate
+// fields they read, such as those built on package framework.
+type fieldsProvider interface {
+	Fields() []string
+}
+
+// interestedResources returns the fields to ask the Resource Abstractor for.
+// Hand-written algorithms that do not declare their fields fall back to every
+// JSON field of their candidate type.
+func interestedResources[J placement.Job, C placement.Candidate](algorithm placement.Algorithm[J, C]) []string {
+	if fp, ok := algorithm.(fieldsProvider); ok {
+		return fp.Fields()
+	}
+	var zeroCandidate C
+	return getInterestedResources(zeroCandidate)
+}
+
 func PerformSchedulingRequest[J placement.Job, C placement.Candidate](job J, algorithm placement.Algorithm[J, C]) error {
 	var candidates []C
-	var zeroCandidate C
-	err := resource.AvailableResources(&candidates, job.ResourceConstraints(), getInterestedResources(zeroCandidate))
+	err := resource.AvailableResources(&candidates, job.ResourceConstraints(), interestedResources(algorithm))
 	if err != nil {
 		return err
 	}
