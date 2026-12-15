@@ -259,6 +259,7 @@ export OVERRIDE_FILES="override-no-addons.yml,override-network-host.yml"
 | `override-no-observe.yml` | Removes Grafana, Loki, Alloy, Prometheus, node_exporter, cAdvisor, and docker_state_exporter. |
 | `override-mosquitto-auth.yml` | Enables MQTT authentication (workers need credentials). |
 | `override-images-only.yml` | Forces pre-built images, skips local builds. |
+| `override-go-resource-abstractor.yml` | Swaps the resource abstractor for the Go port (`go_resource_abstractor/`) instead of the Python `resource-abstractor/`. Same port/API/env; drop-in. Exists in both `root_orchestrator/` and `cluster_orchestrator/`. |
 
 The service managers are built from source like every other component (`docker compose up --build`), so there is no separate override to use a local or pinned network plugin.
 
