@@ -90,7 +90,7 @@ docker stop oakestra-test-mqtt
 
 ## How consumers import this module
 
-**NodeEngine** (lives in this repo, `go_node_engine/`) uses a local `replace` directive so it
+**NodeEngine** (lives in this repo, `node_engine/`) uses a local `replace` directive so it
 always builds against the working tree's copy, with no publish step:
 
 ```

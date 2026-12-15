@@ -3,7 +3,7 @@
 Golden payloads for the MQTT link between `cluster_manager` (CM, Python) and
 `NodeEngine` (NE, Go). Both test suites load these files and compare them
 semantically (parsed JSON, not bytes). Change a fixture only together with both
-suites: `cluster_orchestrator/cluster-manager/tests/` and `go_node_engine/clusterlink/`.
+suites: `cluster_orchestrator/cluster-manager/tests/` and `node_engine/clusterlink/`.
 
 All topics are `nodes/<nodeID>/...`, where `nodeID` is the worker's cluster
 assigned `_id` from `POST /api/node/register`.
