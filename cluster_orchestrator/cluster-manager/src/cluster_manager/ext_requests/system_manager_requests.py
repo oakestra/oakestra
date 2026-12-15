@@ -12,7 +12,7 @@ from oakestra_utils.types.statuses import (
 )
 
 from ..app_config import SYSTEM_MANAGER_ADDR
-from ..clients import job_management, resource_aggregation
+from ..clients import job_management, resource_aggregation, workerlink
 from ..clients.my_prometheus_client import prometheus_set_metrics
 from ..models.job import Job, JobInstance
 from .scheduler_requests import scheduler_request_deploy
@@ -98,7 +98,7 @@ def send_aggregated_info(assigned_cluster_id: str, data: Any) -> None:
 
 def trigger_undeploy_and_re_deploy(job: Job, instance: JobInstance):
     try:
-        job_management.delete_job_instance(
+        workerlink.undeploy_instance(
             job.require_id(), instance.require_instance_number(), erase=False
         )
         job_management.update_status(

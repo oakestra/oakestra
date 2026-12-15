@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -302,7 +303,13 @@ def get_jobs_with_failed_instances() -> list[Job]:
     return [Job.model_validate(job_obj) for job_obj in job_objs]
 
 
-def delete_job_instance(job_id: str, instance_number: int, erase: bool = True) -> None:
+def delete_job_instance(
+    job_id: str,
+    instance_number: int,
+    erase: bool = True,
+    *,
+    notify_worker: Callable[[str, str, int, str | None], None],
+) -> None:
     # send instance undeployment to node
     job_obj = job_operations.get_job_by_id(job_id)
     if job_obj is None:
@@ -327,9 +334,7 @@ def delete_job_instance(job_id: str, instance_number: int, erase: bool = True) -
             worker_id = instance.worker_id
 
             if worker_id is not None:
-                from ..clients.mqtt_client import mqtt_publish_edge_delete
-
-                mqtt_publish_edge_delete(
+                notify_worker(
                     worker_id,
                     job.require_job_name(),
                     instance.instance_number,

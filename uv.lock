@@ -11,6 +11,7 @@ members = [
     "cluster-manager",
     "oakestra",
     "oakestra-logging",
+    "oakestra-messaging",
     "oakestra-utils",
     "resource-abstractor-client",
     "system-manager",
@@ -305,8 +306,8 @@ dependencies = [
     { name = "gunicorn" },
     { name = "marshmallow" },
     { name = "oakestra-logging" },
+    { name = "oakestra-messaging" },
     { name = "oakestra-utils" },
-    { name = "paho-mqtt" },
     { name = "prometheus-client" },
     { name = "protobuf" },
     { name = "pydantic" },
@@ -315,6 +316,11 @@ dependencies = [
     { name = "resource-abstractor-client" },
     { name = "typing-extensions" },
     { name = "werkzeug" },
+]
+
+[package.dev-dependencies]
+test = [
+    { name = "pytest" },
 ]
 
 [package.metadata]
@@ -332,8 +338,8 @@ requires-dist = [
     { name = "gunicorn", specifier = "==26.2.0" },
     { name = "marshmallow", specifier = "~=4.3.1" },
     { name = "oakestra-logging", editable = "libraries/oakestra_logging" },
+    { name = "oakestra-messaging", editable = "libraries/oakestra_messaging" },
     { name = "oakestra-utils", editable = "libraries/oakestra-utils" },
-    { name = "paho-mqtt", specifier = "==1.6.1" },
     { name = "prometheus-client", specifier = ">=0.25.0" },
     { name = "protobuf", specifier = ">=4.25.2,<7.0.0" },
     { name = "pydantic", specifier = ">=2.13.4" },
@@ -343,6 +349,9 @@ requires-dist = [
     { name = "typing-extensions", specifier = ">=4.16.0" },
     { name = "werkzeug", specifier = "~=3.1.9" },
 ]
+
+[package.metadata.requires-dev]
+test = [{ name = "pytest", specifier = "~=9.0" }]
 
 [[package]]
 name = "colorama"
@@ -1317,6 +1326,26 @@ requires-dist = [
     { name = "jsonschema", marker = "extra == 'test'", specifier = ">=4.4" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=7" },
     { name = "structlog", specifier = "==26.1.0" },
+]
+provides-extras = ["test"]
+
+[[package]]
+name = "oakestra-messaging"
+version = "0.1.0"
+source = { editable = "libraries/oakestra_messaging" }
+dependencies = [
+    { name = "paho-mqtt" },
+]
+
+[package.optional-dependencies]
+test = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "paho-mqtt", specifier = ">=1.6.1,<3.0" },
+    { name = "pytest", marker = "extra == 'test'", specifier = ">=7" },
 ]
 provides-extras = ["test"]
 

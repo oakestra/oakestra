@@ -14,7 +14,6 @@ dependencies = [
     "grpcio-tools~=1.75.1",
     "gunicorn==26.2.0",
     "marshmallow~=4.3.1",
-    "paho-mqtt==1.6.1",
     "prometheus-client>=0.25.0",
     "protobuf>=4.25.2,<7.0.0",
     "pyyaml>=6.0.3",
@@ -23,12 +22,24 @@ dependencies = [
     "typing-extensions>=4.16.0",
     "pydantic>=2.13.4",
     "oakestra-logging",
+    "oakestra-messaging",
     "oakestra-utils",
     "resource-abstractor-client",
 ]
 
+[dependency-groups]
+test = [
+    "pytest~=9.0",
+]
+
+[tool.pytest.ini_options]
+markers = [
+    "integration: broker-backed tests; require OAKESTRA_TEST_MQTT_ADDR, skipped otherwise",
+]
+
 [tool.uv.sources]
 oakestra-logging = { workspace = true }
+oakestra-messaging = { workspace = true }
 oakestra-utils = { workspace = true }
 resource-abstractor-client = { workspace = true }
 
