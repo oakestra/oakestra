@@ -405,6 +405,13 @@ func (r *ContainerRuntime) containerCreationRoutine(
 		r.channelLock.Lock()
 		r.mountedVolumes[taskId] = mountedVolumes
 		r.channelLock.Unlock()
+		// Nobody else gives these volumes back: the node engine published
+		// them, so every way out of this routine has to unpublish them. The
+		// paths that stop a running container do it themselves, before the
+		// status goes out, so that a redeployment on this node cannot have
+		// its fresh mount pulled out from under it; this is for the ones
+		// that fail on the way up.
+		defer r.unmountVolumes(taskId)
 	}
 	// ---- an addon's containers get the directory of the addon's API socket
 	if service.Addon != "" {
@@ -512,6 +519,7 @@ func (r *ContainerRuntime) containerCreationRoutine(
 		delete(r.killQueue, taskId)
 		r.channelLock.Unlock()
 		_ = r.removeContainer(container)
+		r.unmountVolumes(taskId)
 		statusChangeNotificationHandler(service)
 		return
 	}
@@ -537,7 +545,15 @@ func (r *ContainerRuntime) containerCreationRoutine(
 	r.channelLock.Unlock()
 	_ = r.removeContainer(container)
 
-	// CSI teardown: unpublish + unstage volumes after the container has been removed.
+	r.unmountVolumes(taskId)
+	statusChangeNotificationHandler(service)
+}
+
+// unmountVolumes unpublishes and unstages the CSI volumes of taskId, after
+// its container has been removed. Calling it again does nothing, so the
+// paths that stop a container can order it against the status notification
+// and still be covered by the deferred call.
+func (r *ContainerRuntime) unmountVolumes(taskId string) {
 	r.channelLock.Lock()
 	mv, hasMounts := r.mountedVolumes[taskId]
 	delete(r.mountedVolumes, taskId)
@@ -545,7 +561,6 @@ func (r *ContainerRuntime) containerCreationRoutine(
 	if hasMounts {
 		csi.UnmountVolumes(mv)
 	}
-	statusChangeNotificationHandler(service)
 }
 
 func getTotalCpuUsageByPid(pid int32) (float64, error) {

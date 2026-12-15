@@ -122,23 +122,27 @@ func (n *nodeServer) NodePublishVolume(
 			"mkdir target %q: %v", targetPath, err)
 	}
 
-	// Check if already mounted to prevent duplicate mounts
-	// First check our tracker (fast)
-	if n.mountTracker != nil && n.mountTracker.IsMounted(targetPath) {
-		log.Printf("[hostpath] Volume %q already tracked as mounted at %s, skipping duplicate mount", volumeID, targetPath)
-		return &csipb.NodePublishVolumeResponse{}, nil
+	// Whether the target already carries a mount is the kernel's to answer,
+	// never the tracker's: a record of a mount the kernel no longer has
+	// would skip the mount below and hand the container the bare target
+	// directory, an empty volume beside untouched data. A target that
+	// cannot be read about is mounted, since a second bind on it can be
+	// undone and a silently empty volume cannot.
+	alreadyMounted, err := isMountPoint(targetPath)
+	if err != nil {
+		log.Printf("[hostpath] Warning: failed to check mount status for %s: %v (mounting anyway)", targetPath, err)
 	}
-
-	// Also check the kernel mount table (authoritative source of truth)
-	if alreadyMounted, err := isMountPoint(targetPath); err != nil {
-		log.Printf("[hostpath] Warning: failed to check mount status for %s: %v", targetPath, err)
-	} else if alreadyMounted {
+	if alreadyMounted {
 		log.Printf("[hostpath] Volume %q already mounted at %s (detected in /proc/mounts), skipping duplicate mount", volumeID, targetPath)
-		// This path was mounted but not tracked - add it to tracking for proper cleanup
+		// Mounted but perhaps not tracked, by this process or at all: record
+		// it so that it is still cleaned up.
 		if n.mountTracker != nil {
 			_ = n.mountTracker.AddMount(volumeID, sourcePath, targetPath)
 		}
 		return &csipb.NodePublishVolumeResponse{}, nil
+	}
+	if n.mountTracker != nil {
+		n.mountTracker.Forget(targetPath)
 	}
 
 	// Perform the recursive bind-mount: A → targetPath.

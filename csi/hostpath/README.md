@@ -90,6 +90,21 @@ docker run -d \
 
 ---
 
+## Mount tracking
+
+Every published mount is recorded in `/var/lib/oakestra/csi/state/mounts.json`, so that an
+unmount the plugin could not finish (a busy mount) is retried in the background and again at the
+next start. The record is bookkeeping only: whether a target carries a mount is read from
+`/proc/mounts` on every publish, and a record the kernel does not back is dropped rather than
+believed. An unmount of a target that is no longer a mount point counts as done, so a mount lost
+to a reboot or to a manual `umount` clears its record instead of keeping it for good.
+
+Only the empty directory a mount hung on is removed with it. A target that still holds files is
+left alone, together with its record, since that is a target nothing was mounted on and its
+content may be the only copy.
+
+---
+
 ## How does it work inside the Node Engine
 
 > N.b. The driver advertises **no** `STAGE_UNSTAGE_VOLUME` capability, so the Node

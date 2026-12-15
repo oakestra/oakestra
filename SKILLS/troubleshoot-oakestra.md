@@ -1189,11 +1189,35 @@ docker logs oakestra-hostpath-csi
 **What it means:**
 These are low-level logs from the plugin. `permission denied` often means the container is not running with `--privileged`. `path not found` means the host directory you want to mount is not available inside the CSI plugin container.
 
-### 17.7 Summary of Common CSI Issues and Fixes
+### 17.7 Check for a Stale Mount Record
+
+The plugin keeps what it mounted in `/var/lib/oakestra/csi/state/mounts.json` so that it can
+finish an unmount it could not complete. A record whose mount is no longer there (the node
+rebooted, somebody ran `umount` by hand, or an older plugin failed to clear it) used to make
+every later publish of that volume a no-op, and the container then got the empty publish
+directory as its volume while the real data stayed in the source directory.
+
+**Command:**
+```bash
+sudo cat /var/lib/oakestra/csi/state/mounts.json | python3 -m json.tool
+sudo cat /proc/mounts | grep /var/lib/oakestra/csi
+```
+
+**What it means:**
+- **A record whose `target_path` is in `/proc/mounts`:** normal, the volume is mounted.
+- **A record whose `target_path` is not:** stale. Current plugins drop it on the next publish and
+  mount anyway. An older one keeps it, and its log says "already tracked as mounted ... skipping
+  duplicate mount" on every deployment.
+    - **Fix:** stop the application, stop the plugin, remove that entry (or the whole file,
+      nothing else reads it), check that `target_path` holds no data of yours, remove it, and
+      start the plugin again.
+
+### 17.8 Summary of Common CSI Issues and Fixes
 
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | Volume is empty inside application container. | Mount propagation is not `rshared`. | Re-create CSI container with `:rshared` on volume mounts. |
+| Volume is empty although the source directory holds the data, and the plugin logs "skipping duplicate mount". | A mount record outlived its mount. | Follow step 17.7. |
 | `NodeEngine` logs show "plugin not found" or "failed to probe". | CSI container not running, or socket path mismatch. | Start the CSI container. Verify socket path in `NodeEngine` config matches the `-endpoint` of the CSI container. |
 | CSI container logs show "permission denied". | Container is not privileged. | Re-create CSI container with the `--privileged` flag. |
 | CSI container logs show "path not found". | The source host path is not mounted into the CSI container. | Add another `-v /path/on/host:/path/on/host` mount to the CSI container's `docker run` command. |

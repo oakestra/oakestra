@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"sync"
@@ -25,7 +26,18 @@ type MountTracker struct {
 	cleanupCh chan string             // targetPath to cleanup
 	stopCh    chan struct{}
 	cleanupWg sync.WaitGroup
+	// unmount is syscall.Unmount, replaced in tests: unmounting needs
+	// CAP_SYS_ADMIN, which a test does not have.
+	unmount func(targetPath string) error
 }
+
+const (
+	// maxUnmountAttempts is where the retry worker gives up and leaves the
+	// record for the next restart.
+	maxUnmountAttempts = 20
+	// maxUnmountBackoff caps the wait between retries.
+	maxUnmountBackoff = 64 * time.Second
+)
 
 // NewMountTracker creates a new mount tracker that persists to statePath.
 func NewMountTracker(statePath string) *MountTracker {
@@ -34,6 +46,7 @@ func NewMountTracker(statePath string) *MountTracker {
 		mounts:    make(map[string]*MountRecord),
 		cleanupCh: make(chan string, 100),
 		stopCh:    make(chan struct{}),
+		unmount:   func(targetPath string) error { return syscall.Unmount(targetPath, 0) },
 	}
 
 	// Load existing state if available
@@ -118,29 +131,69 @@ func (mt *MountTracker) RemoveMount(targetPath string) error {
 
 // attemptUnmount performs the actual unmount and directory removal.
 func (mt *MountTracker) attemptUnmount(targetPath string) error {
-	// Try unmount
-	if err := syscall.Unmount(targetPath, 0); err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
-		// Path doesn't exist - consider it already unmounted
+	if err := mt.unmount(targetPath); err != nil && !carriesNoMount(err) {
+		return err
 	}
 
-	// Remove the directory
-	if err := os.RemoveAll(targetPath); err != nil {
-		if !os.IsNotExist(err) {
-			return err
-		}
+	// Only the empty directory the mount hung on is removed. A recursive
+	// delete here would take the volume's data with it whenever the unmount
+	// above found nothing to undo and the target holds real files, which is
+	// how a container that was published without a mount leaves it.
+	if err := os.Remove(targetPath); err != nil && !os.IsNotExist(err) {
+		return err
 	}
 
 	return nil
+}
+
+// carriesNoMount reports whether an error from umount(2) means the target
+// has no mount left to undo: EINVAL for a path that is not a mount point,
+// ENOENT for one that is gone. Both are the outcome this is after. Treating
+// EINVAL as a failure is what kept the record of a mount that vanished
+// without the plugin's knowledge, after a reboot or a manual umount, and a
+// record is never revalidated: every later publish of that volume became a
+// no-op, and the container got an empty directory for its volume.
+func carriesNoMount(err error) bool {
+	return errors.Is(err, syscall.EINVAL) || os.IsNotExist(err)
+}
+
+// Forget drops the record for targetPath without touching the host, for a
+// mount the kernel does not have any more.
+func (mt *MountTracker) Forget(targetPath string) {
+	mt.mu.Lock()
+	_, tracked := mt.mounts[targetPath]
+	delete(mt.mounts, targetPath)
+	mt.mu.Unlock()
+	if !tracked {
+		return
+	}
+	log.Printf("[mount-tracker] Dropped the record of %s: the kernel has no mount there", targetPath)
+	if err := mt.save(); err != nil {
+		log.Printf("[mount-tracker] Warning: failed to persist after dropping a record: %v", err)
+	}
+}
+
+// unmountRetry is a queued unmount: how often it has failed, and when it is
+// due again.
+type unmountRetry struct {
+	attempts int
+	next     time.Time
+}
+
+// unmountBackoff is how long to wait before the next attempt, doubling from
+// a second to maxUnmountBackoff. The wait used to be computed and then
+// dropped, which made every retry after the sixth run on the worker's own
+// five second tick.
+func unmountBackoff(attempts int) time.Duration {
+	wait := time.Duration(1<<min(attempts, 16)) * time.Second
+	return min(wait, maxUnmountBackoff)
 }
 
 // cleanupWorker runs in the background and retries failed unmounts with exponential backoff.
 func (mt *MountTracker) cleanupWorker() {
 	defer mt.cleanupWg.Done()
 
-	retryQueue := make(map[string]int) // targetPath -> attemptCount
+	retryQueue := make(map[string]*unmountRetry) // key: targetPath
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
@@ -151,7 +204,8 @@ func (mt *MountTracker) cleanupWorker() {
 			return
 
 		case targetPath := <-mt.cleanupCh:
-			retryQueue[targetPath] = 0
+			// A zero time retries on the next tick.
+			retryQueue[targetPath] = &unmountRetry{}
 			log.Printf("[mount-tracker] Added %s to retry queue", targetPath)
 
 		case <-ticker.C:
@@ -161,35 +215,30 @@ func (mt *MountTracker) cleanupWorker() {
 
 			log.Printf("[mount-tracker] Processing %d paths in retry queue", len(retryQueue))
 
-			for targetPath, attempts := range retryQueue {
-				// Exponential backoff: wait 2^attempts seconds (max 64s)
-				waitTime := 1 << attempts
-				if waitTime > 64 {
-					waitTime = 64
-				}
-				if attempts > 0 && attempts < 7 {
-					// Still in backoff period
-					retryQueue[targetPath] = attempts + 1
+			now := time.Now()
+			for targetPath, retry := range retryQueue {
+				if now.Before(retry.next) {
 					continue
 				}
 
 				// Attempt unmount
 				if err := mt.attemptUnmount(targetPath); err != nil {
-					attempts++
-					retryQueue[targetPath] = attempts
+					retry.attempts++
 
-					if attempts >= 20 {
-						log.Printf("[mount-tracker] Giving up on %s after %d attempts (last error: %v)", targetPath, attempts, err)
+					if retry.attempts >= maxUnmountAttempts {
+						log.Printf("[mount-tracker] Giving up on %s after %d attempts (last error: %v)", targetPath, retry.attempts, err)
 						delete(retryQueue, targetPath)
 						// Leave it in persistent state for manual cleanup or next restart
 					} else {
-						log.Printf("[mount-tracker] Retry %d failed for %s: %v (will retry)", attempts, targetPath, err)
+						retry.next = now.Add(unmountBackoff(retry.attempts))
+						log.Printf("[mount-tracker] Retry %d failed for %s: %v (will retry in %s)",
+							retry.attempts, targetPath, err, unmountBackoff(retry.attempts))
 					}
 					continue
 				}
 
 				// Success!
-				log.Printf("[mount-tracker] Successfully unmounted %s on retry attempt %d", targetPath, attempts+1)
+				log.Printf("[mount-tracker] Successfully unmounted %s on retry attempt %d", targetPath, retry.attempts+1)
 				delete(retryQueue, targetPath)
 
 				// Remove from persistent tracking
