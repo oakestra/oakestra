@@ -5,15 +5,15 @@ name: Golang node engine tests
 on:
   pull_request:
     paths:
-      - 'go_node_engine/**'
-      - '!go_node_engine/**/*.md'
+      - 'node_engine/**'
+      - '!node_engine/**/*.md'
       - '.github/workflows/node_engine_tests.yml'
   push:
     branches:
       - develop
     paths:
-      - 'go_node_engine/**'
-      - '!go_node_engine/**/*.md'
+      - 'node_engine/**'
+      - '!node_engine/**/*.md'
       - '.github/workflows/node_engine_tests.yml'
 
 concurrency:
@@ -30,15 +30,15 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go_node_engine/go.mod
-          cache-dependency-path: go_node_engine/go.sum
+          go-version-file: node_engine/go.mod
+          cache-dependency-path: node_engine/go.sum
 
       - name: Vet
-        working-directory: go_node_engine
+        working-directory: node_engine
         run: go vet ./...
 
       - name: Test
-        working-directory: go_node_engine
+        working-directory: node_engine
         run: go test ./...
 
   # The unit tests never talk to a real containerd, so this catches client/daemon
@@ -59,13 +59,13 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v7
         with:
-          go-version-file: go_node_engine/go.mod
-          cache-dependency-path: go_node_engine/go.sum
+          go-version-file: node_engine/go.mod
+          cache-dependency-path: node_engine/go.sum
 
       # Compiled as the runner user so Go and its caches are available, then run
       # as root because the test needs access to the containerd socket.
       - name: Build integration test
-        working-directory: go_node_engine
+        working-directory: node_engine
         run: go test -c -tags integration -o containerd.test ./virtualization/internal/containerd/
 
       # The runner image ships its own containerd (via docker) which would
@@ -97,7 +97,7 @@ jobs:
       # Opt-in is required because the runtime wipes every container in the
       # oakestra namespace on startup. Disposable runner, so that is fine here.
       - name: Run integration test
-        working-directory: go_node_engine
+        working-directory: node_engine
         run: sudo OAKESTRA_CONTAINERD_INTEGRATION=1 ./containerd.test -test.v -test.count=1 -test.timeout=10m
 
       - name: Dump containerd log
