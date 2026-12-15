@@ -37,7 +37,7 @@ func formatQuery(requestParameters map[string]string, interestedResources []stri
 		sb.WriteString(requestParams)
 	}
 	if resources != "" {
-		sb.WriteString("&")
+		sb.WriteString("&resources=")
 		sb.WriteString(resources)
 	}
 	return sb.String()
