@@ -85,12 +85,33 @@ func TestFormatQuery_WithRequestAndResources(t *testing.T) {
 		map[string]string{"candidate_name": "cluster-a"},
 		[]string{"_id", "memory"},
 	)
-	if got != "?active=true&candidate_name=cluster-a&_id,memory" {
-		t.Fatalf("expected %q, got %q", "?active=true&candidate_name=cluster-a&_id,memory", got)
+	if got != "?active=true&candidate_name=cluster-a&resources=_id,memory" {
+		t.Fatalf("expected %q, got %q", "?active=true&candidate_name=cluster-a&resources=_id,memory", got)
 	}
 }
 
 // --- AvailableResources ---
+
+func TestAvailableResources_SendsQueryParameters(t *testing.T) {
+	var gotQuery url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotQuery = r.URL.Query()
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer srv.Close()
+	withTestServer(t, srv, func() {
+		var got []testNode
+		err := AvailableResources(&got, map[string]string{"candidate_name": "cluster-a"}, []string{"_id", "memory"})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+	for k, want := range map[string]string{"resources": "_id,memory", "active": "true", "candidate_name": "cluster-a"} {
+		if got := gotQuery.Get(k); got != want {
+			t.Errorf("query %q: expected %q, got %q", k, want, got)
+		}
+	}
+}
 
 func TestAvailableResources_Success(t *testing.T) {
 	want := []testNode{{NodeID: "n1", Memory: 1000}, {NodeID: "n2", Memory: 2000}}

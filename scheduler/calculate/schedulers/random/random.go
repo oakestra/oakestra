@@ -3,9 +3,11 @@
 package random
 
 import (
+	"context"
 	"encoding/json"
-	"math/rand/v2"
 	"scheduler/calculate/schedulers/placement"
+	"scheduler/framework"
+	"scheduler/framework/plugins"
 	"scheduler/logger"
 )
 
@@ -63,36 +65,46 @@ func (r *Resources) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// profile is the plugin set behind Scheduler. Random jobs carry no volumes,
+// so there is no CSIDriverFit.
+func profile() framework.Profile {
+	return framework.Profile{
+		Filters: []framework.FilterPlugin{
+			plugins.VirtualizationMatch{},
+			plugins.CPUMemFit{},
+			plugins.GPUFit{},
+		},
+		Scorers: []framework.WeightedScorer{
+			{Plugin: plugins.Random{}, Weight: 1},
+		},
+	}
+}
+
+var defaultFramework = framework.MustNew(profile())
+
+// toFramework converts r for the framework. Constraints are left out because
+// they only shape the Resource Abstractor query, which has already run.
+func (r Resources) toFramework() framework.Resources {
+	return framework.Resources{BaseResources: r.BaseResources}
+}
+
 // Scheduler picks a qualifying placement candidate at random.
-// It implements placement.Algorithm[Resources].
+// It implements placement.Algorithm[Resources, Resources].
 type Scheduler struct{}
 
 func (Scheduler) JobData() Resources { return Resources{} }
 
 func (Scheduler) Calculate(job Resources, candidates []Resources) (Resources, error) {
-	if len(candidates) == 0 {
-		return Resources{}, placement.SchedulingError{NegativeSchedulingStatus: placement.TargetClusterNotActive}
+	converted := make([]framework.Resources, len(candidates))
+	for i, c := range candidates {
+		converted[i] = c.toFramework()
 	}
-	filtered := filterRequirements(job, candidates)
-	if len(filtered) == 0 {
-		status := placement.NoCapacityStatus(job.BaseResources, candidates, func(c Resources) bool {
-			return meetsAllButGPU(job, c)
-		})
-		return Resources{}, placement.SchedulingError{NegativeSchedulingStatus: status}
+	i, err := defaultFramework.Select(context.Background(), job.toFramework(), converted)
+	if err != nil {
+		return Resources{}, err
 	}
-	return filtered[rand.IntN(len(filtered))], nil
+	return candidates[i], nil
 }
 
-func filterRequirements(job Resources, candidates []Resources) []Resources {
-	return placement.Filter(candidates, func(c Resources) bool {
-		logger.DebugLogger("Filtering candidate: %v", c)
-		return meetsAllButGPU(job, c) && placement.MeetsGPURequirements(job.BaseResources, c.BaseResources)
-	})
-}
-
-// meetsAllButGPU is every filter check except the GPU one. Calculate also uses
-// it on its own to tell a GPU shortage apart from other misses, so new filter
-// checks belong here rather than in filterRequirements.
-func meetsAllButGPU(job, c Resources) bool {
-	return placement.MeetsNonGPURequirements(job.BaseResources, c.BaseResources)
-}
+// Fields returns the Resource Abstractor fields the profile reads.
+func (Scheduler) Fields() []string { return defaultFramework.Fields() }
