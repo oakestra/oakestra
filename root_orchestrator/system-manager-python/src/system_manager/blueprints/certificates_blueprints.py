@@ -279,8 +279,7 @@ class ClusterBootstrapController(Resource):
         schema=cluster_bootstrap_schema, location="json", validate=False, unknown=True
     )
     def post(self, *args, **kwargs):
-        """Redeem a one-time cluster registration token for cert material"""
-        """Redeem a one-time cluster registration token for cert material.
+        """Redeem a one-time cluster registration token for cert material
 
         The certificates are issued for the cluster id bound to the token.
         """
