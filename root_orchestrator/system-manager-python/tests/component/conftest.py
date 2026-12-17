@@ -471,3 +471,66 @@ def mint_token(jwt_generator_app, root_org_id):
             )
 
     return mint
+
+
+# ---------------------------------------------------------------------------- gateway
+
+
+@pytest.fixture(scope="session")
+def gateway_app(app):
+    """The certificate and registration-token APIs, which only exist behind the gateway.
+
+    The harness boots the system manager without GATEWAY_ENABLED, so `app` does not mount
+    them, and mounting them there would change its API surface. They get an app of their
+    own instead, trusting the same JWT key, so a token from `login` works on both.
+    """
+    from flask import Flask
+    from flask_jwt_extended import JWTManager
+    from flask_smorest import Api
+    from system_manager.blueprints.certificates_blueprints import certbp
+    from system_manager.blueprints.registration_tokens_blueprints import tokensbp
+
+    gateway = Flask("gateway")
+    gateway.config.update(app.config)
+    JWTManager(gateway)
+    api = Api(gateway)
+    api.register_blueprint(certbp)
+    api.register_blueprint(tokensbp)
+    return gateway
+
+
+@pytest.fixture(scope="session")
+def root_ca_files(tmp_path_factory):
+    """A root CA, server cert and empty CRL, as system_manager writes them on a gateway start.
+    Generated once: every key is 3072-bit RSA, too slow to make for every test."""
+    from system_manager.utils import certificates
+
+    cert_dir = tmp_path_factory.mktemp("certs")
+    with patch.dict(os.environ, {"CERT_PATH": str(cert_dir)}):
+        certificates.regenerate_ca_files(valid_days=3650)
+        certificates.regenerate_server_files("localhost", ["localhost"], 365)
+        assert certificates.regenerate_root_crl([])
+    return cert_dir
+
+
+@pytest.fixture
+def gateway(gateway_app, root_ca_files, mongo_client, tmp_path, monkeypatch):
+    """A client for the gateway APIs, with a fresh copy of the root CA in CERT_PATH and
+    empty registration-token, revoked- and issued-certificate collections."""
+    import shutil
+
+    import system_manager.ext_requests.mongodb_client as db
+    from system_manager.utils import cert_tracking
+
+    monkeypatch.setattr(cert_tracking, "_confirmed_serials", set())
+
+    cert_dir = tmp_path / "certs"
+    shutil.copytree(root_ca_files, cert_dir)
+    monkeypatch.setenv("CERT_PATH", str(cert_dir))
+
+    # mongo_init only creates these collections when GATEWAY_ENABLED is set.
+    users_db = mongo_client["users"]
+    for name in ("registration_tokens", "revoked_certs", "issued_certs"):
+        users_db[name].delete_many({})
+        monkeypatch.setattr(db, f"mongo_{name}", users_db[name])
+    return gateway_app.test_client()

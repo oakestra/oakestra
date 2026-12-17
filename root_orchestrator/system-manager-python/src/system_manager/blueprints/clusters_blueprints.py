@@ -7,6 +7,8 @@ from resource_abstractor_client import candidate_operations
 
 from ..ext_requests.cluster_requests import cluster_request_to_delete_job_by_ip
 from ..services.instance_management import update_job_status
+from ..utils.certificates import ClientCertError, client_cert_cluster_id, current_ca_cert_pem
+from ..utils.gateway import GATEWAY_ENABLED
 
 logger = get_logger(__name__)
 
@@ -90,14 +92,46 @@ class ActiveClustersController(MethodView):
         return jsonify(clusters)
 
 
+def _confirm_cluster_cert(cluster_id: str) -> None:
+    """The cluster uses the certificate it sent this request with: confirm it.
+
+    That revokes the cluster's older client certificates (utils/cert_tracking.py). A failure
+    here must not lose the cluster's update, so it is only logged.
+    """
+    from ..utils.cert_tracking import confirm_cluster_cert_once
+    from ..utils.certificates import presented_client_cert
+
+    try:
+        presented = presented_client_cert(request.headers.get("X-Client-Cert"))
+        if confirm_cluster_cert_once(cluster_id, presented):
+            from .certificates_blueprints import refresh_root_crl
+
+            refresh_root_crl()
+    except Exception:
+        logger.exception(
+            "Could not confirm the cluster's certificate",
+            event_name="certificates.cluster.confirm_failed",
+            cluster_id=cluster_id,
+        )
+
+
 @clusterinfo.route("/<clusterid>")
 class ClusterController(MethodView):
     @clusterinfo.arguments(
         schema=cluster_info_schema, location="json", validate=False, unknown=True
     )
     def post(self, *args, **kwargs):
-        data = request.json
         cluster_id = kwargs["clusterid"]
+        if GATEWAY_ENABLED:
+            # A cluster may only report for itself; the gateway forwards its verified cert.
+            try:
+                caller_id = client_cert_cluster_id(request.headers.get("X-Client-Cert"))
+            except ClientCertError as e:
+                abort(e.status, message=str(e))
+            if caller_id != cluster_id:
+                abort(403, message="A cluster may only update its own information")
+            _confirm_cluster_cert(cluster_id)
+        data = request.json
         jobs = data.get("jobs")
         logger.debug(
             "Received cluster update",
@@ -136,6 +170,17 @@ class ClusterController(MethodView):
                 # cluster has outdated jobs, ask to undeploy
                 cluster_request_to_delete_job_by_ip(j.get("_id"), -1, cluster_id)
 
+        if GATEWAY_ENABLED:
+            # Clusters compare this with the issuer of their client cert and renew it
+            # themselves after a root CA rotation.
+            try:
+                return {"message": "ok", "root_ca": current_ca_cert_pem()}
+            except (OSError, ValueError):
+                logger.exception(
+                    "Could not read the root CA for the cluster update response",
+                    event_name="cluster.update.root_ca_read_failed",
+                    cluster_id=cluster_id,
+                )
         return "ok"
 
 
