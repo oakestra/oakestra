@@ -102,6 +102,7 @@ for a node, `partially_active` or `failed` when some or all have stopped.
 | `networks`, `labels` | Ignored. |
 | `root_<service>` or `cluster_<service>` in an environment value | Replaced by that service's address in the network. A bare `<service>` is replaced only where it is a URL's host (`http://ooa:8081`). |
 | `ui` | Kept, and reported by `GET /api/v1/ui-addons`. |
+| visibility | Not in the definition. Every service of an addon is given inbound scope `platform`, so any application may reach it; its outbound stays at the default, its own app. Its ServiceIP therefore comes from the global range, not `10.30.0.0/16`. |
 
 The last-but-one row is what lets the services of an addon keep finding each other. At a root
 orchestrator they do so by container name (`API_UPSTREAM=http://root_ooa:8081`); in a P2P network

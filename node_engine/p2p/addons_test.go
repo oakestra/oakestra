@@ -139,6 +139,13 @@ func TestAddonDefinitionBecomesServices(t *testing.T) {
 	if backend.Service.Ports != "8095:8080/tcp" {
 		t.Errorf("ports: %q", backend.Service.Ports)
 	}
+	for _, job := range jobs {
+		// every app may call an addon; the addon itself stays within its own app
+		if job.Service.Visibility.Inbound.Scope != model.ScopePlatform ||
+			job.Service.Visibility.Outbound.Scope != "" {
+			t.Errorf("%s visibility: %+v", job.JobName, job.Service.Visibility)
+		}
+	}
 	if len(backend.Service.Volumes) != 1 || backend.Service.Volumes[0].CSIDriver != HostpathCSIDriver ||
 		backend.Service.Volumes[0].MountPath != "/data" ||
 		backend.Service.Volumes[0].Config["host_path"] != "/mnt/oakestra/hostpath/addons/openaiapi/ooa_data" {

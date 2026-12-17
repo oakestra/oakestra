@@ -247,6 +247,13 @@ func (d AddonDefinition) microservice(s AddonService) map[string]any {
 		"virtualization":         "container",
 		"code":                   s.Image,
 		"environment":            env,
+		// An addon serves the network rather than one application, and the services
+		// that will call it are not known when it is installed, so every app may
+		// reach it. Inbound only: an addon reaches no further than its own services
+		// unless its definition is given an outbound rule of its own.
+		"visibility": model.Visibility{
+			Inbound: model.VisibilityRule{Scope: model.ScopePlatform},
+		},
 	}
 	if cmd := strings.Fields(s.Command); len(cmd) > 0 {
 		ms["cmd"] = cmd
