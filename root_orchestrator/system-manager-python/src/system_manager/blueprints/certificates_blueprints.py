@@ -10,15 +10,23 @@ from flask_smorest import abort
 
 from ..ext_requests.certificates_db import (
     TOKEN_TYPE_CLUSTER,
-    add_revoked_cert,
+    IssuedVia,
     clear_revoked_certs,
     consume_registration_token,
     get_revoked_serials,
+    list_issued_certs,
     list_revoked_certs,
     prune_expired_revoked_certs,
-    remove_revoked_cert,
+    unrevoke_owner,
 )
 from ..roles.security_utils import Role, require_role
+from ..utils.cert_tracking import (
+    client_owner_id,
+    prepare_cluster_renewal,
+    record_client_cert,
+    record_cluster_material,
+    revoke_owner_certs,
+)
 from ..utils.certificates import (
     ClientCertError,
     cert_expires_in,
@@ -35,8 +43,9 @@ from ..utils.certificates import (
     get_old_ca_key_path,
     get_server_cert_path,
     get_server_key_path,
-    is_ca_cert,
     issued_by_root_ca,
+    load_csr,
+    presented_client_cert,
     regenerate_root_crl,
     regenerate_server_files,
     reissue_server_files,
@@ -228,6 +237,7 @@ class CertificateSigningController(Resource):
             abort(409, message="CA material not initialized")
         except ValueError as e:
             abort(400, message=f"Invalid CSR format: {str(e)}")
+        record_client_cert(common_name, signed_certificate, IssuedVia.SIGN)
 
         return {"certificate": signed_certificate}
 
@@ -257,6 +267,7 @@ class CertificateClientGenerateController(Resource):
             abort(409, message="CA material not initialized")
         except ValueError as e:
             abort(400, message=f"Certificate generation failed: {str(e)}")
+        record_client_cert(common_name, cert_pem, IssuedVia.GENERATE)
 
         return {"private_key": private_pem, "certificate": cert_pem}
 
@@ -301,6 +312,7 @@ class ClusterBootstrapController(Resource):
             abort(409, message="Root CA material not initialized")
         except ValueError as e:
             abort(400, message=f"Certificate generation failed: {str(e)}")
+        record_cluster_material(cluster_id, client_cert, cluster_ca_cert, IssuedVia.BOOTSTRAP)
 
         logger.info(
             f"Cluster bootstrap: issued certificates for cluster {cluster_id} '{cluster_name}'"
@@ -318,10 +330,10 @@ class ClusterBootstrapController(Resource):
 revoke_cert_schema = {
     "type": "object",
     "properties": {
-        "cert_pem": {"type": "string"},
+        "cluster_id": {"type": "string"},
+        "client_name": {"type": "string"},
         "reason": {"type": "string"},
     },
-    "required": ["cert_pem"],
 }
 
 rotate_ca_schema = {
@@ -352,82 +364,93 @@ class CertificateRevokeController(Resource):
     @jwt_required()
     @require_role(Role.ADMIN)
     def get(self):
-        """List revoked cluster client certificates."""
+        """List revoked certificates."""
         return {"revoked_certs": list_revoked_certs()}
 
     @certbp.arguments(schema=revoke_cert_schema, location="json", validate=False, unknown=True)
     @jwt_required()
     @require_role(Role.ADMIN)
     def post(self, *args, **kwargs):
-        """Revoke a cluster client certificate by PEM.
+        """Revoke every certificate of a cluster (cluster_id) or admin client (client_name).
 
-        Records the cert's serial number in the revoked_certs collection and
-        regenerates /certs/revoked.crl (signed by the root CA); Kong reloads itself
-        when the file changes. Only unexpired leaf certs the root CA issued can be
-        revoked here: the CRL has no effect on any other certificate.
+        Give exactly one. Covers every unexpired certificate recorded for it (GET
+        /api/certs/issued), including the one in use: a cluster has to be re-registered with
+        a new token. Copies of a stolen key cannot be told apart from the real owner, so all
+        of them go. A cluster's intermediate CAs are revoked too.
+
+        Records the serials in the revoked_certs collection and regenerates
+        /certs/revoked.crl (signed by the root CA); Kong reloads itself when the file changes.
         """
-        from cryptography import x509 as _x509
         from flask_jwt_extended import get_jwt_identity
 
         content = request.get_json(silent=True) or {}
-        cert_pem = content.get("cert_pem") or ""
-        if not cert_pem.strip():
-            abort(400, message="cert_pem is required")
-
-        try:
-            cert = _x509.load_pem_x509_certificate(cert_pem.encode("utf-8"))
-        except Exception as e:
-            abort(400, message=f"Invalid certificate PEM: {e}")
-        check_revocable(cert)
-
-        serial_hex = format(cert.serial_number, "x")
-        cert_subject = cert.subject.rfc4514_string()
-        add_revoked_cert(
-            serial_hex=serial_hex,
-            cert_subject=cert_subject,
-            not_after=cert.not_valid_after_utc,
-            reason=content.get("reason") or "",
-            revoked_by=get_jwt_identity() or "",
+        owner_id = _owner_id(content.get("cluster_id"), content.get("client_name"))
+        serials = revoke_owner_certs(
+            owner_id, reason=content.get("reason") or "", revoked_by=get_jwt_identity() or ""
         )
-
+        if not serials:
+            abort(404, message=f"No unrevoked, unexpired certificate recorded for {owner_id}")
         return {
-            "message": "Certificate revoked",
-            "serial_hex": serial_hex,
-            "cert_subject": cert_subject,
+            "message": f"Revoked {len(serials)} certificate(s) of {owner_id}",
+            "serial_hexes": serials,
             **refresh_root_crl(),
         }
 
-    @jwt_required()
-    @require_role(Role.ADMIN)
-    def delete(self):
-        """Clear the revocation list, un-revoking every certificate."""
-        cleared = clear_revoked_certs()
-        return {"message": "Revocation list cleared", "cleared": cleared, **refresh_root_crl()}
+
+def _owner_id(cluster_id, client_name) -> str:
+    """The owner a request names by exactly one of cluster_id and client_name."""
+    if bool(cluster_id) == bool(client_name):
+        abort(400, message="Give exactly one of cluster_id and client_name")
+    return cluster_id or client_owner_id(client_name)
 
 
-def check_revocable(cert) -> None:
-    """Abort with 400 unless the root CRL can revoke cert."""
-    if is_ca_cert(cert):
-        abort(400, message="A CA certificate cannot be revoked; rotate the CA instead")
-    if not issued_by_root_ca(cert):
-        abort(
-            400,
-            message="Certificate was not issued by the root CA, so the root CRL cannot revoke it",
-        )
-    if cert.not_valid_after_utc <= datetime.now(timezone.utc):
-        abort(400, message="Certificate has already expired; the gateway rejects it anyway")
+def _unrevoke(owner_id: str) -> dict:
+    serials = unrevoke_owner(owner_id)
+    if not serials:
+        abort(404, message=f"No certificate of {owner_id} was revoked through the API")
+    return {
+        "message": f"Un-revoked {len(serials)} certificate(s) of {owner_id}",
+        "serial_hexes": serials,
+        **refresh_root_crl(),
+    }
 
 
-@certbp.route("/revoke/<serial_hex>")
-class CertificateUnrevokeController(Resource):
+@certbp.route("/revoke/cluster/<cluster_id>")
+class ClusterUnrevokeController(Resource):
     @jwt_required()
     @require_role(Role.ADMIN)
     def delete(self, *args, **kwargs):
-        """Un-revoke a single certificate by serial number (hex, as listed by GET /revoke)."""
-        serial_hex = kwargs["serial_hex"]
-        if not remove_revoked_cert(serial_hex):
-            abort(404, message=f"Serial {serial_hex} is not revoked")
-        return {"message": "Certificate un-revoked", "serial_hex": serial_hex, **refresh_root_crl()}
+        """Undo POST /revoke for a cluster: restore the certificates revoked through the API.
+
+        Certificates the renewal rules revoked (replaced, or renewed but never used) stay
+        revoked.
+        """
+        return _unrevoke(kwargs["cluster_id"])
+
+
+@certbp.route("/revoke/client/<client_name>")
+class ClientUnrevokeController(Resource):
+    @jwt_required()
+    @require_role(Role.ADMIN)
+    def delete(self, *args, **kwargs):
+        """Undo POST /revoke for an admin client certificate name."""
+        return _unrevoke(client_owner_id(kwargs["client_name"]))
+
+
+@certbp.route("/issued")
+class IssuedCertificatesController(Resource):
+    @jwt_required()
+    @require_role(Role.ADMIN)
+    def get(self):
+        """List the unexpired certificates the root CA issued to clusters and admin clients.
+
+        ?cluster_id= or ?client_name= for one owner. Each entry says whether the cluster was
+        seen using it (confirmed_at) and whether it is revoked.
+        """
+        cluster_id = request.args.get("cluster_id")
+        client_name = request.args.get("client_name")
+        owner_id = _owner_id(cluster_id, client_name) if cluster_id or client_name else None
+        return {"issued_certs": list_issued_certs(owner_id)}
 
 
 @certbp.route("/rotate")
@@ -576,6 +599,11 @@ class ClusterCertRenewController(Resource):
         a rotation grace period it may be signed by the old CA. The new certificate is for
         the presented certificate's cluster id: only the CSR's public key is used. With
         rotate_intermediate, a new intermediate CA for the same cluster is issued as well.
+
+        Unconfirmed certificates renewed earlier from the presented one are revoked first;
+        the presented one is revoked once the cluster is seen using the new one, and the new
+        one if it is not used within UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES
+        (utils/cert_tracking.py).
         """
         cluster_id = verified_cluster_id(request.headers.get("X-Client-Cert"))
 
@@ -584,10 +612,18 @@ class ClusterCertRenewController(Resource):
         if not csr_pem.strip():
             abort(400, message="csr is required")
         try:
+            load_csr(csr_pem)
+        except ValueError as e:
+            abort(400, message=f"Certificate operation failed: {str(e)}")
+        try:
             valid_days = min(int(content.get("valid_days") or 365), CLUSTER_CERT_MAX_VALID_DAYS)
         except (TypeError, ValueError):
             abort(400, message="valid_days must be an integer")
         rotate_intermediate = content.get("rotate_intermediate") is True
+
+        presented = presented_client_cert(request.headers.get("X-Client-Cert"))
+        if prepare_cluster_renewal(presented, cluster_id):
+            refresh_root_crl()
 
         try:
             response = {
@@ -609,6 +645,12 @@ class ClusterCertRenewController(Resource):
             abort(409, message="Root CA material not initialized")
         except ValueError as e:
             abort(400, message=f"Certificate operation failed: {str(e)}")
+        record_cluster_material(
+            cluster_id,
+            response["client_cert"],
+            response.get("cluster_ca_cert"),
+            IssuedVia.RENEW,
+        )
 
         logger.info(
             "Issued renewed cert material for cluster %s via in-band CSR (intermediate: %s)",

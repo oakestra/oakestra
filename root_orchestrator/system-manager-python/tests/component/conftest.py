@@ -516,10 +516,13 @@ def root_ca_files(tmp_path_factory):
 @pytest.fixture
 def gateway(gateway_app, root_ca_files, mongo_client, tmp_path, monkeypatch):
     """A client for the gateway APIs, with a fresh copy of the root CA in CERT_PATH and
-    empty registration-token and revoked-certificate collections."""
+    empty registration-token, revoked- and issued-certificate collections."""
     import shutil
 
     import system_manager.ext_requests.mongodb_client as db
+    from system_manager.utils import cert_tracking
+
+    monkeypatch.setattr(cert_tracking, "_confirmed_serials", set())
 
     cert_dir = tmp_path / "certs"
     shutil.copytree(root_ca_files, cert_dir)
@@ -527,7 +530,7 @@ def gateway(gateway_app, root_ca_files, mongo_client, tmp_path, monkeypatch):
 
     # mongo_init only creates these collections when GATEWAY_ENABLED is set.
     users_db = mongo_client["users"]
-    for name in ("registration_tokens", "revoked_certs"):
+    for name in ("registration_tokens", "revoked_certs", "issued_certs"):
         users_db[name].delete_many({})
         monkeypatch.setattr(db, f"mongo_{name}", users_db[name])
     return gateway_app.test_client()

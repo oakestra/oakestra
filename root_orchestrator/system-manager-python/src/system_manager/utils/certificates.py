@@ -472,6 +472,14 @@ class ClientCertError(Exception):
         self.status = status
 
 
+def presented_client_cert(client_cert_header) -> x509.Certificate:
+    """The certificate in X-Client-Cert, unchecked; ClientCertError(401) if there is none."""
+    try:
+        return x509.load_pem_x509_certificate(unquote(client_cert_header or "").encode("utf-8"))
+    except ValueError:
+        raise ClientCertError(401, "Client certificate required")
+
+
 def client_cert_cluster_id(client_cert_header) -> str:
     """The cluster id of the client cert the external gateway verified and forwarded.
 
@@ -480,12 +488,7 @@ def client_cert_cluster_id(client_cert_header) -> str:
     gateway accepts any chain to the root CA, so a cert a cluster signed with its own
     intermediate (or the intermediate itself, whose key the cluster holds) gets this far.
     """
-    try:
-        presented = x509.load_pem_x509_certificate(
-            unquote(client_cert_header or "").encode("utf-8")
-        )
-    except ValueError:
-        raise ClientCertError(401, "Client certificate required")
+    presented = presented_client_cert(client_cert_header)
     if is_ca_cert(presented):
         raise ClientCertError(401, "A CA certificate is not a client certificate")
     if not issued_by_root_ca(presented):

@@ -14,6 +14,7 @@ mongo_users = None
 mongo_organization = None
 mongo_registration_tokens = None
 mongo_revoked_certs = None
+mongo_issued_certs = None
 
 app = None
 
@@ -27,6 +28,7 @@ def mongo_init(flask_app):
     global mongo_organization
     global mongo_registration_tokens
     global mongo_revoked_certs
+    global mongo_issued_certs
 
     app = flask_app
 
@@ -42,5 +44,11 @@ def mongo_init(flask_app):
         # TTL: keep revocation records for twice the max cert validity so
         # recently expired certs are still blocked during their potential reuse window.
         mongo_revoked_certs.create_index("revoked_at", expireAfterSeconds=63072000)  # 730 days
+
+        mongo_issued_certs = PyMongo(app, uri=MONGO_ADDR_USERS).db["issued_certs"]
+        mongo_issued_certs.create_index("serial_hex", unique=True)
+        mongo_issued_certs.create_index("owner_id")
+        # An expired cert is rejected on expiry alone, so its record can go.
+        mongo_issued_certs.create_index("not_after", expireAfterSeconds=0)
 
     logger.info("Initialized MongoDB clients", event_name="database.initialized")

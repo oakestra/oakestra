@@ -20,6 +20,10 @@ INTERMEDIATE_GRACE_PERIOD_HOURS = float(os.environ.get("INTERMEDIATE_GRACE_PERIO
 REGISTRATION_TOKEN_TTL_MINUTES = float(os.environ.get("REGISTRATION_TOKEN_TTL_MINUTES") or 10)
 # Renew worker certificates this long before they expire.
 WORKER_CERT_RENEW_DAYS = float(os.environ.get("WORKER_CERT_RENEW_DAYS") or 30)
+# A renewed worker certificate the worker has not used by then is revoked.
+UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES = float(
+    os.environ.get("UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES") or 60
+)
 
 # mTLS configuration. When all three files are present and SYSTEM_MANAGER_USE_TLS is truthy,
 # cluster→root traffic (gRPC + REST) is wrapped in TLS with client-cert authentication.

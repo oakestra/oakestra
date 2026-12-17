@@ -2,14 +2,38 @@ import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
+from enum import Enum
 
 from . import mongodb_client as db
 
 logger = logging.getLogger("cluster_manager")
 
+
+class IssuedVia(Enum):
+    """How a worker certificate was issued (issued_certs.issued_via)."""
+
+    GENERATE = "generate"
+    BOOTSTRAP = "bootstrap"
+    SIGN = "sign"
+    RENEW = "renew"
+    # Issued before certificates were recorded; recorded when presented for renewal.
+    UNKNOWN = "unknown"
+
+
+class RevokedVia(Enum):
+    """What revoked a worker certificate (revoked_certs.revoked_via)."""
+
+    # POST /revoke; the only revocations that can be undone.
+    API = "api"
+    # Replaced by a newer certificate of the same node.
+    RENEWAL = "renewal"
+    # Renewed but never seen in use.
+    RENEWAL_TIMEOUT = "renewal-timeout"
+
+
 _worker_tokens = None
 _revoked_certs = None
-_worker_renewals = None
+_issued_certs = None
 
 
 def _worker_tokens_collection():
@@ -30,12 +54,15 @@ def _revoked_certs_collection():
     return _revoked_certs
 
 
-def _worker_renewals_collection():
-    global _worker_renewals
-    if _worker_renewals is None:
-        _worker_renewals = db.get_collection("worker_cert_renewals")
-        _worker_renewals.create_index("old_not_after", expireAfterSeconds=0)
-    return _worker_renewals
+def _issued_certs_collection():
+    global _issued_certs
+    if _issued_certs is None:
+        _issued_certs = db.get_collection("issued_certs")
+        _issued_certs.create_index("serial_hex", unique=True)
+        _issued_certs.create_index("owner_id")
+        # An expired cert is rejected on expiry alone, so its record can go.
+        _issued_certs.create_index("not_after", expireAfterSeconds=0)
+    return _issued_certs
 
 
 # ---------------------------------------------------------------------------
@@ -102,19 +129,24 @@ def normalize_serial_hex(serial_hex: str) -> str:
 
 
 def store_revoked_cert(
-    serial_hex: str, cert_subject: str, not_after: datetime, reason: str, revoked_by: str
+    serial_hex: str,
+    owner_id: str,
+    cert_subject: str,
+    not_after: datetime,
+    reason: str,
+    revoked_via: RevokedVia,
 ) -> None:
     """Record a revoked worker certificate; revoking the same serial again keeps the first record."""
     _revoked_certs_collection().update_one(
         {"serial_hex": serial_hex},
         {
             "$setOnInsert": {
+                "owner_id": owner_id,
                 "cert_subject": cert_subject,
-                "cert_type": "worker",
                 "not_after": not_after,
                 "revoked_at": datetime.now(timezone.utc),
                 "reason": reason,
-                "revoked_by": revoked_by,
+                "revoked_via": revoked_via.value,
             }
         },
         upsert=True,
@@ -140,16 +172,16 @@ def list_revoked_certs() -> list:
     ]
 
 
-def remove_revoked_cert(serial_hex: str) -> bool:
-    try:
-        serial_hex = normalize_serial_hex(serial_hex)
-    except ValueError:
-        return False
-    return _revoked_certs_collection().delete_one({"serial_hex": serial_hex}).deleted_count > 0
+def unrevoke_owner(owner_id: str) -> list:
+    """Remove an owner's revocations made through the API. Returns the un-revoked serials.
 
-
-def clear_revoked_certs() -> int:
-    return _revoked_certs_collection().delete_many({}).deleted_count
+    Revocations made by the renewal rules stay: they only ever revoke certificates that
+    were replaced or never used.
+    """
+    query = {"owner_id": owner_id, "revoked_via": RevokedVia.API.value}
+    serials = [doc["serial_hex"] for doc in _revoked_certs_collection().find(query)]
+    _revoked_certs_collection().delete_many(query)
+    return serials
 
 
 def prune_expired_revoked_certs() -> int:
@@ -163,24 +195,96 @@ def is_revoked(serial_hex: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Worker certificate renewals
+# Issued certificates
 # ---------------------------------------------------------------------------
+#
+# Every worker certificate this cluster signs is recorded under its node id.
+# confirmed_at is set once the worker is seen using the certificate.
 
 
-def store_worker_renewal(
-    new_serial_hex: str, old_serial_hex: str, old_subject: str, old_not_after: datetime
-) -> None:
-    """Remember old cert, to revoke it once the new one is in use."""
-    _worker_renewals_collection().insert_one(
+def _utc(value: datetime) -> datetime:
+    # Mongo hands datetimes back without a timezone.
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def record_issued_cert(
+    cert, owner_id: str, issued_via: IssuedVia, issued_at: datetime = None
+) -> dict:
+    """Record an issued certificate; recording the same serial again keeps the first record.
+
+    issued_at defaults to now. Returns the stored record.
+    """
+    serial_hex = format(cert.serial_number, "x")
+    _issued_certs_collection().update_one(
+        {"serial_hex": serial_hex},
         {
-            "new_serial_hex": new_serial_hex,
-            "old_serial_hex": old_serial_hex,
-            "old_subject": old_subject,
-            "old_not_after": old_not_after,
-        }
+            "$setOnInsert": {
+                "owner_id": owner_id,
+                "issued_via": issued_via.value,
+                "subject": cert.subject.rfc4514_string(),
+                "issued_at": issued_at or datetime.now(timezone.utc),
+                "not_after": cert.not_valid_after_utc,
+                "confirmed_at": None,
+            }
+        },
+        upsert=True,
+    )
+    return get_issued_cert(serial_hex)
+
+
+def get_issued_cert(serial_hex: str):
+    doc = _issued_certs_collection().find_one({"serial_hex": serial_hex}, {"_id": 0})
+    if doc is not None:
+        for key in ("issued_at", "not_after", "confirmed_at"):
+            if doc.get(key) is not None:
+                doc[key] = _utc(doc[key])
+    return doc
+
+
+def live_issued_certs(owner_id: str) -> list:
+    """An owner's recorded certificates that have neither expired nor been revoked."""
+    now = datetime.now(timezone.utc)
+    docs = [
+        get_issued_cert(doc["serial_hex"])
+        for doc in _issued_certs_collection().find({"owner_id": owner_id}, {"serial_hex": 1})
+    ]
+    return [
+        doc
+        for doc in docs
+        if doc is not None and doc["not_after"] > now and not is_revoked(doc["serial_hex"])
+    ]
+
+
+def mark_cert_confirmed(serial_hex: str) -> None:
+    _issued_certs_collection().update_one(
+        {"serial_hex": serial_hex, "confirmed_at": None},
+        {"$set": {"confirmed_at": datetime.now(timezone.utc)}},
     )
 
 
-def pop_worker_renewal(new_serial_hex: str):
-    """Return and remove the renewal that issued new_serial_hex, or None."""
-    return _worker_renewals_collection().find_one_and_delete({"new_serial_hex": new_serial_hex})
+def unconfirmed_certs_issued_before(cutoff: datetime, issued_via: IssuedVia) -> list:
+    """Unconfirmed, unrevoked certificates issued via issued_via before cutoff."""
+    docs = _issued_certs_collection().find(
+        {"issued_via": issued_via.value, "confirmed_at": None, "issued_at": {"$lt": cutoff}},
+        {"serial_hex": 1},
+    )
+    return [
+        doc
+        for doc in (get_issued_cert(d["serial_hex"]) for d in docs)
+        if doc is not None and not is_revoked(doc["serial_hex"])
+    ]
+
+
+def list_issued_certs(owner_id: str = None) -> list:
+    query = {"owner_id": owner_id} if owner_id else {}
+    docs = _issued_certs_collection().find(query, {"_id": 0}).sort("issued_at", -1)
+    return [
+        {
+            **{
+                key: value.isoformat() if isinstance(value, datetime) else value
+                for key, value in doc.items()
+            },
+            "revoked": is_revoked(doc["serial_hex"]),
+        }
+        for doc in docs
+    ]

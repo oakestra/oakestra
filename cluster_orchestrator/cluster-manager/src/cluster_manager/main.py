@@ -414,7 +414,11 @@ def _refresh_crl_periodically():
 
 
 def _end_expired_worker_migration_periodically():
-    from .blueprints.certificates_blueprints import end_expired_worker_migration
+    from .blueprints.certificates_blueprints import (
+        end_expired_worker_migration,
+        refresh_cluster_crl,
+    )
+    from .clients.worker_cert_renewal import revoke_unconfirmed_renewals
 
     while True:
         try:
@@ -423,6 +427,14 @@ def _end_expired_worker_migration_periodically():
             logger.exception(
                 "Checking the worker migration deadline failed",
                 event_name="certificates.worker_migration.check_failed",
+            )
+        try:
+            if revoke_unconfirmed_renewals():
+                refresh_cluster_crl()
+        except Exception:
+            logger.exception(
+                "Revoking unused worker certificate renewals failed",
+                event_name="certificates.worker_renewal.check_failed",
             )
         time.sleep(300)
 

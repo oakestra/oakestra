@@ -14,18 +14,22 @@ from flask_smorest import Blueprint, abort
 
 from .. import gateway_config as config
 from ..app_config import ADVERTISED_PORT, CONFIG
+from ..clients.worker_cert_renewal import (
+    prepare_worker_renewal,
+    record_worker_cert,
+    revoke_node_certs,
+)
 from ..ext_requests.certificates_db import (
-    clear_revoked_certs,
+    IssuedVia,
     consume_token,
     create_worker_token,
     get_revoked_serials,
     is_revoked,
+    list_issued_certs,
     list_revoked_certs,
     prune_expired_revoked_certs,
-    remove_revoked_cert,
-    store_revoked_cert,
     store_token_hash,
-    store_worker_renewal,
+    unrevoke_owner,
 )
 from ..utils.certificates import (
     ClientCertError,
@@ -126,10 +130,10 @@ cluster_refresh_schema = {
 revoke_cert_schema = {
     "type": "object",
     "properties": {
-        "cert_pem": {"type": "string"},
+        "node_id": {"type": "string"},
         "reason": {"type": "string"},
     },
-    "required": ["cert_pem"],
+    "required": ["node_id"],
 }
 
 
@@ -163,6 +167,7 @@ class ClusterGenerateWorkerController(MethodView):
             abort(409, message="Cluster intermediate CA material is not initialized")
         except ValueError as e:
             abort(400, message=f"Worker certificate generation failed: {str(e)}")
+        record_worker_cert(_leaf(fullchain_pem), node_id, IssuedVia.GENERATE)
 
         return {
             "node_id": node_id,
@@ -261,6 +266,7 @@ class ClusterWorkerBootstrapController(MethodView):
             abort(409, message="Cluster intermediate CA material is not initialized")
         except ValueError as e:
             abort(400, message=f"Worker certificate generation failed: {str(e)}")
+        record_worker_cert(_leaf(fullchain_pem), node_id, IssuedVia.BOOTSTRAP)
 
         logger.info("Worker bootstrap: issued certificate for node %s", node_id)
         return {"certificate": fullchain_pem, "root_ca": root_ca_pem, "node_id": node_id}
@@ -273,30 +279,36 @@ class ClusterWorkerRenewController(MethodView):
         """Renew a worker certificate, authenticated by the worker's current certificate.
 
         The new certificate is for the presented certificate's node id: only the CSR's public
-        key is used. The presented one is revoked once the worker's heartbeat shows the new
-        one in use.
+        key is used. Unconfirmed certificates renewed earlier from the presented one are
+        revoked first; the presented one is revoked once the worker's heartbeat shows the new
+        one in use, and the new one if it is not used within
+        UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES (clients/worker_cert_renewal.py).
         """
         presented, node_id = verified_worker(request.headers.get("X-Client-Cert"))
-        serial_hex = format(presented.serial_number, "x")
 
         content = request.get_json(silent=True) or {}
         try:
-            fullchain_pem = sign_worker_csr(content.get("csr") or "", node_id)
+            load_worker_csr(content.get("csr") or "")
+        except ValueError as e:
+            abort(400, message=f"Worker certificate renewal failed: {str(e)}")
+        if prepare_worker_renewal(presented, node_id):
+            refresh_cluster_crl()
+        try:
+            fullchain_pem = sign_worker_csr(content["csr"], node_id)
             root_ca_pem = get_root_ca_pem()
         except FileNotFoundError:
             abort(409, message="Cluster intermediate CA material is not initialized")
         except ValueError as e:
             abort(400, message=f"Worker certificate renewal failed: {str(e)}")
+        record_worker_cert(_leaf(fullchain_pem), node_id, IssuedVia.RENEW)
 
-        new_cert = x509.load_pem_x509_certificate(fullchain_pem.encode("utf-8"))
-        store_worker_renewal(
-            new_serial_hex=format(new_cert.serial_number, "x"),
-            old_serial_hex=serial_hex,
-            old_subject=presented.subject.rfc4514_string(),
-            old_not_after=presented.not_valid_after_utc,
-        )
         logger.info("Worker renewal: issued certificate for node %s", node_id)
         return {"certificate": fullchain_pem, "root_ca": root_ca_pem}
+
+
+def _leaf(fullchain_pem: str) -> x509.Certificate:
+    """The first certificate of a chain: the one that was issued."""
+    return x509.load_pem_x509_certificate(fullchain_pem.encode("utf-8"))
 
 
 def require_root_caller() -> None:
@@ -622,56 +634,43 @@ class ClusterCertRevokeController(MethodView):
 
     @certbp.arguments(schema=revoke_cert_schema, location="json", validate=False, unknown=True)
     def post(self, *args, **kwargs):
-        """Revoke a worker certificate by PEM.
+        """Revoke every certificate of a worker, by node_id.
 
-        Records the cert's serial in the cluster revoked_certs collection,
-        regenerates /certs/cluster_revoked.crl, and reloads MQTT so the
-        updated CRL takes effect.
+        Covers every unexpired certificate recorded for the node (GET /api/certs/issued),
+        including the one it is using: the node has to re-bootstrap with a new token. Copies
+        of a stolen key cannot be told apart from the real worker, so all of them go.
+
+        Records the serials in the cluster revoked_certs collection and regenerates
+        /certs/cluster_revoked.crl, which mosquitto reloads.
         """
-        from cryptography import x509 as _x509
-
         content = request.get_json(silent=True) or {}
-        cert_pem = content.get("cert_pem") or ""
-        if not cert_pem.strip():
-            abort(400, message="cert_pem is required")
-
-        try:
-            cert = _x509.load_pem_x509_certificate(cert_pem.encode("utf-8"))
-        except Exception as e:
-            abort(400, message=f"Invalid certificate PEM: {e}")
-
-        serial_hex = format(cert.serial_number, "x")
-        cert_subject = cert.subject.rfc4514_string()
-        store_revoked_cert(
-            serial_hex=serial_hex,
-            cert_subject=cert_subject,
-            not_after=cert.not_valid_after_utc,
-            reason=content.get("reason") or "",
-            revoked_by="api",
-        )
-
+        node_id = content.get("node_id") or ""
+        if not node_id.strip():
+            abort(400, message="node_id is required")
+        serials = revoke_node_certs(node_id, reason=content.get("reason") or "")
+        if not serials:
+            abort(404, message=f"No unrevoked, unexpired certificate recorded for {node_id}")
         return {
-            "message": "Worker certificate revoked",
-            "serial_hex": serial_hex,
-            "cert_subject": cert_subject,
+            "message": f"Revoked {len(serials)} certificate(s) of node {node_id}",
+            "serial_hexes": serials,
             **refresh_cluster_crl(),
         }
 
-    def delete(self):
-        """Clear the revocation list, un-revoking every worker certificate."""
-        cleared = clear_revoked_certs()
-        return {"message": "Revocation list cleared", "cleared": cleared, **refresh_cluster_crl()}
 
-
-@certbp.route("/revoke/<serial_hex>")
+@certbp.route("/revoke/<node_id>")
 class ClusterCertUnrevokeController(MethodView):
-    def delete(self, serial_hex):
-        """Un-revoke a single worker certificate by serial number (hex)."""
-        if not remove_revoked_cert(serial_hex):
-            abort(404, message=f"Serial {serial_hex} is not revoked")
+    def delete(self, node_id):
+        """Undo POST /revoke for a node: restore the certificates revoked through the API.
+
+        Certificates the renewal rules revoked (replaced, or renewed but never used) stay
+        revoked.
+        """
+        serials = unrevoke_owner(node_id)
+        if not serials:
+            abort(404, message=f"No certificate of {node_id} was revoked through the API")
         return {
-            "message": "Worker certificate un-revoked",
-            "serial_hex": serial_hex,
+            "message": f"Un-revoked {len(serials)} certificate(s) of node {node_id}",
+            "serial_hexes": serials,
             **refresh_cluster_crl(),
         }
 
@@ -700,5 +699,17 @@ class ClusterSignCsrController(MethodView):
             abort(409, message="Cluster intermediate CA material is not initialized")
         except ValueError as e:
             abort(400, message=f"Invalid CSR format: {str(e)}")
+        record_worker_cert(_leaf(fullchain_pem), node_id, IssuedVia.SIGN)
 
         return {"certificate": fullchain_pem, "node_id": node_id}
+
+
+@certbp.route("/issued")
+class ClusterIssuedCertsController(MethodView):
+    def get(self):
+        """List the unexpired worker certificates this cluster issued; ?node_id= for one node.
+
+        Each entry says whether the worker was seen using it (confirmed_at) and whether it
+        is revoked.
+        """
+        return {"issued_certs": list_issued_certs(request.args.get("node_id") or None)}

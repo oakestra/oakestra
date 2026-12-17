@@ -208,6 +208,7 @@ line. If Python application lines are plain text, verify the image version and t
 | `grace period ended … must be re-registered` (system_manager) / `Worker migration … ended` (cluster_manager) | A root CA rotation or intermediate replacement finished; clusters/workers that did not renew in time are locked out and need a new token (STEP 18.7) |
 | `certificate signature failure` / `unable to get certificate CRL` / `unable to get local issuer certificate` (Kong or mosquitto logs, gateway mode) | Client cert chains to a CA that is no longer trusted, or no CRL for its issuer is loaded — typically a peer that missed a rotation/migration deadline (STEP 18.6, 18.7) |
 | `Worker certificate renewal failed` (NodeEngine log) | Worker could not renew over `/api/certs/worker-renew`; it keeps its current cert and the cluster asks again every 10 min (STEP 18.7) |
+| `renewed … but never used by the worker` / `… by the cluster` (cluster_manager / system_manager warning, gateway mode) | A renewed cert was not seen in use within `UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES` and was revoked. Harmless if the owner lost the renewal response (it renews again). Otherwise someone renewed with a copy of the owner's cert: revoke the owner by id and re-bootstrap it (STEP 18.6) |
 | `403 caller not permitted on this route` (from Kong, gateway mode) | The client cert is valid but belongs to the wrong role for that route — e.g. a worker cert on a root-only route, or a cert whose SPIFFE ID does not match its issuer. See the caller → route table in STEP 18 |
 | `A cluster may only update its own information` (system_manager) / `not a worker certificate of this cluster` (cluster_manager) | The caller's certificate is for another cluster/worker than the one in the request — a misconfigured or misbehaving peer (STEP 18) |
 | `System Manager assigned id … but this cluster's certificate is for …` (cluster_manager) | The cluster registered with a certificate whose cluster id differs from what the root returned — cert material from another cluster in the cert directory. Re-bootstrap with a fresh token (STEP 18.4) |
@@ -265,7 +266,7 @@ docker exec cluster_cert_bootstrap env 2>/dev/null | grep -E "CLUSTER_REGISTRATI
 - `ROOT_GATEWAY_TRUST` / `CLUSTER_GATEWAY_TRUST`: how an internal component verifies the peer gateway's **public** server cert. Default `system` (OS trust store, for a publicly trusted BYO cert); set to a **path inside the container** (e.g. `/certs/root-gateway-ca.crt`, a file placed in the mounted cert directory) for a privately-issued BYO cert; an explicitly empty value means the internal root CA. `ROOT_GATEWAY_TRUST=insecure` skips verification for HTTPS calls (bootstrap, cluster_service_manager), but `cluster_manager` refuses to start with it (`Invalid ROOT_GATEWAY_TRUST … not supported for the gRPC channel`) because gRPC cannot skip server verification; a path that does not exist in the container also stops it at startup. It does *not* affect the client cert presented or MQTT trust (always the internal root CA)
 - `CLUSTER_REGISTRATION_TOKEN` is needed on the *first* cluster start. `cluster_cert_bootstrap` stores a hash of the last redeemed token in `registration_token.sha256`: the same token again is ignored, but a **different** token re-registers the cluster on the next start (new client cert and new intermediate CA — every worker must re-bootstrap). A new token that cannot be redeemed (expired, used, mistyped) makes the bootstrap exit 1 and the cluster does not start
 - `REGISTRATION_TOKEN_TTL_MINUTES` (root, default 10) controls how long minted registration tokens stay valid
-- Certificate lifecycle knobs (all optional): `ROTATION_GRACE_PERIOD_HOURS` (root, default 24) — how long the old root CA stays trusted after `/api/certs/rotate`; `CERT_RENEW_CHECK_INTERVAL_HOURS` (cluster, default 24) — how often cluster certs are checked for expiry; `INTERMEDIATE_GRACE_PERIOD_HOURS` (cluster, default 24) — how long workers may migrate after the intermediate CA is replaced, **must stay well above 10 minutes** (workers are asked to renew at most every 10 min); `WORKER_CERT_RENEW_DAYS` (cluster, default 30) — renew worker certs this long before expiry
+- Certificate lifecycle knobs (all optional): `ROTATION_GRACE_PERIOD_HOURS` (root, default 24) — how long the old root CA stays trusted after `/api/certs/rotate`; `CERT_RENEW_CHECK_INTERVAL_HOURS` (cluster, default 24) — how often cluster certs are checked for expiry; `INTERMEDIATE_GRACE_PERIOD_HOURS` (cluster, default 24) — how long workers may migrate after the intermediate CA is replaced, **must stay well above 10 minutes** (workers are asked to renew at most every 10 min); `WORKER_CERT_RENEW_DAYS` (cluster, default 30) — renew worker certs this long before expiry; `UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES` (root and cluster, default 60) — a renewed cluster or worker cert that its owner has not been seen using by then is revoked (STEP 18.6)
 - `CERT_WATCH_FILES`, `CERT_WATCH_ACTION` (+ `CERT_WATCH_COMMAND` / `CERT_WATCH_SIGNAL`) on `kong_external`, `cluster_kong_external`, `mqtt` and `cluster_service_manager` (gateway mode): which cert files `config/cert-watch.sh` watches and how the service then reloads. Set in `override-gateway.yml`; without them the container exits immediately with `cert-watch: ERROR`. No orchestrator service has the Docker socket for this any more
 - `ROOT_KONG_ADMIN_SUBNET` / `ROOT_KONG_ADMIN_IP_RANGE` / `ROOT_KONG_ADMIN_GATEWAY` / `ROOT_KONG_EXTERNAL_ADMIN_IP` / `ROOT_KONG_INTERNAL_ADMIN_IP` (defaults `172.30.252.0/24`, `172.30.252.128/25`, `.1`, `.2`, `.3`) and the `CLUSTER_KONG_*` equivalents (defaults in `172.30.253.0/24`): the internal Kong admin network, the range its other containers get addresses from, and each gateway's admin-listener address. Optional; change them only if the subnet clashes with an existing network (`docker compose up` then fails with `Pool overlaps with other one on this address space`). The admin IPs must be inside the subnet but outside the range; otherwise Kong fails to start with `Address already in use` or an invalid-address error
 
@@ -1306,7 +1307,7 @@ docker exec kong_external kong reload
 
 The same watcher sends `mqtt` SIGHUP when `ca.crt`, `mqtt_server.crt/key` or `cluster_revoked.crl` change, and restarts the service inside `cluster_service_manager` when `cluster_manager` rewrites `/certs/mqtt_clients.restart` (after re-issuing `cluster_mqtt.crt` or when a worker migration ends). Changes therefore take effect up to ~15s after the files are written; a revoked certificate is accepted until then.
 
-`system_manager` and `cluster_manager` have no Docker socket and never reload Kong or mosquitto themselves. Its certificate endpoints return `crl_regenerated: false` when the new CRL failed its check (signature against the CA, not expired). The previous CRL then stays in place; the reason is in the `system_manager` logs (`Failed to write CRL`). `POST /api/certs/revoke` returns 400 for a certificate the root CRL cannot revoke: a CA certificate, one not issued directly by the root CA (e.g. a worker cert, which the cluster's CRL covers), or one that has already expired.
+`system_manager` and `cluster_manager` have no Docker socket and never reload Kong or mosquitto themselves. Its certificate endpoints return `crl_regenerated: false` when the new CRL failed its check (signature against the CA, not expired). The previous CRL then stays in place; the reason is in the `system_manager` logs (`Failed to write CRL`).
 
 ### 18.6 Certificate revocation lists (CRLs)
 
@@ -1314,22 +1315,43 @@ Kong (root, `revoked.crl`) and mosquitto (cluster, `cluster_revoked.crl`) reject
 
 During a transition each CRL file holds **two** CRLs — one per trusted CA — because OpenSSL rejects a certificate whose issuer has no CRL: `revoked.crl` during a root CA rotation grace period (signed by the new and old root CA), `cluster_revoked.crl` while workers migrate to a new intermediate. `grep -c "BEGIN X509 CRL" <file>` shows 2 then, and 1 otherwise. The `openssl crl … -CAfile` check below only checks the first CRL in the file.
 
-Entries are removed automatically once the revoked certificate has expired, so the lists stay small. When a worker renews, the cluster revokes its previous certificate (`reason: superseded`, `revoked_by: renewal`) as soon as the worker's heartbeat reports the new one.
+Entries are removed automatically once the revoked certificate has expired, so the lists stay small.
+
+**Issued certificates and automatic revocation.** The root records every cluster client cert, cluster intermediate CA and admin client cert it issues, and each cluster every worker cert, in an `issued_certs` collection under its owner (cluster id, `client/<name>`, or node id). The renewal rules then revoke on their own (`revoked_via: renewal` or `renewal-timeout`; admin revocations are `revoked_via: api`):
+- **Replaced:** once the owner is seen using a newer cert, its older ones are revoked (`reason: superseded`). The cluster sees it in the worker's heartbeat, the root in the gateway-verified cert of the cluster's `/api/information` updates. A cluster's older intermediates are left alone, because workers migrate off them on their own deadline.
+- **Renewed again before use:** a renewal first revokes the owner's unconfirmed certs issued after the presented one, so one cert can never be turned into more than one pending renewal.
+- **Never used:** a renewed cert not seen in use within `UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES` (60) is revoked with a warning. The real owner reports in within seconds, so this usually means someone renewed with a copy of its cert.
 
 ```bash
 # Must print "verify OK", and nextUpdate must be in the future
 openssl crl -in root_orchestrator/config/certs/revoked.crl -CAfile root_orchestrator/config/certs/ca.crt -noout -nextupdate
 openssl crl -in cluster_orchestrator/config/certs/cluster_revoked.crl -CAfile cluster_orchestrator/config/certs/cluster_ca.crt -noout -nextupdate
 
-# List / clear / un-revoke — root: Admin JWT via the internal gateway (or external :443)
-curl -s http://localhost:8000/api/certs/revoke -H "Authorization: Bearer $JWT"
-curl -s -X DELETE http://localhost:8000/api/certs/revoke -H "Authorization: Bearer $JWT"
-curl -s -X DELETE http://localhost:8000/api/certs/revoke/<serial_hex> -H "Authorization: Bearer $JWT"
+# Root: Admin JWT via the internal gateway (revoke and un-revoke also work on the external :443)
+curl -s http://localhost:8000/api/certs/issued?cluster_id=<id> -H "Authorization: Bearer $JWT"  # or ?client_name=
+curl -s http://localhost:8000/api/certs/revoke -H "Authorization: Bearer $JWT"                  # revoked list
 # Cluster: internal gateway only, no login
-curl -s -X DELETE http://localhost:8888/api/certs/revoke
+curl -s http://localhost:8888/api/certs/issued?node_id=<id>
+curl -s http://localhost:8888/api/certs/revoke
 ```
 
-**What it means:** a `verify failure` or past `nextUpdate` explains blanket `401 mTLS client certificate required` (root) or rejected MQTT TLS connections (cluster). Restart `system_manager` / `cluster_manager` to re-sign immediately.
+**What it means:** a `verify failure` or past `nextUpdate` explains blanket `401 mTLS client certificate required` (root) or rejected MQTT TLS connections (cluster). Restart `system_manager` / `cluster_manager` to re-sign immediately. In `issued`, `confirmed_at: null` on a renewed cert that is minutes old means its owner never switched to it.
+
+**Revoking a compromised cluster, worker or admin client.** Revocation is by owner only: every unexpired cert recorded for it, including the one in use, because copies of a stolen key cannot be told apart from the real owner. Afterwards the owner must be re-bootstrapped with a new registration token (STEP 18.4). Un-revoking restores only what was revoked this way, never the renewal rules' revocations. Certs issued before the issued-certificate records existed are not covered; rotate the CA that issued them instead.
+
+```bash
+# Root
+curl -s -X POST http://localhost:8000/api/certs/revoke -H "Authorization: Bearer $JWT" \
+  -H "Content-Type: application/json" -d '{"cluster_id": "<id>", "reason": "key leaked"}'   # or "client_name": "<name>"
+curl -s -X DELETE http://localhost:8000/api/certs/revoke/cluster/<id> -H "Authorization: Bearer $JWT"
+curl -s -X DELETE http://localhost:8000/api/certs/revoke/client/<name> -H "Authorization: Bearer $JWT"
+# Cluster
+curl -s -X POST http://localhost:8888/api/certs/revoke -H "Content-Type: application/json" \
+  -d '{"node_id": "<id>", "reason": "key leaked"}'
+curl -s -X DELETE http://localhost:8888/api/certs/revoke/<node_id>
+```
+
+Revoking a cluster also puts its intermediate CAs on the root CRL. Nothing checks the root CRL for intermediates today (mosquitto only checks the leaf, and the cluster's worker routes check the issuer in the app), so after a cluster key compromise also re-bootstrap the cluster, which replaces its intermediate.
 
 ### 18.7 Certificate lifecycle and renewal
 

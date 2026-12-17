@@ -130,6 +130,8 @@ if GATEWAY_ENABLED:
     threading.Thread(target=_refresh_crl_periodically, daemon=True).start()
 
     def _end_expired_ca_rotation_periodically():
+        from .utils.cert_tracking import revoke_unconfirmed_renewals
+
         while True:
             try:
                 complete_expired_ca_rotation()
@@ -137,6 +139,14 @@ if GATEWAY_ENABLED:
                 logger.exception(
                     "Checking the CA rotation grace period failed",
                     event_name="certificates.ca_rotation.check_failed",
+                )
+            try:
+                if revoke_unconfirmed_renewals():
+                    refresh_root_crl()
+            except Exception:
+                logger.exception(
+                    "Revoking unused cluster certificate renewals failed",
+                    event_name="certificates.cluster_renewal.check_failed",
                 )
             time.sleep(ROTATION_CHECK_INTERVAL_SECONDS)
 

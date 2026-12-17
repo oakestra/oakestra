@@ -2,8 +2,19 @@
 
 Workers report their certificate's serial, expiry and issuing intermediate with every
 heartbeat. The cluster asks a worker to renew (it then calls /api/certs/worker-renew
-over mTLS) when its cert is close to expiry or was issued by a replaced intermediate,
-and revokes the old cert once the heartbeat shows the renewed one in use.
+over mTLS) when its cert is close to expiry or was issued by a replaced intermediate.
+
+Every certificate the cluster issues is recorded under its node id (issued_certs), which
+bounds how many valid certificates one stolen certificate can be turned into:
+
+* A renewal first revokes the node's unconfirmed certificates issued after the presented
+  one, so renewing repeatedly leaves at most the presented and the newest one.
+* Once a heartbeat shows a certificate in use, it is confirmed and the node's older
+  certificates are revoked.
+* A renewed certificate that is not seen in use within UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES
+  is revoked. The real worker reports a new certificate with its next heartbeat, so this
+  is what a renewal made with a stolen certificate looks like.
+
 """
 
 import json
@@ -12,7 +23,17 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from .. import gateway_config as config
-from ..ext_requests.certificates_db import pop_worker_renewal, store_revoked_cert
+from ..ext_requests.certificates_db import (
+    IssuedVia,
+    RevokedVia,
+    get_issued_cert,
+    live_issued_certs,
+    mark_cert_confirmed,
+    normalize_serial_hex,
+    record_issued_cert,
+    store_revoked_cert,
+    unconfirmed_certs_issued_before,
+)
 from ..utils.certificates import cluster_ca_key_ids
 
 logger = logging.getLogger("cluster_manager")
@@ -21,15 +42,16 @@ logger = logging.getLogger("cluster_manager")
 RENEW_COMMAND_INTERVAL_SECONDS = 600
 
 _last_renew_command = {}
-# Serials already matched against pending renewals, so each costs one database lookup.
-_seen_serials = set()
+# Serials already confirmed, so a heartbeat costs a database lookup only once per cert.
+_confirmed_serials = set()
 
 
 def check_worker_cert(node_id: str, cert_info: dict, publish) -> None:
     serial = cert_info.get("serial") or ""
-    if serial and serial not in _seen_serials:
-        _revoke_replaced_cert(serial)
-        _seen_serials.add(serial)
+    if serial and serial not in _confirmed_serials:
+        if confirm_worker_cert(node_id, serial):
+            _refresh_crl()
+        _confirmed_serials.add(serial)
 
     current_id, _ = cluster_ca_key_ids()
     expires = datetime.fromtimestamp(int(cert_info.get("not_after") or 0), timezone.utc)
@@ -49,23 +71,98 @@ def check_worker_cert(node_id: str, cert_info: dict, publish) -> None:
     publish(f"nodes/{node_id}/control/renew-cert", json.dumps({}))
 
 
-def _revoke_replaced_cert(new_serial: str) -> None:
-    renewal = pop_worker_renewal(new_serial)
-    if renewal is None:
-        return
+def record_worker_cert(cert, node_id: str, issued_via: IssuedVia) -> None:
+    """Record a worker certificate the cluster just issued."""
+    record_issued_cert(cert, node_id, issued_via)
+
+
+def prepare_worker_renewal(presented, node_id: str) -> list:
+    """Run before /worker-renew issues a certificate for the presented one.
+
+    Records the presented certificate if it predates the record, then revokes the node's
+    unconfirmed certificates issued after it. Returns the revoked serials.
+    """
+    record = record_issued_cert(
+        presented, node_id, IssuedVia.UNKNOWN, issued_at=presented.not_valid_before_utc
+    )
+    return _revoke(
+        [
+            doc
+            for doc in live_issued_certs(node_id)
+            # Mongo keeps milliseconds, so two certs can share an issued_at.
+            if doc["serial_hex"] != record["serial_hex"]
+            and doc["confirmed_at"] is None
+            and doc["issued_at"] >= record["issued_at"]
+        ],
+        reason="superseded by a later renewal before use",
+        revoked_via=RevokedVia.RENEWAL,
+    )
+
+
+def confirm_worker_cert(node_id: str, serial: str) -> list:
+    """The node's heartbeat shows serial in use: confirm it and revoke the node's older certs.
+
+    The serial is reported by the worker, so it only counts for a certificate recorded for
+    that node. Returns the revoked serials.
+    """
+    try:
+        serial = normalize_serial_hex(serial)
+    except ValueError:
+        return []
+    record = get_issued_cert(serial)
+    if record is None or record["owner_id"] != node_id:
+        return []
+    mark_cert_confirmed(serial)
+    return _revoke(
+        [
+            doc
+            for doc in live_issued_certs(node_id)
+            if doc["serial_hex"] != serial and doc["issued_at"] < record["issued_at"]
+        ],
+        reason="superseded",
+        revoked_via=RevokedVia.RENEWAL,
+    )
+
+
+def revoke_unconfirmed_renewals() -> list:
+    """Revoke renewed certificates never seen in use within the timeout. Returns their serials."""
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        minutes=config.UNCONFIRMED_RENEWAL_TIMEOUT_MINUTES
+    )
+    stale = unconfirmed_certs_issued_before(cutoff, IssuedVia.RENEW)
+    for doc in stale:
+        logger.warning(
+            "Revoking certificate %s of node %s: renewed %s but never used by the worker. "
+            "If the worker did not lose the renewal response, its certificate may be stolen.",
+            doc["serial_hex"],
+            doc["owner_id"],
+            doc["issued_at"].isoformat(),
+        )
+    return _revoke(stale, reason="renewal never used", revoked_via=RevokedVia.RENEWAL_TIMEOUT)
+
+
+def revoke_node_certs(node_id: str, reason: str) -> list:
+    """Revoke every recorded, unexpired certificate of a node. Returns the revoked serials."""
+    return _revoke(live_issued_certs(node_id), reason=reason, revoked_via=RevokedVia.API)
+
+
+def _revoke(docs: list, reason: str, revoked_via: RevokedVia) -> list:
+    for doc in docs:
+        store_revoked_cert(
+            serial_hex=doc["serial_hex"],
+            owner_id=doc["owner_id"],
+            cert_subject=doc["subject"],
+            not_after=doc["not_after"],
+            reason=reason,
+            revoked_via=revoked_via,
+        )
+        logger.info(
+            "Revoked certificate %s of node %s (%s)", doc["serial_hex"], doc["owner_id"], reason
+        )
+    return [doc["serial_hex"] for doc in docs]
+
+
+def _refresh_crl() -> None:
     from ..blueprints.certificates_blueprints import refresh_cluster_crl
 
-    store_revoked_cert(
-        serial_hex=renewal["old_serial_hex"],
-        cert_subject=renewal["old_subject"],
-        not_after=renewal["old_not_after"],
-        reason="superseded",
-        revoked_by="renewal",
-    )
     refresh_cluster_crl()
-    logger.info(
-        "Revoked certificate %s of %s: the worker now uses %s",
-        renewal["old_serial_hex"],
-        renewal["old_subject"],
-        new_serial,
-    )

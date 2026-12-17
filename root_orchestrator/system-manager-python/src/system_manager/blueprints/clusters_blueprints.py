@@ -92,6 +92,29 @@ class ActiveClustersController(MethodView):
         return jsonify(clusters)
 
 
+def _confirm_cluster_cert(cluster_id: str) -> None:
+    """The cluster uses the certificate it sent this request with: confirm it.
+
+    That revokes the cluster's older client certificates (utils/cert_tracking.py). A failure
+    here must not lose the cluster's update, so it is only logged.
+    """
+    from ..utils.cert_tracking import confirm_cluster_cert_once
+    from ..utils.certificates import presented_client_cert
+
+    try:
+        presented = presented_client_cert(request.headers.get("X-Client-Cert"))
+        if confirm_cluster_cert_once(cluster_id, presented):
+            from .certificates_blueprints import refresh_root_crl
+
+            refresh_root_crl()
+    except Exception:
+        logger.exception(
+            "Could not confirm the cluster's certificate",
+            event_name="certificates.cluster.confirm_failed",
+            cluster_id=cluster_id,
+        )
+
+
 @clusterinfo.route("/<clusterid>")
 class ClusterController(MethodView):
     @clusterinfo.arguments(
@@ -107,6 +130,7 @@ class ClusterController(MethodView):
                 abort(e.status, message=str(e))
             if caller_id != cluster_id:
                 abort(403, message="A cluster may only update its own information")
+            _confirm_cluster_cert(cluster_id)
         data = request.json
         jobs = data.get("jobs")
         logger.debug(

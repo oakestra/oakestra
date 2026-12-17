@@ -262,9 +262,21 @@ class IssuedByRootCaTest(RootCaTestCase):
 # ---------------------------------------------------------------------------
 
 
+def without_cert_tracking(test):
+    """Stub out the issued-certificate records, which live in Mongo (see the component tests)."""
+    for name, value in (
+        ("prepare_cluster_renewal", []),
+        ("record_cluster_material", None),
+    ):
+        patcher = mock.patch.object(certificates_blueprints, name, return_value=value)
+        patcher.start()
+        test.addCleanup(patcher.stop)
+
+
 class ClusterRenewTest(RootCaTestCase):
     def setUp(self):
         super().setUp()
+        without_cert_tracking(self)
         self.app = Flask(__name__)
         _, cert_pem = certificates.generate_key_and_signed_cert(CLUSTER_ID, [CLUSTER_URI], 30)
         self.presented_pem = cert_pem
@@ -342,6 +354,10 @@ class ClusterRenewTest(RootCaTestCase):
 
 
 class ClusterBootstrapTest(RootCaTestCase):
+    def setUp(self):
+        super().setUp()
+        without_cert_tracking(self)
+
     def bootstrap(self, token_doc):
         with mock.patch.object(
             certificates_blueprints, "consume_registration_token", return_value=token_doc
@@ -382,6 +398,9 @@ class ClusterInformationTest(RootCaTestCase):
         patcher = mock.patch.object(clusters_blueprints, "GATEWAY_ENABLED", True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(clusters_blueprints, "_confirm_cluster_cert")
+        self.confirm = patcher.start()
+        self.addCleanup(patcher.stop)
         # Stops the handler right after the identity check.
         patcher = mock.patch.object(
             clusters_blueprints.candidate_operations,
@@ -409,10 +428,13 @@ class ClusterInformationTest(RootCaTestCase):
         # 400 is the patched update failing, i.e. the identity check passed.
         self.assertEqual(self.post(CLUSTER_ID, self.cluster_cert(CLUSTER_ID)), 400)
         self.update.assert_called_once()
+        # The certificate it used is confirmed, which retires its older ones.
+        self.confirm.assert_called_once_with(CLUSTER_ID)
 
     def test_a_cluster_may_not_update_another(self):
         self.assertEqual(self.post(OTHER_CLUSTER_ID, self.cluster_cert(CLUSTER_ID)), 403)
         self.update.assert_not_called()
+        self.confirm.assert_not_called()
 
     def test_requires_a_cluster_cert(self):
         self.assertEqual(self.post(CLUSTER_ID), 401)
@@ -425,13 +447,6 @@ class ClusterInformationTest(RootCaTestCase):
 
 
 class RevocationTest(RootCaTestCase):
-    def test_rejects_certs_the_root_crl_cannot_revoke(self):
-        # The gateway only checks the root CRL for certs the root CA signed directly.
-        leaf = self.make_intermediate_issued_leaf(CLUSTER_URI)
-        with self.assertRaises(HTTPException) as raised:
-            certificates_blueprints.check_revocable(leaf)
-        self.assertEqual(raised.exception.code, 400)
-
     def test_keeps_the_previous_crl_when_key_and_cert_do_not_match(self):
         certificates.regenerate_root_crl([])
         previous = certificates.get_crl_path().read_bytes()

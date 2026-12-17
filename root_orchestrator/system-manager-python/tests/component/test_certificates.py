@@ -13,9 +13,10 @@ from cryptography.x509.oid import NameOID
 from system_manager.blueprints import certificates_blueprints
 from system_manager.ext_requests.certificates_db import (
     TOKEN_TYPE_CLUSTER,
+    IssuedVia,
     create_registration_token,
 )
-from system_manager.utils import certificates
+from system_manager.utils import cert_tracking, certificates
 
 pytestmark = pytest.mark.component
 
@@ -82,74 +83,108 @@ def ca_common_name(cert):
 # ---------------------------------------------------------------------------- revocation
 
 
-def revoke(gateway, headers, cert_pem, reason="compromised"):
-    return gateway.post(
-        "/api/certs/revoke", json={"cert_pem": cert_pem, "reason": reason}, headers=headers
-    )
+def tracked_cluster_cert(cluster_id=None):
+    """A cluster client cert recorded as issued, as /cluster-bootstrap records it."""
+    cluster_id, cert_pem = cluster_cert(cluster_id)
+    cert_tracking.record_cluster_material(cluster_id, cert_pem, None, IssuedVia.BOOTSTRAP)
+    return cluster_id, cert_pem
 
 
-def test_revoked_cluster_cert_is_listed_and_in_the_crl(gateway, admin_headers):
-    _, cert_pem = cluster_cert()
-    serial = load(cert_pem).serial_number
+def serial_hex(cert_pem):
+    return format(load(cert_pem).serial_number, "x")
 
-    response = revoke(gateway, admin_headers, cert_pem)
+
+def revoke(gateway, headers, reason="compromised", **owner):
+    return gateway.post("/api/certs/revoke", json={**owner, "reason": reason}, headers=headers)
+
+
+def revoked_entries(gateway, headers):
+    return gateway.get("/api/certs/revoke", headers=headers).get_json()["revoked_certs"]
+
+
+def test_revoking_a_cluster_revokes_all_its_certs_and_no_others(gateway, admin_headers):
+    cluster_id, first = tracked_cluster_cert()
+    _, second = tracked_cluster_cert(cluster_id)
+    _, other = tracked_cluster_cert()
+
+    response = revoke(gateway, admin_headers, cluster_id=cluster_id)
 
     assert response.status_code == 200, response.get_data(as_text=True)
     body = response.get_json()
-    assert body["serial_hex"] == format(serial, "x")
+    assert sorted(body["serial_hexes"]) == sorted([serial_hex(first), serial_hex(second)])
     assert body["crl_regenerated"] is True
-    assert crl_serials() == [{serial}]
-
-    [listed] = gateway.get("/api/certs/revoke", headers=admin_headers).get_json()["revoked_certs"]
-    assert listed["serial_hex"] == format(serial, "x")
-    assert listed["reason"] == "compromised"
-    assert listed["revoked_by"] == "Admin"
-    datetime.fromisoformat(listed["revoked_at"])
-
-
-def test_revoking_twice_keeps_the_first_record(gateway, admin_headers):
-    _, cert_pem = cluster_cert()
-    revoke(gateway, admin_headers, cert_pem, reason="first")
-
-    assert revoke(gateway, admin_headers, cert_pem, reason="second").status_code == 200
-
-    revoked = gateway.get("/api/certs/revoke", headers=admin_headers).get_json()["revoked_certs"]
-    assert [entry["reason"] for entry in revoked] == ["first"]
+    assert crl_serials() == [{load(first).serial_number, load(second).serial_number}]
+    listed = revoked_entries(gateway, admin_headers)
+    assert {entry["owner_id"] for entry in listed} == {cluster_id}
+    assert {entry["revoked_by"] for entry in listed} == {"Admin"}
+    assert {entry["reason"] for entry in listed} == {"compromised"}
+    datetime.fromisoformat(listed[0]["revoked_at"])
+    assert serial_hex(other) not in {entry["serial_hex"] for entry in listed}
 
 
-def test_unrevoked_cert_leaves_the_crl(gateway, admin_headers):
-    _, kept_pem = cluster_cert()
-    _, unrevoked_pem = cluster_cert()
-    revoke(gateway, admin_headers, kept_pem)
-    revoke(gateway, admin_headers, unrevoked_pem)
-    serial = load(unrevoked_pem).serial_number
-    # Serials are accepted the way openssl prints them too.
-    colon_hex = ":".join(f"{byte:02X}" for byte in serial.to_bytes(20, "big"))
+def test_revoking_a_cluster_includes_its_intermediates(gateway, admin_headers):
+    cluster_id, cert_pem = cluster_cert()
+    _, intermediate_pem = certificates.generate_intermediate_ca(cluster_id, valid_days=30)
+    cert_tracking.record_cluster_material(
+        cluster_id, cert_pem, intermediate_pem, IssuedVia.BOOTSTRAP
+    )
 
-    response = gateway.delete(f"/api/certs/revoke/{colon_hex}", headers=admin_headers)
+    response = revoke(gateway, admin_headers, cluster_id=cluster_id)
+
+    assert sorted(response.get_json()["serial_hexes"]) == sorted(
+        [serial_hex(cert_pem), serial_hex(intermediate_pem)]
+    )
+
+
+def test_revoking_again_finds_nothing_left(gateway, admin_headers):
+    cluster_id, _ = tracked_cluster_cert()
+    revoke(gateway, admin_headers, cluster_id=cluster_id, reason="first")
+
+    assert revoke(gateway, admin_headers, cluster_id=cluster_id).status_code == 404
+    assert [entry["reason"] for entry in revoked_entries(gateway, admin_headers)] == ["first"]
+
+
+@pytest.mark.parametrize(
+    "owner, status",
+    [({}, 400), ({"cluster_id": "a", "client_name": "b"}, 400), ({"cluster_id": "unknown"}, 404)],
+    ids=["neither", "both", "unknown"],
+)
+def test_revoke_needs_exactly_one_known_owner(gateway, admin_headers, owner, status):
+    assert revoke(gateway, admin_headers, **owner).status_code == status
+    assert crl_serials() == [set()]
+
+
+def test_unrevoking_restores_only_what_was_revoked_through_the_api(gateway, admin_headers):
+    cluster_id, old = tracked_cluster_cert()
+    _, current = tracked_cluster_cert(cluster_id)
+    cert_tracking.confirm_cluster_cert(cluster_id, load(current))  # revokes old: superseded
+    revoke(gateway, admin_headers, cluster_id=cluster_id)
+
+    response = gateway.delete(f"/api/certs/revoke/cluster/{cluster_id}", headers=admin_headers)
 
     assert response.status_code == 200, response.get_data(as_text=True)
-    assert crl_serials() == [{load(kept_pem).serial_number}]
+    assert response.get_json()["serial_hexes"] == [serial_hex(current)]
+    assert crl_serials() == [{load(old).serial_number}]
+    again = gateway.delete(f"/api/certs/revoke/cluster/{cluster_id}", headers=admin_headers)
+    assert again.status_code == 404
 
 
-@pytest.mark.parametrize("serial_hex", ["abc123", "not-hex"])
-def test_unrevoking_a_serial_that_is_not_revoked_is_404(gateway, admin_headers, serial_hex):
-    response = gateway.delete(f"/api/certs/revoke/{serial_hex}", headers=admin_headers)
-    assert response.status_code == 404
+def test_clearing_the_whole_revocation_list_is_gone(gateway, admin_headers):
+    assert gateway.delete("/api/certs/revoke", headers=admin_headers).status_code == 405
 
 
-def test_clearing_the_revocation_list_empties_the_crl(gateway, admin_headers):
-    for _ in range(2):
-        revoke(gateway, admin_headers, cluster_cert()[1])
+def test_admin_client_certs_are_revoked_by_name(gateway, admin_headers):
+    response = gateway.post(
+        "/api/certs/generate-client", json={"common_name": "ops"}, headers=admin_headers
+    )
+    cert_pem = response.get_json()["certificate"]
 
-    response = gateway.delete("/api/certs/revoke", headers=admin_headers)
+    revoked = revoke(gateway, admin_headers, client_name="ops")
 
-    assert response.status_code == 200
-    assert response.get_json()["cleared"] == 2
+    assert revoked.get_json()["serial_hexes"] == [serial_hex(cert_pem)]
+    restored = gateway.delete("/api/certs/revoke/client/ops", headers=admin_headers)
+    assert restored.status_code == 200
     assert crl_serials() == [set()]
-    assert gateway.get("/api/certs/revoke", headers=admin_headers).get_json() == {
-        "revoked_certs": []
-    }
 
 
 def test_expired_entries_are_pruned_when_the_crl_is_rewritten(gateway, admin_headers, mongo_client):
@@ -160,37 +195,113 @@ def test_expired_entries_are_pruned_when_the_crl_is_rewritten(gateway, admin_hea
             "revoked_at": datetime.now(timezone.utc) - timedelta(days=10),
         }
     )
-    _, cert_pem = cluster_cert()
+    cluster_id, cert_pem = tracked_cluster_cert()
 
-    revoke(gateway, admin_headers, cert_pem)
+    revoke(gateway, admin_headers, cluster_id=cluster_id)
 
-    revoked = gateway.get("/api/certs/revoke", headers=admin_headers).get_json()["revoked_certs"]
-    assert [entry["serial_hex"] for entry in revoked] == [format(load(cert_pem).serial_number, "x")]
-
-
-def test_revoke_rejects_certs_the_root_crl_cannot_revoke(gateway, admin_headers):
-    ca_cert, ca_key = certificates.load_ca_material()
-    now = datetime.now(timezone.utc)
-    foreign_key = ec.generate_private_key(ec.SECP256R1())
-    rejected = {
-        "missing": "",
-        "garbage": "not a certificate",
-        "the root CA": certificates.current_ca_cert_pem(),
-        "another issuer": pem(issue_cert(None, foreign_key, now + timedelta(days=1))),
-        "expired": pem(issue_cert(ca_cert, ca_key, now - timedelta(minutes=1))),
-    }
-
-    for name, cert_pem in rejected.items():
-        response = revoke(gateway, admin_headers, cert_pem)
-        assert response.status_code == 400, name
-    assert crl_serials() == [set()]
+    revoked = revoked_entries(gateway, admin_headers)
+    assert [entry["serial_hex"] for entry in revoked] == [serial_hex(cert_pem)]
 
 
 def test_revocation_requires_an_admin(gateway, create_user):
     headers = create_user("infra", roles=("Infrastructure_Provider",))
-    assert revoke(gateway, headers, cluster_cert()[1]).status_code == 403
+    cluster_id, _ = tracked_cluster_cert()
+    assert revoke(gateway, headers, cluster_id=cluster_id).status_code == 403
     assert gateway.get("/api/certs/revoke", headers=headers).status_code == 403
-    assert gateway.delete("/api/certs/revoke", headers=headers).status_code == 403
+    assert gateway.get("/api/certs/issued", headers=headers).status_code == 403
+    path = f"/api/certs/revoke/cluster/{cluster_id}"
+    assert gateway.delete(path, headers=headers).status_code == 403
+    assert gateway.delete("/api/certs/revoke/client/ops", headers=headers).status_code == 403
+
+
+# ---------------------------------------------------------------------------- issued certs
+
+
+def test_bootstrap_and_issuing_endpoints_record_what_they_issue(gateway, admin_headers):
+    cluster_id = str(ObjectId())
+    token, _ = create_registration_token(TOKEN_TYPE_CLUSTER, "Admin", cluster_id)
+    body = gateway.post("/api/certs/cluster-bootstrap", json={"token": token}).get_json()
+    gateway.post(
+        "/api/certs/sign", json={"csr": make_csr(), "common_name": "ci"}, headers=admin_headers
+    )
+
+    issued = gateway.get(
+        f"/api/certs/issued?cluster_id={cluster_id}", headers=admin_headers
+    ).get_json()["issued_certs"]
+    clients = gateway.get("/api/certs/issued?client_name=ci", headers=admin_headers).get_json()
+
+    by_is_ca = {entry["is_ca"]: entry for entry in issued}
+    assert by_is_ca[False]["serial_hex"] == serial_hex(body["client_cert"])
+    assert by_is_ca[True]["serial_hex"] == serial_hex(body["cluster_ca_cert"])
+    assert by_is_ca[True]["companion_of"] == serial_hex(body["client_cert"])
+    assert {entry["revoked"] for entry in issued} == {False}
+    assert [entry["owner_id"] for entry in clients["issued_certs"]] == ["client/ci"]
+
+
+# ---------------------------------------------------------------------------- renewal rules
+
+
+def age(mongo_client, cert_pem, minutes):
+    """Pretend cert_pem was issued minutes ago."""
+    mongo_client["users"]["issued_certs"].update_one(
+        {"serial_hex": serial_hex(cert_pem)},
+        {"$set": {"issued_at": datetime.now(timezone.utc) - timedelta(minutes=minutes)}},
+    )
+
+
+def revoked_serials():
+    return set().union(*crl_serials())
+
+
+def test_renewing_again_revokes_the_unused_renewal_and_its_intermediate(gateway):
+    _, current = tracked_cluster_cert()
+    first = renew_cluster(gateway, current, rotate_intermediate=True).get_json()
+
+    second = renew_cluster(gateway, current).get_json()
+
+    assert revoked_serials() == {
+        load(first["client_cert"]).serial_number,
+        load(first["cluster_ca_cert"]).serial_number,
+    }
+    assert load(second["client_cert"]).serial_number not in revoked_serials()
+    assert load(current).serial_number not in revoked_serials()
+
+
+def test_a_bad_renewal_request_revokes_nothing(gateway):
+    _, current = tracked_cluster_cert()
+    renew_cluster(gateway, current)
+
+    assert renew_cluster(gateway, current, csr="garbage").status_code == 400
+    assert revoked_serials() == set()
+
+
+def test_using_a_renewed_cert_revokes_the_older_ones(gateway, mongo_client):
+    cluster_id, old = tracked_cluster_cert()
+    age(mongo_client, old, 1)
+    new_pem = renew_cluster(gateway, old).get_json()["client_cert"]
+
+    assert cert_tracking.confirm_cluster_cert(cluster_id, load(new_pem)) == [serial_hex(old)]
+    # A cert of another cluster, or not recorded, confirms nothing.
+    assert cert_tracking.confirm_cluster_cert(str(ObjectId()), load(new_pem)) == []
+    assert cert_tracking.confirm_cluster_cert(cluster_id, load(cluster_cert()[1])) == []
+
+
+def test_a_renewal_never_used_is_revoked_after_the_timeout(gateway, mongo_client):
+    cluster_id, current = tracked_cluster_cert()
+    stale = renew_cluster(gateway, current, rotate_intermediate=True).get_json()
+    fresh = renew_cluster(gateway, tracked_cluster_cert()[1]).get_json()
+    used_id, used_from = tracked_cluster_cert()
+    used = renew_cluster(gateway, used_from).get_json()["client_cert"]
+    cert_tracking.confirm_cluster_cert(used_id, load(used))
+    for cert_pem in (stale["client_cert"], stale["cluster_ca_cert"], used):
+        age(mongo_client, cert_pem, 120)
+
+    revoked = cert_tracking.revoke_unconfirmed_renewals()
+
+    assert sorted(revoked) == sorted(
+        [serial_hex(stale["client_cert"]), serial_hex(stale["cluster_ca_cert"])]
+    )
+    assert serial_hex(fresh["client_cert"]) not in revoked
 
 
 # ---------------------------------------------------------------------------- cluster bootstrap
