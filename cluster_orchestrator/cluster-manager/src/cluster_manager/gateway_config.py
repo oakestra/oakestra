@@ -52,7 +52,7 @@ def mtls_enabled() -> bool:
 
 # How the root gateway's *server* certificate is verified. Every consumer goes through
 # parse_root_gateway_trust() so the same value always means the same thing:
-#   "system"   -> the OS trust store (root gateway uses a publicly trusted BYO cert)
+#   "system"   -> the public CAs bundled with requests/gRPC (publicly trusted BYO cert)
 #   <path>     -> a CA bundle; a path inside the container, e.g. /certs/root-gateway-ca.crt
 #   ""         -> the internal root CA (ROOT_CA_FILE)
 #   "insecure" -> no verification; HTTPS only, the gRPC channel cannot skip it
@@ -99,7 +99,10 @@ def root_gateway_verify():
 
 
 def root_gateway_grpc_root_certificates() -> bytes | None:
-    """Trust anchors (PEM) for the gRPC channel to the root gateway; None means the OS store."""
+    """Trust anchors (PEM) for the gRPC channel to the root gateway.
+
+    None means gRPC's bundled public roots.
+    """
     trust = root_gateway_trust()
     if trust.mode == TRUST_INSECURE:
         raise ValueError(

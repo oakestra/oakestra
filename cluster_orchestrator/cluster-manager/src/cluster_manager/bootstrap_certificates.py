@@ -28,7 +28,7 @@ Responsibilities:
 
 Server verification of the root gateway follows ROOT_GATEWAY_TRUST, interpreted by
 gateway_config.parse_root_gateway_trust() exactly as in cluster_manager:
-  "system"   -> OS trust store (root gateway uses a publicly trusted BYO cert)
+  "system"   -> the public CAs bundled with requests (publicly trusted BYO cert)
   <path>     -> a CA bundle inside the container, e.g. /certs/root-gateway-ca.crt
   ""         -> the internal root CA; bootstrap first fetches it over an unverified
                 connection (TOFU) because it does not exist yet

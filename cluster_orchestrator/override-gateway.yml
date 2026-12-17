@@ -17,7 +17,6 @@ services:
       context: ../
       dockerfile: cluster_orchestrator/cluster-manager/Dockerfile
     container_name: cluster_cert_bootstrap
-    entrypoint: ["/bin/sh", "/docker-update-ca-trust.sh"]
     command: ["python", "-m", "cluster_manager.bootstrap_certificates"]
     environment:
       - SYSTEM_MANAGER_URL=${SYSTEM_MANAGER_URL}
@@ -28,7 +27,6 @@ services:
       - ROOT_GATEWAY_TRUST=${ROOT_GATEWAY_TRUST-system}
     volumes:
       - ${CLUSTER_CERT_PATH:-./config/certs}:/certs
-      - ./config/docker-update-ca-trust.sh:/docker-update-ca-trust.sh:ro
     restart: "no"
 
   mqtt:
@@ -66,11 +64,8 @@ services:
     ports: !reset []
 
   cluster_manager:
-    entrypoint: ["/bin/sh", "/docker-update-ca-trust.sh"]
-    command: ["sh", "-c", "exec gunicorn --bind [::]:$$MY_PORT --logger-class oakestra_logging.gunicorn.StructuredGunicornLogger cluster_manager.main:app"]
     volumes:
       - ${CLUSTER_CERT_PATH:-./config/certs}:/certs
-      - ./config/docker-update-ca-trust.sh:/docker-update-ca-trust.sh:ro
     environment:
       - SYSTEM_MANAGER_PORT=${SYSTEM_MANAGER_GATEWAY_HTTPS_PORT:-443}
       - SYSTEM_MANAGER_GRPC_PORT=${SYSTEM_MANAGER_GATEWAY_HTTPS_PORT:-443}
@@ -102,10 +97,9 @@ services:
     # container whenever cluster_manager touches mqtt_clients.restart (after it re-issues
     # cluster_mqtt.crt or a worker migration ends).
     entrypoint: ["/bin/sh", "/cert-watch.sh"]
-    command: ["/bin/sh", "/docker-update-ca-trust.sh", "python", "service_manager.py"]
+    command: ["python", "service_manager.py"]
     volumes:
       - ${CLUSTER_CERT_PATH:-./config/certs}:/certs:ro
-      - ./config/docker-update-ca-trust.sh:/docker-update-ca-trust.sh:ro
       - ./config/cert-watch.sh:/cert-watch.sh:ro
     environment:
       - CERT_WATCH_FILES=/certs/mqtt_clients.restart

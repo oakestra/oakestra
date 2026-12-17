@@ -5,11 +5,8 @@ services:
   # * via the gateways
 
   system_manager:
-    entrypoint: ["/bin/sh", "/docker-update-ca-trust.sh"]
-    command: ["sh", "-c", "exec gunicorn --bind [::]:$$MY_PORT --logger-class oakestra_logging.gunicorn.StructuredGunicornLogger system_manager.main:app"]
     volumes:
       - ${ROOT_CERT_PATH:-./config/certs}:/certs
-      - ./config/docker-update-ca-trust.sh:/docker-update-ca-trust.sh:ro
     environment:
       - ROOT_CERT_FILE=/certs/server.crt
       - ROOT_KEY_FILE=/certs/server.key
@@ -35,15 +32,12 @@ services:
     ports: !reset []
 
   root_service_manager:
-    entrypoint: ["/bin/sh", "/docker-update-ca-trust.sh"]
-    command: ["python", "service_manager.py"]
     # Waits for the certs system_manager writes at start-up
     depends_on:
       system_manager:
         condition: service_healthy
     volumes:
       - ${ROOT_CERT_PATH:-./config/certs}:/certs:ro
-      - ./config/docker-update-ca-trust.sh:/docker-update-ca-trust.sh:ro
     environment:
       - ROOT_CERT_FILE=/certs/server.crt
       - ROOT_KEY_FILE=/certs/server.key
@@ -83,8 +77,8 @@ services:
     image: dashboard
     build: ../../dashboard
     environment:
-      - API_ADDRESS=localhost
-      - GRAFANA_ADDRESS=localhost/grafana
+      - API_ADDRESS=${ROOT_PUBLIC_ADDRESS:-${SYSTEM_MANAGER_URL}}
+      - GRAFANA_ADDRESS=${ROOT_PUBLIC_ADDRESS:-${SYSTEM_MANAGER_URL}}/grafana
       - HTTPS_ENABLED=true
     ports: !reset []
 
