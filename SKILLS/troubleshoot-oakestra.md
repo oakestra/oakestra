@@ -267,6 +267,7 @@ docker exec cluster_cert_bootstrap env 2>/dev/null | grep -E "CLUSTER_REGISTRATI
 - `REGISTRATION_TOKEN_TTL_MINUTES` (root, default 10) controls how long minted registration tokens stay valid
 - Certificate lifecycle knobs (all optional): `ROTATION_GRACE_PERIOD_HOURS` (root, default 24) — how long the old root CA stays trusted after `/api/certs/rotate`; `CERT_RENEW_CHECK_INTERVAL_HOURS` (cluster, default 24) — how often cluster certs are checked for expiry; `INTERMEDIATE_GRACE_PERIOD_HOURS` (cluster, default 24) — how long workers may migrate after the intermediate CA is replaced, **must stay well above 10 minutes** (workers are asked to renew at most every 10 min); `WORKER_CERT_RENEW_DAYS` (cluster, default 30) — renew worker certs this long before expiry
 - `CERT_WATCH_FILES`, `CERT_WATCH_ACTION` (+ `CERT_WATCH_COMMAND` / `CERT_WATCH_SIGNAL`) on `kong_external`, `cluster_kong_external`, `mqtt` and `cluster_service_manager` (gateway mode): which cert files `config/cert-watch.sh` watches and how the service then reloads. Set in `override-gateway.yml`; without them the container exits immediately with `cert-watch: ERROR`. No orchestrator service has the Docker socket for this any more
+- `ROOT_KONG_ADMIN_SUBNET` / `ROOT_KONG_ADMIN_IP_RANGE` / `ROOT_KONG_ADMIN_GATEWAY` / `ROOT_KONG_EXTERNAL_ADMIN_IP` / `ROOT_KONG_INTERNAL_ADMIN_IP` (defaults `172.30.252.0/24`, `172.30.252.128/25`, `.1`, `.2`, `.3`) and the `CLUSTER_KONG_*` equivalents (defaults in `172.30.253.0/24`): the internal Kong admin network, the range its other containers get addresses from, and each gateway's admin-listener address. Optional; change them only if the subnet clashes with an existing network (`docker compose up` then fails with `Pool overlaps with other one on this address space`). The admin IPs must be inside the subnet but outside the range; otherwise Kong fails to start with `Address already in use` or an invalid-address error
 
 ```bash
 # The external gateways' route guards read the client cert's identity in Lua
@@ -402,6 +403,17 @@ echo | openssl s_client -connect <CLUSTER_ADDRESS>:8883 -CAfile cluster_orchestr
 ```
 
 A hostname mismatch means `CLUSTER_ADDRESS` was different when `cluster_cert_bootstrap` issued the cert — restart the cluster so it is re-issued. The healthcheck unhealthy right after a re-registration usually means mosquitto still holds the previous CA's CRL; mosquitto reloads itself within ~15s of the files changing (`docker logs mqtt 2>&1 | grep cert-watch`); `docker kill -s HUP mqtt` forces it.
+
+**Topic ACL (gateway mode).** The username is the client cert's CN (`use_identity_as_username`), and `cluster_orchestrator/mosquitto/acl.conf` limits each worker (CN = node id) to `nodes/<node_id>/#` plus reading `jobs/+/updates_available`. Only `mqtt-client` (`cluster_mqtt.crt`, used by `cluster_manager`, `cluster_service_manager` and the healthcheck) may use every topic and `$SYS/#`. Mosquitto drops denied messages silently: a publish still succeeds and a subscription simply never receives anything. Symptoms of an ACL mismatch are therefore a worker that stays offline or never gets deployments while its MQTT connection looks fine.
+
+```bash
+# Is the ACL loaded?
+docker exec mqtt grep acl_file /mosquitto/config/mosquitto.conf
+# The worker's CN must equal its node id, otherwise every one of its messages is denied
+sudo openssl x509 -in /etc/oakestra/certs/worker.crt -noout -subject
+# A new per-node topic outside nodes/<node_id>/ needs a rule in acl.conf, then:
+docker kill -s HUP mqtt
+```
 
 ---
 
@@ -1160,6 +1172,7 @@ These are low-level logs from the plugin. `permission denied` often means the co
 Only applies when the deployment uses `override-gateway.yml`. In gateway mode:
 
 - All external traffic enters through Kong: root `kong_external` (:443), cluster `cluster_kong_external` (:8443 TLS, :8080 cleartext). Internal admin gateways listen on loopback only: root `kong_internal` (127.0.0.1:8000), cluster `cluster_kong_internal` (127.0.0.1:8888).
+- The Kong **admin APIs** (port 8001, no auth) and the Kong Postgres databases are only reachable on the internal `kong_admin` network (root, `172.30.252.0/24`) and `cluster_kong_admin` network (cluster, `172.30.253.0/24`). Only the Kongs, their databases, the bootstrap jobs and `kong_init` / `cluster_kong_init` are on it. Admin APIs: root `kong_external` 172.30.252.2:8001, `kong_internal` 172.30.252.3:8001; cluster `cluster_kong_external` 172.30.253.2:8001, `cluster_kong_internal` 172.30.253.3:8001. Port 8001 is deliberately unreachable from the `oakestra` network and from `localhost` inside the Kong containers.
 - The gateways present a **public server certificate** from `<certs>/public/fullchain.pem|privkey.pem` — a separate certificate system from the internal mTLS CA. It is **bring-your-own and required** (no auto-generated fallback); the init containers fail fast if it's missing.
 - **User endpoints** need no client certificate (app-level JWT auth). **Machine-to-machine routes** require an mTLS client certificate **of the right role** — without one they return `401 mTLS client certificate required`, with one of another role `403 caller not permitted on this route`. The cluster's `/api/certs/renew`, `/api/certs/rotate`, `/api/certs/rotate-complete`, `/api/certs/refresh` and `/api/certs/mint-worker-token` are on the internal gateway only. So are the root's `/api/certs/rotate`, `/api/certs/rotate-complete`, `/api/certs/renew`, `/api/certs/sign` and `/api/certs/generate-client` (the external gateway returns `403 This endpoint is not exposed on the external gateway`); only `/api/certs/revoke` stays reachable externally.
 - **Identity.** Every internal certificate carries exactly one SPIFFE ID (URI SAN), always set by the issuer — never taken from a CSR: `spiffe://oakestra/root` (root `server.crt`), `spiffe://oakestra/cluster/<cluster_id>` (`cluster.crt`), `spiffe://oakestra/cluster/<cluster_id>/worker/<node_id>` (worker cert, CN = node id), `…/mqtt-client` and `…/mqtt-broker` (the cluster's own MQTT certs), `spiffe://oakestra/client/<name>` (admin `/api/certs/sign` and `/generate-client`; accepted by no machine route). Root and cluster ids are chosen when the registration token is minted / redeemed, and the cluster or worker registers under the id in its certificate. Only the broker cert has `serverAuth`; all others are client-only. CA subjects carry an OU marker the root sets: `oakestra-root-ca` (root CA) and `oakestra-cluster-ca` (intermediates, named `Oakestra Cluster CA <cluster_id> <time>`). The gateways only trust an id when the issuer marker matches it: a cluster holds its intermediate's key and could put any id into certs it signs.
@@ -1274,8 +1287,14 @@ curl -s -X POST http://localhost:8888/api/certs/mint-worker-token
 ```bash
 # Client certs are verified by nginx against these files (not a Kong Admin API entity)
 docker exec kong_external printenv KONG_NGINX_PROXY_SSL_CLIENT_CERTIFICATE KONG_NGINX_PROXY_SSL_CRL
-# Check guarded routes carry the pre-function plugin
-docker exec kong_external curl -s http://localhost:8001/routes | python3 -c "import json,sys; [print(r['name']) for r in json.load(sys.stdin)['data']]"
+# List the routes loaded into the gateway. The admin API listens only on the gateway's
+# kong_admin address (cluster: cluster_kong_external at 172.30.253.2), not on localhost.
+# The kong image has no curl, so borrow the gateway's network namespace for a curl container.
+docker run --rm --network container:kong_external curlimages/curl -s http://172.30.252.2:8001/routes | python3 -c "import json,sys; [print(r['name']) for r in json.load(sys.stdin)['data']]"
+# Empty or failing? kong_init / cluster_kong_init syncs the routes once at start-up
+docker logs kong_init 2>&1 | tail
+# The admin API must NOT be reachable from the main network (expect a connection failure)
+docker exec system_manager python3 -c "import socket; socket.create_connection(('kong_external', 8001), 3)" && echo "FAIL: admin API exposed"
 # kong_external / cluster_kong_external reload themselves when ca.crt, revoked.crl (root)
 # or public/* change (checked every 10s, config/cert-watch.sh). Check that they did, and
 # why a reload failed:

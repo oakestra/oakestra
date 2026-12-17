@@ -112,6 +112,7 @@ services:
     image: postgres:16
     container_name: kong_db_external
     hostname: kong_db_external
+    networks: [kong_admin]
     environment:
       - POSTGRES_USER=kong
       - POSTGRES_PASSWORD=kong
@@ -129,6 +130,7 @@ services:
     image: postgres:16
     container_name: kong_db_internal
     hostname: kong_db_internal
+    networks: [kong_admin]
     environment:
       - POSTGRES_USER=kong
       - POSTGRES_PASSWORD=kong
@@ -146,6 +148,7 @@ services:
     image: kong:3.6
     container_name: kong_bootstrap_external
     command: kong migrations bootstrap
+    networks: [kong_admin]
     environment:
       - KONG_DATABASE=postgres
       - KONG_PG_HOST=kong_db_external
@@ -161,6 +164,7 @@ services:
     image: kong:3.6
     container_name: kong_bootstrap_internal
     command: kong migrations bootstrap
+    networks: [kong_admin]
     environment:
       - KONG_DATABASE=postgres
       - KONG_PG_HOST=kong_db_internal
@@ -207,7 +211,7 @@ services:
       - KONG_PG_PASSWORD=kong
       - KONG_PG_DATABASE=kong
       - KONG_PROXY_LISTEN=0.0.0.0:8443 ssl http2
-      - KONG_ADMIN_LISTEN=0.0.0.0:8001    # Admin API — internal only
+      - KONG_ADMIN_LISTEN=${ROOT_KONG_EXTERNAL_ADMIN_IP:-172.30.252.2}:8001
       # Server identity: a bring-your-own publicly trusted cert — a separate
       # certificate system from the internal mTLS CA (cert_init requires it).
       # Client certs are verified against the internal CA, but only *optionally*
@@ -229,8 +233,10 @@ services:
       - ./config/cert-watch.sh:/cert-watch.sh:ro
     ports:
       - "443:8443"    # HTTPS — public
-    expose:
-      - "8001"        # Admin API — reachable inside Docker network only
+    networks:
+      default:
+      kong_admin:
+        ipv4_address: ${ROOT_KONG_EXTERNAL_ADMIN_IP:-172.30.252.2}
     depends_on:
       kong_db_external:
         condition: service_healthy
@@ -258,12 +264,14 @@ services:
       - KONG_PG_PASSWORD=kong
       - KONG_PG_DATABASE=kong
       - KONG_PROXY_LISTEN=0.0.0.0:8000 http2
-      - KONG_ADMIN_LISTEN=0.0.0.0:8001
+      - KONG_ADMIN_LISTEN=${ROOT_KONG_INTERNAL_ADMIN_IP:-172.30.252.3}:8001
       - KONG_LOG_LEVEL=info
     ports:
       - "127.0.0.1:8000:8000"
-    expose:
-      - "8001"
+    networks:
+      default:
+      kong_admin:
+        ipv4_address: ${ROOT_KONG_INTERNAL_ADMIN_IP:-172.30.252.3}
     depends_on:
       kong_db_internal:
         condition: service_healthy
@@ -281,6 +289,9 @@ services:
   kong_init:
     image: kong/deck:v1.56.0
     container_name: kong_init
+    # Only on kong_admin, so kong_external / kong_internal resolve to their
+    # admin-listener addresses.
+    networks: [kong_admin]
     volumes:
       - ./config/kong/init-gateway.sh:/init-gateway.sh:ro
       - ./config/kong/external.yaml:/external.yaml:ro
@@ -298,3 +309,17 @@ volumes:
     driver: local
   kong_db_internal_data:
     driver: local
+
+networks:
+  # The Kong databases, the admin APIs and kong_init live on this network only.
+  # The admin API has no auth and the databases hold the gateway config, so
+  # nothing on the main network may reach either. Each Kong binds its admin
+  # listener to its static address here, not 0.0.0.0. Dynamic addresses come
+  # from ip_range only, so they never take the Kongs' static ones.
+  kong_admin:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${ROOT_KONG_ADMIN_SUBNET:-172.30.252.0/24}
+          ip_range: ${ROOT_KONG_ADMIN_IP_RANGE:-172.30.252.128/25}
+          gateway: ${ROOT_KONG_ADMIN_GATEWAY:-172.30.252.1}
