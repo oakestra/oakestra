@@ -94,18 +94,6 @@ services:
           - /api/v1/resources
         strip_path: false
 
-  # JWT key and token operations
-  - name: jwt_generator_api
-    url: http://jwt_generator:10011
-    routes:
-      - name: jwt-generator-routes
-        paths:
-          - /create
-          - /refresh
-          - /key
-          - /health
-        strip_path: false
-
   # Root addons manager
   - name: root_addons_manager_api
     url: http://root_addons_manager:11101
