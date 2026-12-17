@@ -172,6 +172,7 @@ func (c *Controller) Serve() error {
 
 	go c.pendingRetryLoop()
 	go c.duplicateLoop()
+	go c.seedRefreshLoop()
 	go c.portalLoop(context.Background())
 
 	// Roster-pinned mutual TLS: serve with our self-signed
@@ -1153,9 +1154,48 @@ func (c *Controller) maintenanceMarkHandler(w http.ResponseWriter, r *http.Reque
 func (c *Controller) nodeJoinHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	go func() {
+		// Store the newcomer's endpoint now rather than on the next refresh, so that a
+		// node restarted minutes after the mesh formed still has it to dial.
+		c.rememberMemberSeeds()
 		c.retryPending()
 		c.reReplicateCustody()
 	}()
+}
+
+// SeedRefreshInterval is how often the live membership is written back to the stored
+// gossip seeds. Short enough that a node which joined minutes ago is already a way back
+// in after a restart, long enough to cost nothing.
+var SeedRefreshInterval = 60 * time.Second
+
+// seedRefreshLoop keeps the stored gossip seeds in step with the live membership. A node
+// dials its seeds only while starting up, so what is on disk when it goes down decides
+// whether it comes back into the mesh or alone: see RememberSeeds.
+func (c *Controller) seedRefreshLoop() {
+	t := time.NewTicker(SeedRefreshInterval)
+	defer t.Stop()
+	for {
+		c.rememberMemberSeeds()
+		<-t.C
+	}
+}
+
+// rememberMemberSeeds stores the gossip endpoints of the other live members.
+func (c *Controller) rememberMemberSeeds() {
+	members, err := c.nm.Members()
+	if err != nil {
+		// the NetManager's p2p layer is not up yet, or is restarting — retried on the tick
+		return
+	}
+	addrs := make([]string, 0, len(members))
+	for _, m := range members {
+		if m.UUID == c.NodeUUID || m.Addr == "" {
+			continue
+		}
+		addrs = append(addrs, m.Addr)
+	}
+	if RememberSeeds(addrs) {
+		logger.InfoLogger("p2p: remembered %d peer gossip endpoint(s) to re-join after a restart", len(addrs))
+	}
 }
 
 // pendingRetryLoop is the backstop timer for PENDING retries.

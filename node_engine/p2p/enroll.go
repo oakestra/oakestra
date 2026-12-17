@@ -20,11 +20,13 @@ import (
 	"io"
 	"io/fs"
 	"math/big"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -496,4 +498,85 @@ func Revoke(nodeUUID string) error {
 		return nil
 	})
 	return err
+}
+
+// ---------- remembered gossip seeds ----------
+
+// MaxRememberedSeeds caps the stored seed list: enough that several members can be down
+// at once without cutting the node off, few enough that a restart's join stays one short
+// burst of dials.
+const MaxRememberedSeeds = 32
+
+// errSeedsUnchanged aborts the credentials update when the seed list would not change,
+// so the periodic refresh does not rewrite creds.json (and invalidate what is derived
+// from it) once a minute for nothing.
+var errSeedsUnchanged = errors.New("seeds unchanged")
+
+// RememberSeeds merges the gossip endpoints of live peers into the stored seed list.
+// Only the seed handed over by enrollment is stored otherwise, so without this the node
+// that CREATED the network has no seed at all — nothing ever gave it one — and a restart
+// brings it back as a mesh of one, unreachable by the members that are still running:
+// they only dial seeds at startup. Returns whether the stored list changed.
+func RememberSeeds(addrs []string) bool {
+	fresh := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if dialableSeed(a) {
+			fresh = append(fresh, a)
+		}
+	}
+	if len(fresh) == 0 {
+		return false
+	}
+	if _, err := UpdateCreds(func(creds *Creds) error {
+		merged := mergeSeeds(creds.Seeds, fresh)
+		if slices.Equal(merged, creds.Seeds) {
+			return errSeedsUnchanged
+		}
+		creds.Seeds = merged
+		return nil
+	}); err != nil {
+		if !errors.Is(err, errSeedsUnchanged) {
+			logger.ErrorLogger("p2p: could not store gossip seeds: %v", err)
+		}
+		return false
+	}
+	return true
+}
+
+// dialableSeed reports whether an address is worth storing as a seed: a host:port that
+// something other than this node answers on. A name is fine — gossip resolves it when it
+// dials — but a loopback address is not: that is what a peer publishes when its own
+// hostname resolves to 127.0.0.1, and dialling it reaches this node, never that peer.
+func dialableSeed(addr string) bool {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil || host == "" || port == "" {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified())
+}
+
+// mergeSeeds unions the stored and the newly-seen endpoints into a deduplicated, sorted
+// list. Sorted so that an unchanged membership yields a byte-identical list and the
+// refresh writes nothing, and capped deterministically: any live member is an equally
+// good way in, so which ones are kept does not matter, only that the list is stable.
+func mergeSeeds(stored, fresh []string) []string {
+	set := make(map[string]struct{}, len(stored)+len(fresh))
+	for _, s := range stored {
+		if dialableSeed(s) {
+			set[s] = struct{}{}
+		}
+	}
+	for _, s := range fresh {
+		set[s] = struct{}{}
+	}
+	merged := make([]string, 0, len(set))
+	for s := range set {
+		merged = append(merged, s)
+	}
+	slices.Sort(merged)
+	if len(merged) > MaxRememberedSeeds {
+		merged = merged[:MaxRememberedSeeds]
+	}
+	return merged
 }

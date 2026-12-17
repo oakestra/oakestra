@@ -100,8 +100,8 @@ The NetManager owns **everything that is gossip or packets**:
   ([p2p/registry.go](net_manager/p2p/registry.go)).
 - **Resolver**: replaces the MQTT table query when the proxy needs to resolve a ServiceIP
   ([p2p/resolver.go](net_manager/p2p/resolver.go)).
-- **Discovery**: mDNS advertise/browse for re-joining after the node ends up alone
-  ([p2p/discovery.go](net_manager/p2p/discovery.go)).
+- **Discovery**: re-dialling the seeds, plus mDNS advertise/browse, for re-joining after the
+  node ends up alone ([p2p/discovery.go](net_manager/p2p/discovery.go)).
 - **Proxy tunnel**: the existing `:50103` UDP overlay, now with AEAD payload encryption and
   table-entry-based forwarding.
 
@@ -152,7 +152,7 @@ All of `50103–50106` must be reachable between peers. mDNS (UDP 5353 multicast
 |---|---|
 | `/etc/oakestra/conf.json` | `mode`, `node_uuid`, and the `p2p` block ([§13.3](#133-configuration-p2p-block-of-etcoakestraconfjson)). Holds one-shot join parameters until enrollment succeeds. |
 | `/etc/oakestra/p2p/node.key`, `node.crt` | The node's ECDSA P-256 key and self-signed cert (`0600`). The key never leaves the node. |
-| `/etc/oakestra/p2p/creds.json` | Gossip PSK, roster (`node_uuid → sha256 fingerprint`), seed list (`0600`). |
+| `/etc/oakestra/p2p/creds.json` | Gossip PSK, roster (`node_uuid → sha256 fingerprint`), seed list — refreshed from the live membership so a restart has peers to dial (`0600`). |
 | `/etc/oakestra/p2p/tokens.json` | Join tokens this node minted. Stores **hashes only**, with expiry and used flag. |
 | `/var/lib/oakestra/deployments.json` | What this node hosts: service, RR IP, instance IP, generation, desired state. Used for reboot recovery. |
 | `/var/lib/oakestra/ipam.json` | IPs allocated from this node's `/24`. |
@@ -225,7 +225,8 @@ Notes:
   This is intentional for single-node use. To join an existing network, pass `--join`.
 - The NetManager receives the gossip PSK and seeds in its `/register` call
   ([requests/NetManagerRequests.go](node_engine/requests/NetManagerRequests.go)). Seeds are
-  `p2p.bootstrap_peers` plus the seeds returned by enrollment. The `--join` address is the
+  `p2p.bootstrap_peers` plus the stored ones: the seed returned by enrollment and the peers
+  this node has seen live (see [§6](#6-membership-and-discovery)). The `--join` address is the
   *enrollment* endpoint (`:50106`), not a gossip seed. The seed comes back from enrollment as
   `<member-ip>:50104`.
 - `nodeengine.service` is ordered `After/Wants=netmanager`, and both units are enabled so a reboot
@@ -275,7 +276,8 @@ valid for 5 years, server and client auth) on first use. The node's identity is 
 ### 5.2 Genesis
 
 `Genesis` creates the identity, mints a random 32-byte PSK (hex), and writes
-`creds.json = {gossip_key, roster: {self: fingerprint}}`. It is idempotent: if credentials exist, it
+`creds.json = {gossip_key, roster: {self: fingerprint}}` — no seeds, since there is no other
+member yet; the seed refresh fills them in as members join. It is idempotent: if credentials exist, it
 returns them unchanged.
 
 ### 5.3 Admission: `addp2p` → `/enroll`
@@ -396,13 +398,31 @@ Events ([membership.go](net_manager/p2p/membership.go)):
 **Discovery** decides only *where to knock*. It never grants trust, because the PSK still decides
 who gets in:
 
-- **Seeds**: the enrollment response plus optional `p2p.bootstrap_peers` (static `ip:port`, for
-  routed setups where multicast doesn't reach).
-- **mDNS** (`_oakestra-p2p._udp`): each node advertises its gossip endpoint. Every 30 s, a node
-  that sees itself as the **only** member browses for peers and joins any it finds. This recovers
-  from stale seeds, for example after DHCP churn or when every node reboots at once.
-  Setting `p2p.discovery` to `static` turns this off: the node stays silent on the LAN and
-  relies on its seeds alone.
+- **Seeds**: every gossip endpoint the node knows — the one returned by enrollment, optional
+  static `p2p.bootstrap_peers` (for routed setups where multicast doesn't reach), and the
+  **peers it has seen live**. Once a minute the NodeEngine writes the gossip endpoint of every
+  other live member into `creds.json` (`RememberSeeds`, [enroll.go](node_engine/p2p/enroll.go),
+  driven by `seedRefreshLoop` in [control.go](node_engine/p2p/control.go)), capped at 32.
+  Without this the node that **created** the network holds no seed at all — enrollment never
+  handed it one, because at genesis there was no other member to point at — and a restart brings
+  it back as a mesh of one, while the members it enrolled carry on without it. They hold *its*
+  address, but a node dials its seeds only while starting up.
+- **Re-dialling**: a node that sees itself as the **only** member re-dials its seeds every 30 s
+  ([`runPeerRecovery`](net_manager/server/server.go)). This is what repairs a node that came up
+  while its peers were down, or that came back after its peers had given up on it: they gossip to
+  a dead member's address for `GossipToTheDeadTime` and never again after that, so beyond roughly
+  half a minute of downtime neither side has anything left to dial.
+- **mDNS** (`_oakestra-p2p._udp`): on top of that, a node that is alone advertises its gossip
+  endpoint and browses for peers, joining any it finds. This recovers from seeds that are all
+  stale, for example after DHCP churn. The advertised record carries the node's **gossip
+  advertise address**, not whatever its hostname resolves to: a Debian/Ubuntu host maps its own
+  hostname to `127.0.1.1` in `/etc/hosts`, and a peer that published that would be discovered at
+  an address which, dialled from anywhere else, reaches the dialler itself.
+  Setting `p2p.discovery` to `static` turns mDNS off: the node stays silent on the LAN and
+  relies on its seeds alone. The seed re-dial still runs.
+
+A candidate is dropped before it is dialled when it is this node's own endpoint, an unspecified
+address, or a loopback address on this node's own gossip port (`dialablePeers`).
 
 ---
 
@@ -1056,8 +1076,12 @@ root orchestrator; the only difference is that the first instance starts at crea
 - "trust-anchor pin mismatch": the `--ca-hash` doesn't match the member at `--join`. Re-run
   `addp2p` on the intended member.
 - "token already used / expired / unknown": mint a new one with `addp2p`.
-- `members` shows only self: check `:50104` reachability and seeds. mDNS will re-join automatically
-  on a flat LAN.
+- `members` shows only self while the other members see each other — one node in a network of
+  its own: it has nothing left to dial. Check `seeds` in `/etc/oakestra/p2p/creds.json`, and that
+  `:50104/udp` is reachable both ways. The node re-dials its seeds every 30 s and, on a flat LAN,
+  finds peers over mDNS; `journalctl -u netmanager | grep "p2p gossip:"` shows what gossip itself
+  refused, such as a member coming back on a different IP while the mesh still holds the old one.
+  To merge the halves by hand, add a live member to `p2p.bootstrap_peers` and restart `netmanager`.
 - PENDING jobs: `members capacity --runtime … --memory …` shows exactly why each node declines.
 - mTLS rejections ("fingerprint not in the member roster"): the peer's `__roster__` entry hasn't
   converged yet, or the peer was revoked.
@@ -1155,7 +1179,7 @@ AssignResponse { ok, reason }
 
 | Key | Default | Meaning |
 |---|---|---|
-| `bootstrap_peers` | `[]` | Extra static gossip seeds `ip:port` |
+| `bootstrap_peers` | `[]` | Extra static gossip seeds `ip:port`, on top of the ones stored in `creds.json` |
 | `discovery` | `mdns` | `mdns`: static seeds plus mDNS on the LAN. `static`: seeds only; the node neither advertises itself nor browses over mDNS. |
 | `gossip_port` | `50104` | memberlist port |
 | `enroll_port` | `50106` | Enrollment endpoint port |

@@ -4,9 +4,9 @@ import (
 	"NetManager/logger"
 	"crypto/sha256"
 	"fmt"
-	"io"
 	"log"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/hashicorp/memberlist"
@@ -87,8 +87,8 @@ func StartMembership(cfg MembershipConfig, reg *Registry) (*Membership, error) {
 	}
 	mlCfg.Delegate = &registryDelegate{reg: reg}
 	mlCfg.Events = &eventDelegate{m: m}
-	// Route memberlist's noisy logging to our debug logger.
-	mlCfg.Logger = log.New(io.Discard, "", 0)
+	// Route memberlist's logging to our levelled loggers.
+	mlCfg.Logger = log.New(mlLogWriter{}, "", 0)
 
 	ml, err := memberlist.Create(mlCfg)
 	if err != nil {
@@ -155,6 +155,27 @@ func (m *Membership) MemberUUIDs() []string {
 		out = append(out, n.Name)
 	}
 	return out
+}
+
+// Seeds returns the bootstrap endpoints this node was started with. They stay useful
+// after startup: a node that ends up alone re-dials them to get back into the mesh.
+func (m *Membership) Seeds() []string { return m.cfg.Seeds }
+
+// LocalAddr returns the gossip endpoint other members reach this node on, as memberlist
+// settled it. Discovery advertises this address and recognises itself by it.
+func (m *Membership) LocalAddr() string {
+	if m.ml == nil {
+		return ""
+	}
+	return m.ml.LocalNode().Address()
+}
+
+// LocalIP returns the address part of LocalAddr, nil when gossip is not running.
+func (m *Membership) LocalIP() net.IP {
+	if m.ml == nil {
+		return nil
+	}
+	return m.ml.LocalNode().Addr
 }
 
 // JoinLater joins additional seeds after startup (e.g. from mDNS discovery).
@@ -245,3 +266,19 @@ func (e *eventDelegate) NotifyLeave(n *memberlist.Node) {
 }
 
 func (e *eventDelegate) NotifyUpdate(n *memberlist.Node) {}
+
+// mlLogWriter routes memberlist's single log stream to the levelled loggers. Its errors
+// and warnings are the only trace of a re-join that was refused — "Conflicting address"
+// when a member comes back on a different IP while the mesh still holds the old one — so
+// they are reported rather than discarded along with the debug output.
+type mlLogWriter struct{}
+
+func (mlLogWriter) Write(p []byte) (int, error) {
+	line := strings.TrimSpace(string(p))
+	if strings.Contains(line, "[ERR]") || strings.Contains(line, "[WARN]") {
+		logger.ErrorLogger().Printf("p2p gossip: %s", line)
+	} else {
+		logger.DebugLogger().Printf("p2p gossip: %s", line)
+	}
+	return len(p), nil
+}

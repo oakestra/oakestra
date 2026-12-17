@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -279,9 +278,7 @@ func registerP2P(req registerRequest) {
 	if gossipPort == 0 {
 		gossipPort = 50104
 	}
-	if req.Discovery != "static" {
-		go runMDNSDiscovery(req.ClientID, gossipPort, membership)
-	}
+	go runPeerRecovery(req.ClientID, gossipPort, membership, req.Discovery != "static")
 
 	// data-plane encryption: the AEAD key is derived from the same network
 	// secret as the gossip PSK. The tunnel and the container interfaces get a
@@ -348,37 +345,93 @@ func p2pRouteRefreshLoop() {
 	}
 }
 
-// runMDNSDiscovery advertises this node's gossip endpoint via mDNS and periodically
-// browses for peers while the node is alone — zero-config stale-seed recovery on a LAN.
-// First-contact trust stays with the token/enrollment; the gossip PSK
-// still decides who we actually talk to.
-func runMDNSDiscovery(nodeUUID string, gossipPort int, membership *p2p.Membership) {
+// PeerRecoveryInterval is how often a node that is alone tries to get back into the
+// mesh. Members dial their seeds once at startup, so this loop is what repairs a node
+// that came up while its peers were down, or came back after a restart.
+var PeerRecoveryInterval = 30 * time.Second
+
+// runPeerRecovery brings a node that finds itself alone back into the mesh: it re-dials
+// the stored seeds and, unless discovery is "static", advertises its own gossip endpoint
+// via mDNS and browses for peers. Seeds are retried too, not just mDNS results, because
+// on a routed network multicast never reaches the other members. First-contact trust
+// stays with the token/enrollment; the gossip PSK still decides who we actually talk to.
+func runPeerRecovery(nodeUUID string, gossipPort int, membership *p2p.Membership, useMDNS bool) {
 	if membership == nil {
 		return
 	}
-	disc := p2p.NewMDNSDiscovery()
-	if err := disc.Advertise(nodeUUID, gossipPort); err != nil {
-		logger.ErrorLogger().Printf("p2p: mDNS advertise failed (continuing without): %v", err)
+	self := membership.LocalAddr()
+	var disc p2p.Discovery
+	if useMDNS {
+		disc = p2p.NewMDNSDiscovery()
+		var ips []net.IP
+		if ip := membership.LocalIP(); ip != nil {
+			ips = []net.IP{ip}
+		}
+		if err := disc.Advertise(nodeUUID, gossipPort, ips); err != nil {
+			logger.ErrorLogger().Printf("p2p: mDNS advertise failed (continuing without): %v", err)
+		}
 	}
+	// A node can be alone for a long time on purpose (a one-node network, or the last
+	// one left), so the attempt is only reported now and then rather than every round.
+	rounds := 0
 	for {
+		// Alone means either nothing was reachable at startup or every peer was declared
+		// dead; both are repaired by dialling again.
 		if membership.NumMembers() <= 1 {
-			peers := disc.Browse(3 * time.Second)
-			self := fmt.Sprintf(":%d", gossipPort)
-			candidates := make([]string, 0, len(peers))
-			for _, p := range peers {
-				// skip obvious self-references (same port on a local address is joined
-				// harmlessly by memberlist anyway, but avoid the noise)
-				if strings.HasSuffix(p, self) && strings.HasPrefix(p, "127.") {
-					continue
+			if seeds := dialablePeers(membership.Seeds(), self); len(seeds) > 0 {
+				if rounds%10 == 0 {
+					logger.InfoLogger().Printf("p2p: alone in the mesh — re-dialling %d stored seed(s)", len(seeds))
 				}
-				candidates = append(candidates, p)
+				membership.JoinLater(seeds)
 			}
+			rounds++
+		} else {
+			rounds = 0
+		}
+		if useMDNS && membership.NumMembers() <= 1 {
+			peers := disc.Browse(3 * time.Second)
+			candidates := dialablePeers(peers, self)
 			if len(candidates) > 0 {
 				membership.JoinLater(candidates)
+			} else if len(peers) > 0 {
+				logger.InfoLogger().Printf(
+					"p2p: mDNS found %d peer(s) but none reachable (%v) — they publish a loopback or our own address",
+					len(peers), peers)
 			}
 		}
-		time.Sleep(30 * time.Second)
+		time.Sleep(PeerRecoveryInterval)
 	}
+}
+
+// dialablePeers drops the candidates that cannot lead to another member: this node's own
+// gossip endpoint, duplicates, an unspecified address, and a loopback address on our own
+// gossip port — what a peer publishes when its own hostname resolves to 127.0.0.1, and
+// dialling it from here reaches this node rather than that peer. self is this node's
+// gossip endpoint "ip:port".
+func dialablePeers(candidates []string, self string) []string {
+	_, selfPort, _ := net.SplitHostPort(self)
+	out := make([]string, 0, len(candidates))
+	seen := make(map[string]struct{}, len(candidates))
+	for _, c := range candidates {
+		if c == "" || c == self {
+			continue
+		}
+		if _, dup := seen[c]; dup {
+			continue
+		}
+		if host, port, err := net.SplitHostPort(c); err == nil {
+			ip := net.ParseIP(host)
+			if ip != nil && ip.IsUnspecified() {
+				continue
+			}
+			if ip != nil && ip.IsLoopback() && selfPort != "" && port == selfPort {
+				continue
+			}
+		}
+		seen[c] = struct{}{}
+		out = append(out, c)
+	}
+	return out
 }
 
 // notifyNodeEngine posts a membership event to the local NodeEngine control API.
