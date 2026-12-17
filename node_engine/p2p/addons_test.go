@@ -153,6 +153,32 @@ func TestAddonDefinitionBecomesServices(t *testing.T) {
 	}
 }
 
+// A service of an addon is placed by the same constraints an SLA uses, so the one
+// holding a named volume can be kept on the node that holds its data.
+func TestAddonServiceIsPinnedByAConstraint(t *testing.T) {
+	pin := func(constraint SLAConstraint) func(*AddonDefinition) {
+		return func(d *AddonDefinition) { d.Services[0].Constraints = []SLAConstraint{constraint} }
+	}
+
+	jobs, err := parseAddon(t, pin(SLAConstraint{Type: ConstraintDirect, Node: "node-uuid-1"})).services()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobs[0].Node != "node-uuid-1" {
+		t.Errorf("%s: pinned to %q", jobs[0].JobName, jobs[0].Node)
+	}
+	if jobs[1].Node != "" {
+		t.Errorf("%s: pinned to %q, want the service left where it may go", jobs[1].JobName, jobs[1].Node)
+	}
+
+	// the SLA's own rules hold, so a definition cannot name another cluster
+	if _, err := parseAddon(t, pin(SLAConstraint{
+		Type: ConstraintDirect, Cluster: "cluster-1", Node: "node-uuid-1",
+	})).services(); err == nil {
+		t.Error("a constraint naming another cluster was accepted")
+	}
+}
+
 // What a p2p network cannot or must not run is refused with the reason.
 func TestAddonDefinitionsThatAreRefused(t *testing.T) {
 	for name, tc := range map[string]struct {

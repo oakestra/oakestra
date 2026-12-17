@@ -78,6 +78,7 @@ type AddonService struct {
 	Ports       map[string]string `json:"ports"`
 	Environment map[string]string `json:"environment"`
 	Volumes     []string          `json:"volumes"`
+	Constraints []SLAConstraint   `json:"constraints"`
 }
 
 // AddonUI says which service serves the addon's dashboard UI.
@@ -263,6 +264,9 @@ func (d AddonDefinition) microservice(s AddonService) map[string]any {
 	}
 	if len(volumes) > 0 {
 		ms["volumes"] = volumes
+	}
+	if len(s.Constraints) > 0 {
+		ms["constraints"] = s.Constraints
 	}
 	return ms
 }
