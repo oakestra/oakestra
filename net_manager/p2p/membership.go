@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hashicorp/memberlist"
@@ -88,7 +89,7 @@ func StartMembership(cfg MembershipConfig, reg *Registry) (*Membership, error) {
 	mlCfg.Delegate = &registryDelegate{reg: reg}
 	mlCfg.Events = &eventDelegate{m: m}
 	// Route memberlist's logging to our levelled loggers.
-	mlCfg.Logger = log.New(mlLogWriter{}, "", 0)
+	mlCfg.Logger = log.New(&mlLogWriter{}, "", 0)
 
 	ml, err := memberlist.Create(mlCfg)
 	if err != nil {
@@ -271,14 +272,58 @@ func (e *eventDelegate) NotifyUpdate(n *memberlist.Node) {}
 // and warnings are the only trace of a re-join that was refused — "Conflicting address"
 // when a member comes back on a different IP while the mesh still holds the old one — so
 // they are reported rather than discarded along with the debug output.
-type mlLogWriter struct{}
+//
+// Many of those lines are written before a packet is authenticated: anyone who can reach
+// the gossip port gets one "Decrypt packet failed" logged per packet sent. They are
+// therefore capped per interval, or the port would be a way to fill the node's disk.
+type mlLogWriter struct {
+	mu         sync.Mutex
+	windowEnd  time.Time
+	written    int
+	suppressed int
+}
 
-func (mlLogWriter) Write(p []byte) (int, error) {
-	line := strings.TrimSpace(string(p))
-	if strings.Contains(line, "[ERR]") || strings.Contains(line, "[WARN]") {
+const (
+	mlLogBurst    = 20
+	mlLogInterval = time.Minute
+)
+
+func (w *mlLogWriter) Write(p []byte) (int, error) {
+	// one record per line, whatever a peer put into a node name or label
+	line := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, strings.TrimSpace(string(p)))
+	if !strings.Contains(line, "[ERR]") && !strings.Contains(line, "[WARN]") {
+		if logger.IsDebug() {
+			logger.DebugLogger().Printf("p2p gossip: %s", line)
+		}
+		return len(p), nil
+	}
+	if suppressed, ok := w.admit(time.Now()); ok {
+		if suppressed > 0 {
+			logger.ErrorLogger().Printf("p2p gossip: %d more message(s) not logged in the last interval", suppressed)
+		}
 		logger.ErrorLogger().Printf("p2p gossip: %s", line)
-	} else {
-		logger.DebugLogger().Printf("p2p gossip: %s", line)
 	}
 	return len(p), nil
+}
+
+// admit reports whether another line may be written in the current interval, and how
+// many were dropped in the one that just ended.
+func (w *mlLogWriter) admit(now time.Time) (suppressed int, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if now.After(w.windowEnd) {
+		suppressed = w.suppressed
+		w.windowEnd, w.written, w.suppressed = now.Add(mlLogInterval), 0, 0
+	}
+	if w.written >= mlLogBurst {
+		w.suppressed++
+		return 0, false
+	}
+	w.written++
+	return suppressed, true
 }

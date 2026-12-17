@@ -1129,6 +1129,13 @@ func (c *Controller) applyRotation(req rotateRequest) error {
 	if err != nil {
 		return err
 	}
+	// The stored seeds may hold the revoked node's address: keep only the members that
+	// are live and still trusted.
+	if len(req.Revoked) > 0 {
+		if addrs, ok := c.liveSeedAddrs(); ok {
+			ResetSeeds(addrs)
+		}
+	}
 	// Rotate the live gossip keyring + data-plane key in the NetManager (no restart).
 	if err := c.nm.Rotate(req.GossipKey); err != nil {
 		logger.ErrorLogger("p2p: NetManager key rotation failed (will apply on next restart): %v", err)
@@ -1181,21 +1188,32 @@ func (c *Controller) seedRefreshLoop() {
 
 // rememberMemberSeeds stores the gossip endpoints of the other live members.
 func (c *Controller) rememberMemberSeeds() {
+	if addrs, ok := c.liveSeedAddrs(); ok && RememberSeeds(addrs) {
+		logger.InfoLogger("p2p: remembered %d peer gossip endpoint(s) to re-join after a restart", len(addrs))
+	}
+}
+
+// liveSeedAddrs returns the gossip endpoints of the other live members, leaving out the
+// revoked ones: a revoked node stays in the membership until the key rotation has gone
+// round, and its address must not be kept as a way back into the network.
+func (c *Controller) liveSeedAddrs() ([]string, bool) {
 	members, err := c.nm.Members()
 	if err != nil {
 		// the NetManager's p2p layer is not up yet, or is restarting — retried on the tick
-		return
+		return nil, false
 	}
+	creds, _ := LoadCreds()
 	addrs := make([]string, 0, len(members))
 	for _, m := range members {
 		if m.UUID == c.NodeUUID || m.Addr == "" {
 			continue
 		}
+		if _, revoked := creds.Revoked[m.UUID]; revoked {
+			continue
+		}
 		addrs = append(addrs, m.Addr)
 	}
-	if RememberSeeds(addrs) {
-		logger.InfoLogger("p2p: remembered %d peer gossip endpoint(s) to re-join after a restart", len(addrs))
-	}
+	return addrs, true
 }
 
 // pendingRetryLoop is the backstop timer for PENDING retries.

@@ -403,6 +403,10 @@ who gets in:
   **peers it has seen live**. Once a minute the NodeEngine writes the gossip endpoint of every
   other live member into `creds.json` (`RememberSeeds`, [enroll.go](node_engine/p2p/enroll.go),
   driven by `seedRefreshLoop` in [control.go](node_engine/p2p/control.go)), capped at 32.
+  Live members come first and older addresses only fill the remaining room, so stale entries
+  never crowd out a member that is up. Revoked members are left out, and a revocation resets the
+  list to the members that are live and still trusted. A seed is only an address to dial: it
+  grants nothing, since the PSK decides who can join.
   Without this the node that **created** the network holds no seed at all — enrollment never
   handed it one, because at genesis there was no other member to point at — and a restart brings
   it back as a mesh of one, while the members it enrolled carry on without it. They hold *its*

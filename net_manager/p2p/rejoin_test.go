@@ -145,3 +145,23 @@ func TestAdvertisePublishesTheGivenAddress(t *testing.T) {
 		t.Errorf("advertised %v; want only 10.21.0.7", d.svc.IPs)
 	}
 }
+
+// Errors memberlist logs before a packet is authenticated must not turn the gossip port
+// into a way to fill the disk.
+func TestGossipLogIsRateLimited(t *testing.T) {
+	w := &mlLogWriter{}
+	now := time.Now()
+	admitted := 0
+	for i := 0; i < 1000; i++ {
+		if _, ok := w.admit(now); ok {
+			admitted++
+		}
+	}
+	if admitted != mlLogBurst {
+		t.Fatalf("admitted %d lines in one interval; want %d", admitted, mlLogBurst)
+	}
+	suppressed, ok := w.admit(now.Add(mlLogInterval + time.Second))
+	if !ok || suppressed != 1000-mlLogBurst {
+		t.Fatalf("next interval: ok=%v suppressed=%d; want a line and %d dropped", ok, suppressed, 1000-mlLogBurst)
+	}
+}

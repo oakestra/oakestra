@@ -144,3 +144,55 @@ func TestSeedRefreshKeepsSeedsWhenTheNetManagerIsDown(t *testing.T) {
 		t.Fatalf("stored seeds %v; want the one that was there", stored.Seeds)
 	}
 }
+
+// A list that only grew would fill up with addresses of nodes long gone and then turn
+// away every member that joined later.
+func TestLiveMembersDisplaceStaleSeeds(t *testing.T) {
+	useTempCreds(t)
+	if _, err := Genesis("node-genesis", ""); err != nil {
+		t.Fatal(err)
+	}
+	stale := make([]string, 0, MaxRememberedSeeds)
+	for i := 0; i < MaxRememberedSeeds; i++ {
+		stale = append(stale, "10.0.0."+strconv.Itoa(i+1)+":50104")
+	}
+	RememberSeeds(stale)
+
+	// sorts after every stale address
+	RememberSeeds([]string{"192.168.9.9:50104"})
+
+	stored, _ := LoadCreds()
+	if len(stored.Seeds) != MaxRememberedSeeds || stored.Seeds[0] != "192.168.9.9:50104" {
+		t.Fatalf("the live member was not kept ahead of the stale ones: %v", stored.Seeds)
+	}
+}
+
+func TestRevokedMemberIsNotRemembered(t *testing.T) {
+	useTempCreds(t)
+	if _, err := Genesis("nodeA", ""); err != nil {
+		t.Fatal(err)
+	}
+	RememberSeeds([]string{"10.21.0.8:50104", "10.21.0.9:50104"})
+	if _, err := UpdateCreds(func(c *Creds) error {
+		c.Revoked = map[string]string{"nodeC": "sha256:x"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Controller{NodeUUID: "nodeA", nm: fakeNetManager(t, []MemberInfo{
+		{UUID: "nodeA", Addr: "10.21.0.7:50104"},
+		{UUID: "nodeB", Addr: "10.21.0.8:50104"},
+		{UUID: "nodeC", Addr: "10.21.0.9:50104"}, // revoked, still gossiping
+	}, nil)}
+	addrs, ok := c.liveSeedAddrs()
+	if !ok {
+		t.Fatal("no membership")
+	}
+	ResetSeeds(addrs)
+
+	stored, _ := LoadCreds()
+	if len(stored.Seeds) != 1 || stored.Seeds[0] != "10.21.0.8:50104" {
+		t.Fatalf("stored seeds %v; want only the member that is still trusted", stored.Seeds)
+	}
+}

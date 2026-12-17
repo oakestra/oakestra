@@ -556,27 +556,50 @@ func dialableSeed(addr string) bool {
 	return ip == nil || (!ip.IsLoopback() && !ip.IsUnspecified())
 }
 
-// mergeSeeds unions the stored and the newly-seen endpoints into a deduplicated, sorted
-// list. Sorted so that an unchanged membership yields a byte-identical list and the
-// refresh writes nothing, and capped deterministically: any live member is an equally
-// good way in, so which ones are kept does not matter, only that the list is stable.
+// mergeSeeds builds the list to store: the endpoints that are live now, then the ones
+// stored earlier for as long as there is room. Live ones come first so that the cap can
+// never keep a stale address in place of a member that is up — a list that only grew
+// would fill with addresses of nodes long gone and then refuse every new one. Each part
+// is sorted, so an unchanged membership yields an identical list and nothing is written.
 func mergeSeeds(stored, fresh []string) []string {
-	set := make(map[string]struct{}, len(stored)+len(fresh))
+	live := slices.Clone(fresh)
+	slices.Sort(live)
+	live = slices.Compact(live)
+	if len(live) > MaxRememberedSeeds {
+		return live[:MaxRememberedSeeds]
+	}
+	older := make([]string, 0, len(stored))
 	for _, s := range stored {
-		if dialableSeed(s) {
-			set[s] = struct{}{}
+		if dialableSeed(s) && !slices.Contains(live, s) {
+			older = append(older, s)
 		}
 	}
-	for _, s := range fresh {
-		set[s] = struct{}{}
+	slices.Sort(older)
+	older = slices.Compact(older)
+	if room := MaxRememberedSeeds - len(live); len(older) > room {
+		older = older[:room]
 	}
-	merged := make([]string, 0, len(set))
-	for s := range set {
-		merged = append(merged, s)
+	return append(live, older...)
+}
+
+// ResetSeeds replaces the stored seeds with the given live endpoints, dropping every
+// older one. Used when a member is revoked: the stored list holds addresses only, so the
+// revoked node's cannot be picked out of it. Nothing is changed when no dialable
+// endpoint is given, since an empty list would leave the node with no way back in.
+func ResetSeeds(addrs []string) {
+	fresh := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if dialableSeed(a) {
+			fresh = append(fresh, a)
+		}
 	}
-	slices.Sort(merged)
-	if len(merged) > MaxRememberedSeeds {
-		merged = merged[:MaxRememberedSeeds]
+	if len(fresh) == 0 {
+		return
 	}
-	return merged
+	if _, err := UpdateCreds(func(creds *Creds) error {
+		creds.Seeds = mergeSeeds(nil, fresh)
+		return nil
+	}); err != nil {
+		logger.ErrorLogger("p2p: could not reset gossip seeds: %v", err)
+	}
 }
