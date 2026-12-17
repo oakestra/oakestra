@@ -1,4 +1,9 @@
-from marshmallow import Schema, fields
+from marshmallow import Schema, ValidationError, fields, validate, validates_schema
+
+# Where an addon may be installed: at a root orchestrator, at a cluster orchestrator, in
+# a p2p network. A definition that does not say is for root and cluster, as every
+# definition was before the field existed.
+ADDON_SCOPES = ("root", "cluster", "p2p")
 
 
 class VolumeSchema(Schema):
@@ -29,6 +34,13 @@ class ServiceSchema(Schema):
     labels = fields.Dict(keys=fields.String(), values=fields.String(), default={})
 
 
+class UiSchema(Schema):
+    # service_name of the service that serves the addon's dashboard UI
+    service = fields.String(required=True)
+    # semver range of the dashboard SDK the UI was built against
+    sdk = fields.String(required=True)
+
+
 class MarketplaceAddonSchema(Schema):
     _id = fields.String()
     name = fields.String(required=True)
@@ -37,6 +49,17 @@ class MarketplaceAddonSchema(Schema):
     status = fields.String(dump_only=True)
     volumes = fields.Nested(VolumeSchema, many=True, default=[])
     networks = fields.Nested(NetworkSchema, many=True, default=[])
+    scope = fields.List(
+        fields.String(validate=validate.OneOf(ADDON_SCOPES)), validate=validate.Length(min=1)
+    )
+    ui = fields.Nested(UiSchema)
+
+    @validates_schema
+    def ui_service_is_one_of_the_services(self, data, **kwargs):
+        ui = data.get("ui")
+        names = [service.get("service_name") for service in data.get("services", [])]
+        if ui and ui.get("service") not in names:
+            raise ValidationError("must be the service_name of one of the services", "ui")
 
 
 class MarketplaceFilterSchema(Schema):

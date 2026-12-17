@@ -13,6 +13,7 @@ type oakestraIpTable struct {
 type IpTable interface {
 	Append(string, string, ...string) error
 	AppendUnique(string, string, ...string) error
+	InsertUnique(string, string, int, ...string) error
 	Delete(string, string, ...string) error
 	DeleteChain(string, string) error
 	AddChain(string, string) error
@@ -35,6 +36,10 @@ func (t *oakestraIpTable) Append(table string, chain string, params ...string) e
 
 func (t *oakestraIpTable) AppendUnique(table string, chain string, params ...string) error {
 	return t.iptable.AppendUnique(table, chain, params...)
+}
+
+func (t *oakestraIpTable) InsertUnique(table string, chain string, pos int, params ...string) error {
+	return t.iptable.InsertUnique(table, chain, pos, params...)
 }
 
 func (t *oakestraIpTable) Delete(table string, chain string, params ...string) error {

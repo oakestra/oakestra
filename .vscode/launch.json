@@ -320,7 +320,9 @@
             "name": "Cleanup Dev Environment",
             "type": "debugpy",
             "request": "launch",
-            "program": "${workspaceRoot}/cluster_orchestrator/cluster-manager/src/cluster_manager/app_logging.py",
+            // The work is done by the preLaunchTask; a launch config still needs something to
+            // run, so it runs a harmless stdlib module that prints the platform and exits.
+            "module": "platform",
             "console": "integratedTerminal",
             "preLaunchTask": "cleanup-debug-env"
         }

@@ -23,6 +23,32 @@ def valid_sla(sla):
         return False
     if not valid_name(sla.get("microservice_namespace", "")):
         return False
+    if not valid_visibility(sla.get("visibility")):
+        return False
+    return True
+
+
+# Check that the service's visibility, if any, can be enforced by the NetManagers:
+# "shared" names the apps it extends to, no other scope takes a list, and
+# "platform" only makes sense inbound.
+def valid_visibility(visibility):
+    if visibility is None:
+        return True
+    if not isinstance(visibility, dict):
+        return False
+    for direction, scopes in (
+        ("inbound", ("service", "app", "shared", "platform")),
+        ("outbound", ("service", "app", "shared")),
+    ):
+        rule = visibility.get(direction) or {}
+        if not isinstance(rule, dict):
+            return False
+        scope = rule.get("scope") or "app"
+        apps = rule.get("apps") or []
+        if scope not in scopes:
+            return False
+        if (scope == "shared") != (len(apps) > 0):
+            return False
     return True
 
 

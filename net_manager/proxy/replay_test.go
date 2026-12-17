@@ -36,7 +36,8 @@ func newResolvingEnv(entries ...TableEntryCache.TableEntry) *resolvingEnv {
 	return e
 }
 
-func (e *resolvingEnv) GetTableEntryByServiceIP(addr netip.Addr) resolver.ServiceLookup {
+func (e *resolvingEnv) GetTableEntryByServiceIP(q resolver.Query) resolver.ServiceLookup {
+	addr := q.Dst
 	e.mu.Lock()
 	e.lookups[addr]++
 	resolved := e.resolved[addr]
@@ -53,6 +54,10 @@ func (e *resolvingEnv) GetTableEntryByServiceIP(addr netip.Addr) resolver.Servic
 
 	entries, generation := e.table.SearchByServiceIP(addr)
 	return resolver.ServiceLookup{Entries: entries, Generation: generation}
+}
+
+func (e *resolvingEnv) AdmitCaller(caller, local netip.Addr) resolver.Admission {
+	return resolver.Admission{Allowed: true}
 }
 
 func (e *resolvingEnv) GetInstanceIP(addr netip.Addr, version uint8) (netip.Addr, bool) {

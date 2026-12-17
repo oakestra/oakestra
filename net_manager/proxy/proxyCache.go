@@ -43,6 +43,10 @@ type ConversionEntry struct {
 	// per-replica revalidation scan can be skipped entirely.
 	routeGen uint64
 	lastUsed int64
+	// answer marks a flow that was routed as the answer to a caller. It stays
+	// routable for as long as it is in use, even after the caller has gone
+	// quiet for longer than inboundFlows remembers it.
+	answer bool
 }
 
 // touch records that the entry was just used, for the eviction sweep. The
@@ -81,12 +85,16 @@ type ProxyCache struct {
 	cache []conversionBucket
 	locks [cacheShards]sync.Mutex
 	frags *fragmentCache
+	// inbound remembers the UDP exchanges other services started with local
+	// ones, so the answers can go back; see inboundFlows.
+	inbound *inboundFlows
 }
 
 func NewProxyCache() *ProxyCache {
 	cache := &ProxyCache{
-		cache: make([]conversionBucket, 65536),
-		frags: newFragmentCache(),
+		cache:   make([]conversionBucket, 65536),
+		frags:   newFragmentCache(),
+		inbound: newInboundFlows(),
 	}
 	cache.runEvictionJob(30*time.Second, 1*time.Minute)
 	return cache
@@ -101,6 +109,7 @@ func (cache *ProxyCache) runEvictionJob(interval time.Duration, timeout time.Dur
 		for range ticker.C {
 			cache.evictOldEntries(timeout)
 			cache.frags.evictExpired()
+			cache.inbound.evictExpired()
 		}
 	}()
 }
@@ -289,6 +298,39 @@ func (cache *ProxyCache) Install(key FlowKey, r Route, src *TableEntryCache.Tabl
 		activity:      src.Activity(),
 		routeGen:      gen,
 	})
+}
+
+// markAnswer flags key's cached flow as the answer to a caller, and isAnswer
+// reads the flag back. Both run only when a flow is being routed, never on the
+// steady-state path.
+func (cache *ProxyCache) markAnswer(key *FlowKey) {
+	if entry, unlock := cache.find(key); entry != nil {
+		entry.answer = true
+		unlock()
+	}
+}
+
+func (cache *ProxyCache) isAnswer(key *FlowKey) bool {
+	entry, unlock := cache.find(key)
+	if entry == nil {
+		return false
+	}
+	defer unlock()
+	return entry.answer
+}
+
+// find returns key's cached flow with its shard locked, and the function that
+// unlocks it; a nil entry means there is none and nothing is held.
+func (cache *ProxyCache) find(key *FlowKey) (*ConversionEntry, func()) {
+	shard := shardOf(key.SrcPort)
+	cache.locks[shard].Lock()
+	for i := range cache.cache[key.SrcPort].entries {
+		if entry := &cache.cache[key.SrcPort].entries[i]; entry.matchesFlow(key) {
+			return entry, cache.locks[shard].Unlock
+		}
+	}
+	cache.locks[shard].Unlock()
+	return nil, nil
 }
 
 // Reverse resolves the flow a reply belongs to, so it can be

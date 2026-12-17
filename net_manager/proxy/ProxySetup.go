@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"NetManager/logger"
+	"NetManager/network"
 	"NetManager/resolver"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,11 @@ import (
 // create a new Tunnel with the configuration from the custom local file. localIP is the
 // host address to source tunnel traffic from; discovering it is host-specific and left to the caller.
 func New(localIP netip.Addr) *Tunnel {
+	return NewCustom(loadConfiguration(), localIP)
+}
+
+// loadConfiguration reads the tunnel configuration from the local file, over the defaults.
+func loadConfiguration() Configuration {
 	// load netcfg.json
 	cfg, err := os.Open("/etc/netmanager/tuncfg.json")
 	if err != nil {
@@ -39,6 +45,7 @@ func New(localIP netip.Addr) *Tunnel {
 		TunNetIPv6:                "fcef::dead:beef",
 		ProxySubnetworkIPv6:       "fc00::",
 		ProxySubnetworkIPv6Prefix: 7,
+		GlobalSubnetwork:          DefaultGlobalSubnetwork,
 	}
 
 	jsonparser := json.NewDecoder(cfg)
@@ -47,8 +54,13 @@ func New(localIP netip.Addr) *Tunnel {
 	}
 
 	logger.InfoLogger().Printf("Utilizing config: %v", defaultconfig)
-	return NewCustom(defaultconfig, localIP)
+	return defaultconfig
 }
+
+// DefaultGlobalSubnetwork is where instance addresses come from unless the
+// deployment says otherwise. It sits inside 10.16.0.0/12, which Oakestra
+// already claims, so it adds no new way of clashing with a node's own network.
+const DefaultGlobalSubnetwork = "10.20.0.0/14"
 
 // create a new Tunnel with a custom configuration
 func NewCustom(configuration Configuration, localIP netip.Addr) *Tunnel {
@@ -68,8 +80,18 @@ func NewCustom(configuration Configuration, localIP netip.Addr) *Tunnel {
 	v6Prefix := maskedPrefix(tunconfig.ProxySubnetworkIPv6, tunconfig.ProxySubnetworkIPv6Prefix)
 	tunnel.dp = NewDatapath(nil, localIP.Unmap(), v4Prefix, v6Prefix, &tunnel)
 
+	// A published host port must not capture what is addressed to a Service IP of
+	// this range, so the port stays the service's own towards the overlay.
+	network.GuardOverlayDestinations([]string{v4Prefix.String()}, []string{v6Prefix.String()})
+
 	// create the TUN device
 	tunnel.createTun()
+
+	if tunconfig.GlobalSubnetwork != "" {
+		if err := tunnel.SetGlobalSubnetwork(tunconfig.GlobalSubnetwork); err != nil {
+			logger.ErrorLogger().Printf("ignoring GlobalSubnetwork: %v", err)
+		}
+	}
 
 	tunnel.startConnectionEviction()
 
@@ -104,6 +126,24 @@ func maskedPrefix(address string, bits int) netip.Prefix {
 		log.Fatalf("Invalid proxy subnetwork %s/%d: %s", address, bits, err)
 	}
 	return prefix
+}
+
+// SetGlobalSubnetwork makes the proxy translate packets addressed to cidr, the
+// range of the system-wide unique addresses, and routes that range to the TUN
+// device. Call it before Listen.
+func (t *Tunnel) SetGlobalSubnetwork(cidr string) error {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil || !prefix.Addr().Is4() {
+		return fmt.Errorf("global subnetwork %q is not an IPv4 range in CIDR form", cidr)
+	}
+	t.dp.GlobalIPv4Prefix = prefix.Masked()
+	// instance addresses and the Service IP of a platform-wide service live here
+	network.GuardOverlayDestinations([]string{t.dp.GlobalIPv4Prefix.String()}, nil)
+	if t.HostTUNDeviceName != "" {
+		logger.InfoLogger().Printf("adding routing rule for %s to %s\n", t.dp.GlobalIPv4Prefix, t.HostTUNDeviceName)
+		_, _ = exec.Command("ip", "route", "replace", t.dp.GlobalIPv4Prefix.String(), "dev", t.HostTUNDeviceName).Output()
+	}
+	return nil
 }
 
 func (t *Tunnel) SetResolver(r resolver.Resolver) {
@@ -245,7 +285,8 @@ func (c *Configuration) String() string {
 			"MTUSize: %d\n"+
 			"TunNetIPv6: %s\n"+
 			"ProxySubnetworkIPv6: %s\n"+
-			"ProxySubnetworkIPv6Prefix: %d\n",
+			"ProxySubnetworkIPv6Prefix: %d\n"+
+			"GlobalSubnetwork: %s\n",
 		c.HostTUNDeviceName,
 		c.TunNetIP,
 		c.ProxySubnetwork,
@@ -255,5 +296,6 @@ func (c *Configuration) String() string {
 		c.TunNetIPv6,
 		c.ProxySubnetworkIPv6,
 		c.ProxySubnetworkIPv6Prefix,
+		c.GlobalSubnetwork,
 	)
 }

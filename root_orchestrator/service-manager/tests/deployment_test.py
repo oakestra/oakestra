@@ -30,6 +30,10 @@ def _get_fake_cluster():
 
 def test_deploy_request():
     mongodb_client.mongo_get_service_address_from_cache = MagicMock(return_value=None)
+    mongodb_client.mongo_get_instance_address_from_cache = MagicMock(return_value=None)
+    mongodb_client.mongo_take_next_instance_ip_index = MagicMock(
+        side_effect=[253, 254, 255, 256, 257]
+    )
     mongodb_client.mongo_get_service_address_from_cache_v6 = MagicMock(return_value=None)
     mongodb_client.mongo_get_next_service_ip = MagicMock(return_value=[10, 30, 0, 253])
     mongodb_client.mongo_get_next_service_ip_v6 = MagicMock(
@@ -47,7 +51,7 @@ def test_deploy_request():
         _id="123",
         instance={
             "instance_number": 0,
-            "instance_ip": "10.30.0.253",
+            "instance_ip": "10.20.0.253",
             "instance_ip_v6": "fdff::1:101",
             "cluster_id": "abc",
         },
@@ -56,6 +60,10 @@ def test_deploy_request():
 
 def test_deploy_request_2_instances():
     mongodb_client.mongo_get_service_address_from_cache = MagicMock(return_value=None)
+    mongodb_client.mongo_get_instance_address_from_cache = MagicMock(return_value=None)
+    mongodb_client.mongo_take_next_instance_ip_index = MagicMock(
+        side_effect=[253, 254, 255, 256, 257]
+    )
     mongodb_client.mongo_get_service_address_from_cache_v6 = MagicMock(return_value=None)
     mongodb_client.mongo_get_next_service_ip = MagicMock(return_value=[10, 30, 0, 253])
     mongodb_client.mongo_get_next_service_ip_v6 = MagicMock(
@@ -90,13 +98,12 @@ def test_deploy_request_2_instances():
         _id="123",
         instance={
             "instance_number": 0,
-            "instance_ip": "10.30.0.253",
+            "instance_ip": "10.20.0.253",
             "instance_ip_v6": "fdff:ff:ffff:ffff:ffff:ffff:ffff:ffff",
             "cluster_id": "abc",
         },
     )
 
-    mongodb_client.mongo_update_next_service_ip.assert_called_with([10, 30, 1, 0])
     mongodb_client.mongo_get_next_service_ip = MagicMock(return_value=[10, 30, 1, 0])
 
     mongodb_client.mongo_update_next_service_ip_v6.assert_called_with(
@@ -113,13 +120,12 @@ def test_deploy_request_2_instances():
         _id="123",
         instance={
             "instance_number": 1,
-            "instance_ip": "10.30.1.0",
+            "instance_ip": "10.20.0.254",
             "instance_ip_v6": "fdff:800::",
             "cluster_id": "abc",
         },
     )
 
-    mongodb_client.mongo_update_next_service_ip.assert_called_with([10, 30, 1, 1])
     mongodb_client.mongo_get_next_service_ip = MagicMock(return_value=[10, 30, 1, 1])
 
     mongodb_client.mongo_update_next_service_ip_v6.assert_called_with(
@@ -136,7 +142,7 @@ def test_deploy_request_2_instances():
         _id="123",
         instance={
             "instance_number": 2,
-            "instance_ip": "10.30.1.1",
+            "instance_ip": "10.20.1.1",
             "instance_ip_v6": "fdff:800::1",
             "cluster_id": "abc",
         },

@@ -112,6 +112,42 @@ Root Orchestrator  (1 per deployment)
 | `NodeEngine` | This repo (`node_engine/`) | Runs on Linux workers. Connects to cluster via MQTT (10003). Receives deployment commands, manages containers/unikernels/VMs. Exposes CLI: `NodeEngine status`, `NodeEngine conf`, `NodeEngine logs`, `NodeEngine stop`. |
 | `NetManager` | This repo (`net_manager/`) | Handles P2P overlay networking between workers (port 50103). Paired with NodeEngine, which starts it as the `netmanager` systemd service. |
 
+**Workers start at boot.** Starting a worker (`NodeEngine -d ...`) also runs `systemctl enable` for the `nodeengine` and `netmanager` units, in cluster mode and in p2p mode alike: after a reboot a cluster worker registers with its cluster again, and a p2p node restores its persisted deployments. `NodeEngine stop` stops the services but leaves them enabled; `sudo systemctl disable nodeengine netmanager` keeps a worker from coming back at the next boot.
+
+### P2P Mode (clusterless workers)
+
+Workers can alternatively run **standalone in a peer-to-peer mesh** — no root or cluster
+orchestrator. How it works, end to end: [`P2P_MODE.md`](P2P_MODE.md).
+
+- **Start**: `NodeEngine -d --p2p --init` (genesis) or `NodeEngine -d --p2p --join <ip:50106>
+  --token <tok> --ca-hash sha256:<pin>` (join; the command is printed by `NodeEngine addp2p`
+  on any member). Bare `--p2p` re-joins with stored creds. Switch modes with
+  `NodeEngine config mode p2p|cluster <ip>` (drains workloads first).
+- **Deploy**: `NodeEngine deploy <sla.json>` (same SLA format as the root API) shortlists
+  the members whose gossiped capabilities match, asks 3 random ones how much room they have
+  (escalating to the rest of the shortlist only if none has room), and places each service
+  via `bestrandomfit`. Tune with `NodeEngine config sched --sample N --probe-timeout S`.
+  `--local` skips placement. Lifecycle: `services ls|logs|inspect`, `members`, `scale <job> <n>`,
+  `undeploy <job> [instance]`, `drain`. Services scale as numbered instances behind one RR ServiceIP.
+- **Portal**: `NodeEngine portal link <url> --installation <id> --code <code>` links the network to
+  a dashboard hosted anywhere the nodes can reach. One member, the gateway (lowest UUID that is
+  up), keeps an outbound WebSocket to it and answers `/api/...` requests relayed over it, each
+  authorised by a user token the node verifies itself. Portal authors: see `P2P_PORTAL.md`.
+- **Networking**: every node uses the same fixed local subnet (10.18.0.0/26) — the per-node
+  subnet request to root/cluster is **deprecated** (endpoints now return the fixed subnet).
+  Instance IPs come from a per-node /24 block in the global range (10.20.0.0/14 by default). Membership + service registry
+  ride SWIM gossip (`hashicorp/memberlist`), PSK-encrypted (AES-GCM).
+- **Resilience**: SLAs replicate to k=3 HRW custodians (host + 2 backups); on host death the
+  primary live custodian reschedules (a generation counter resolves reboot-vs-failover
+  races, and duplicate placements are stopped deterministically: higher generation wins,
+  then lower node UUID); unschedulable jobs park as PENDING and retry on node-join / interval.
+- **Security**: no CA — self-signed node certs + a roster of member fingerprints; single-use
+  join tokens (default 1h TTL); `NodeEngine revoke <uuid>` drops a member from the roster.
+- **Ports**: 50103 overlay tunnel (unchanged) · 50104 gossip · 50105 node control API ·
+  50106 enrollment (TLS).
+- **oak CLI**: when `/etc/oakestra/conf.json` has `mode=p2p`, `oak app` / `oak service`
+  auto-resolve to the local worker (`127.0.0.1:50105`) instead of a root orchestrator.
+
 ---
 
 ## Key Communication Flows
@@ -144,9 +180,15 @@ It creates a semantic addressing space: an IP address not only names the destina
 
 | Range | Purpose |
 |---|---|
-| `10.16.0.0/12` | Container network (all instance IPs) |
-| `10.30.0.0/16` | Service Virtual IPs (require proxy translation) |
-| `10.19.1.0/24` | Default bridge subnetwork on each node |
+| `10.16.0.0/12` | Claimed by Oakestra as a whole and routed to the proxy TUN device |
+| `10.30.0.0/16` | Service IPs: the addresses a service is reached at as a whole (require proxy translation) |
+| `10.20.0.0/14` | System-wide unique addresses: instance IPs (one per replica, the source address of everything the replica sends) and the Service IP of a service with inbound scope `platform` (require proxy translation). Configurable, see below |
+| `10.18.0.0/26` | Bridge subnetwork, the same on every node (namespace IPs are unique per node only) |
+
+The instance range has to be the same everywhere and must not overlap a network the nodes sit on.
+To change it, set `INSTANCE_IP_RANGE` on the root service manager and `GlobalSubnetwork` in every
+worker's `/etc/netmanager/tuncfg.json` (cluster mode), or `p2p.global_ip_range` on the node that
+creates a P2P network (joining nodes receive it at enrollment).
 
 Port `50103` is reserved and cannot be used by deployed services.
 
@@ -174,6 +216,53 @@ A generation bump sends the flow through `ProxyCache.Revalidate`, which *refresh
 I/O goes through two seams, `TunDevice` (`proxy/TunDevice.go`) and `TunnelSocket` (`proxy/TunnelSocket.go`), each with a `ReadBatch`/`WriteBatch` pair so a batch of packets costs one syscall instead of one per packet. Both directions are batched: ingoing writes a whole batch to the TUN device in one call, outgoing groups one read's packets by destination (`outgoingBatch`) and issues one write per distinct peer. Each peer has its own dialled `tunnelConn` - deliberately not unified with the listen socket, which would swap tunnel traffic's source port from ephemeral to the fixed listen port - carrying an `*ipv4.PacketConn` or `*ipv6.PacketConn` chosen from the peer's address family, since a node can have both v4 and v6 peers at once.
 
 `TunDevice` is backed by `golang.zx2c4.com/wireguard/tun`; `github.com/google/gopacket` is used for test fixtures only.
+
+#### Service visibility
+
+Every service declares who may reach it (`inbound`) and whom it may reach (`outbound`) in its
+SLA. A connection needs the caller's outbound rule and the callee's inbound rule to both extend
+to the other side.
+
+```jsonc
+"visibility": {
+  "inbound":  {"scope": "shared", "apps": ["otherapp.otherns"]},
+  "outbound": {"scope": "app"}
+}
+```
+
+| Scope | Extends to |
+|---|---|
+| `service` | Services of the same app in the same service namespace |
+| `app` (default, both directions) | Every service of the same app |
+| `shared` | The same app plus the apps listed in `apps`, each as `appname.appns` |
+| `platform` (inbound only) | Every app. Callers need no matching outbound rule unless theirs is `service` |
+
+The scopes nest: `shared` includes `app`, which includes `service`.
+
+The rules are evaluated by `scope.Allowed` (`scope/scope.go`) and enforced on the calling node, in
+`resolver.Reachable`: a Service IP lookup returns only the instances the calling service may reach,
+so a refused destination looks exactly like one that does not exist. The caller is identified by the
+packet's source namespace IP, which is why a packet that does not come from a local service (the
+host itself, for one) is never routed to a Service IP. The check runs when a flow is first routed,
+not per packet.
+
+A callee must be able to answer a caller it may not call. An answer is addressed to the caller's
+instance address, so `resolver.Query.Established` lets a lookup through to that one address only:
+TCP sets it for every segment but the opening SYN, UDP for a flow the ingoing path recorded a
+caller for (`proxy/inboundFlows.go`).
+
+The receiving node checks as well, so the rules do not depend on every node running an honest
+proxy. A packet that is not the answer to a flow this node started is another service calling a
+local one: `Datapath.admit` identifies the caller by the packet's source, its instance address
+(unique system-wide), and asks `resolver.AdmitCaller` whether the callee's rules let it in. Only the
+packet that opens an exchange is checked: a TCP SYN, or the first datagram of a UDP caller, which is
+then remembered. A caller the node has no table entry for is resolved in the background while the
+packet waits (`retainUntilAdmitted`); one that resolves to nothing is refused. The check is skipped
+for a namespace address no service on this node holds.
+
+The visibility reaches the NetManager with the table entry: in the table query response in cluster
+mode (the cluster service manager reads it from the job the root service manager stored), in the
+gossiped registry entry in P2P mode.
 
 ### Root service manager internals (`root_orchestrator/service-manager/`)
 
@@ -221,6 +310,7 @@ Set `"Debug": true` to enable verbose logging to `/var/log/oakestra/netmanager.l
 |---|---|---|
 | `ROOT_MONGO_URL` | — | MongoDB host |
 | `ROOT_MONGO_PORT` | — | MongoDB port (typically `10008`) |
+| `INSTANCE_IP_RANGE` | `10.20.0.0/14` | IPv4 range instance IPs are allocated from |
 | `JWT_GENERATOR_URL` | `localhost` | jwt_generator host (for RS256 public key) |
 | `JWT_GENERATOR_PORT` | `10011` | jwt_generator port |
 | `MY_PORT` | `10100` | Port this service listens on |
@@ -277,7 +367,7 @@ The service managers are built from source like every other component (`docker c
 | root/cluster service manager | Python 3.10, Flask, flask-smorest | pymongo, paho-mqtt (cluster), flask-socketio |
 | Databases | MongoDB 8.0, Redis | — |
 | Messaging | Eclipse Mosquitto 2.0 (MQTT) | — |
-| Networking | oakestra-net (external Go repo) | — |
+| Networking | NetManager (`net_manager/`) + root and cluster service managers, in this repo | — |
 | Observability | Grafana, Loki 2.9.2, Alloy 1.17.0, Prometheus 3.13.2, node_exporter 1.12.1, cAdvisor 0.60.5 | — |
 | Python logging | structlog 26.1.0 + standard-library bridge | JSON schema v1, stdout only |
 

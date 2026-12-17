@@ -59,6 +59,8 @@ def mongo_insert_job(job):
         "_id": ObjectId(job["_id"]),
         "job_name": job["job_name"],
         "service_ip_list": job["service_ip_list"],
+        # who may reach the service and whom it may reach; None means the default
+        "visibility": job.get("visibility"),
     }
     # job insertion
     jobs = mongo_jobs.db.jobs

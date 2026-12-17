@@ -302,3 +302,25 @@ func FuzzConvertTaskIdToContainerId(f *testing.F) {
 		}
 	})
 }
+
+func TestFloatingTag(t *testing.T) {
+	cases := map[string]bool{
+		"nginx":                                          true,
+		"nginx:latest":                                   true,
+		"docker.io/library/nginx:latest":                 true,
+		"ghcr.io/giobart/oakestra-api:latest":            true,
+		"registry.local:5000/team/api":                   true,
+		"registry.local:5000/team/api:latest":            true,
+		"nginx:1.27":                                     false,
+		"ghcr.io/giobart/oakestra-api:v0.2":              false,
+		"registry.local:5000/team/api:stable":            false,
+		"nginx@sha256:" + strings.Repeat("a", 64):        false,
+		"nginx:latest@sha256:" + strings.Repeat("a", 64): false,
+		"NOT A REFERENCE":                                false,
+	}
+	for ref, want := range cases {
+		t.Run(ref, func(t *testing.T) {
+			assert.Equal(t, floatingTag(ref), want)
+		})
+	}
+}

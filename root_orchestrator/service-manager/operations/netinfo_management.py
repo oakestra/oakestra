@@ -20,7 +20,15 @@ def _get_service_info_internal(job):
 def _convert_job_to_netinfo(job):
     netinfo = _subdict(
         job,
-        ["_id", "applicationID", "app_ns", "app_name", "service_ns", "service_name"],
+        [
+            "_id",
+            "applicationID",
+            "app_ns",
+            "app_name",
+            "service_ns",
+            "service_name",
+            "visibility",
+        ],
     )
 
     service_job_id = job.get("_id")

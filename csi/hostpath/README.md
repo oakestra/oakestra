@@ -39,6 +39,15 @@ docker run -d \
 | 1 | `volumes[].config.host_path` (explicit override in the `config` map) |
 | 2 | `volumes[].volume_id` used directly as an absolute host path |
 
+`BASE_MOUNT_PATH` (set to `/mnt/oakestra/hostpath` in the image) names the subtree the plugin
+exports, since it runs as a container with one host directory bind-mounted under that path. The
+source resolved above is placed inside it: `/srv/data` becomes
+`/mnt/oakestra/hostpath/srv/data`, and `..` is dropped first, so a source cannot escape the
+subtree. A source that already names the subtree is used as it is, so a descriptor written
+against the export (`/mnt/oakestra/hostpath/addons/x`) is not prefixed a second time. Mount the
+subtree on the same path inside the container, as below, or the plugin's view and the Node
+Engine's will not agree.
+
 ---
 
 ### Flags
@@ -78,6 +87,21 @@ docker run -d \
 > [!TIP]
 > Bind-mount every host directory the plugin will expose into the container
 > (with the same path) so the plugin can `stat` and `mount` them.
+
+---
+
+## Mount tracking
+
+Every published mount is recorded in `/var/lib/oakestra/csi/state/mounts.json`, so that an
+unmount the plugin could not finish (a busy mount) is retried in the background and again at the
+next start. The record is bookkeeping only: whether a target carries a mount is read from
+`/proc/mounts` on every publish, and a record the kernel does not back is dropped rather than
+believed. An unmount of a target that is no longer a mount point counts as done, so a mount lost
+to a reboot or to a manual `umount` clears its record instead of keeping it for good.
+
+Only the empty directory a mount hung on is removed with it. A target that still holds files is
+left alone, together with its record, since that is a target nothing was mounted on and its
+content may be the only copy.
 
 ---
 

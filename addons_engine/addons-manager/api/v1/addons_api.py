@@ -39,7 +39,10 @@ class AllAddonsController(MethodView):
         if exisiting_addon:
             abort(400, message=f"Addon with marketplace-id - {marketplace_id} already exists.")
 
-        result = addons_service.install_addon(addon_data)
+        try:
+            result = addons_service.install_addon(addon_data)
+        except addons_service.AddonOutOfScope as e:
+            abort(400, message=str(e))
 
         if result is None:
             abort(400, message="Failed to install addon")

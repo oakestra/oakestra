@@ -447,6 +447,7 @@ services:
       - OAKESTRA_SERVICE_NAME=cluster_addons_manager
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - ADDONS_MANAGER_PORT=11201
+      - ORCHESTRATION_PLANE=cluster
       - ADDONS_ENGINE_MONGO_URL=cluster_mongo
       - ADDONS_ENGINE_MONGO_PORT=10107
       - MARKETPLACE_ADDR=http://${SYSTEM_MANAGER_URL}:11102

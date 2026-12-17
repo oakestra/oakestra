@@ -272,6 +272,38 @@ def mongo_update_next_service_ip(address):
     netcache.update_one({"type": "next_service_ip"}, {"$set": {"ipv4": address}})
 
 
+def mongo_take_next_instance_ip_index():
+    """
+    Returns the position, inside the instance range, of the next address never handed
+    out, and moves the counter past it.
+    @return: int
+    """
+    global mongo_net
+    previous = mongo_net.db.netcache.find_one_and_update(
+        {"type": "next_instance_ip"}, {"$inc": {"index": 1}}, upsert=True
+    )
+    return 0 if previous is None else previous["index"]
+
+
+def mongo_get_instance_address_from_cache():
+    """
+    Pop an available Instance address, if any, from the free addresses cache
+    @return: string or None
+    """
+    global mongo_net
+    entry = mongo_net.db.netcache.find_one_and_delete({"type": "free_instance_ip"})
+    return None if entry is None else entry["ipv4"]
+
+
+def mongo_free_instance_address_to_cache(address):
+    """
+    Add back an Instance address to the cache
+    @param address: string
+    """
+    global mongo_net
+    mongo_net.db.netcache.insert_one({"type": "free_instance_ip", "ipv4": address})
+
+
 # ........... IPv6 ................................#
 ####################################################
 
