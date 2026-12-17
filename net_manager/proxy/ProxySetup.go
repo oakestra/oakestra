@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"NetManager/logger"
+	"NetManager/network"
 	"NetManager/resolver"
 	"encoding/json"
 	"fmt"
@@ -79,6 +80,10 @@ func NewCustom(configuration Configuration, localIP netip.Addr) *Tunnel {
 	v6Prefix := maskedPrefix(tunconfig.ProxySubnetworkIPv6, tunconfig.ProxySubnetworkIPv6Prefix)
 	tunnel.dp = NewDatapath(nil, localIP.Unmap(), v4Prefix, v6Prefix, &tunnel)
 
+	// A published host port must not capture what is addressed to a Service IP of
+	// this range, so the port stays the service's own towards the overlay.
+	network.GuardOverlayDestinations([]string{v4Prefix.String()}, []string{v6Prefix.String()})
+
 	// create the TUN device
 	tunnel.createTun()
 
@@ -132,6 +137,8 @@ func (t *Tunnel) SetGlobalSubnetwork(cidr string) error {
 		return fmt.Errorf("global subnetwork %q is not an IPv4 range in CIDR form", cidr)
 	}
 	t.dp.GlobalIPv4Prefix = prefix.Masked()
+	// instance addresses and the Service IP of a platform-wide service live here
+	network.GuardOverlayDestinations([]string{t.dp.GlobalIPv4Prefix.String()}, nil)
 	if t.HostTUNDeviceName != "" {
 		logger.InfoLogger().Printf("adding routing rule for %s to %s\n", t.dp.GlobalIPv4Prefix, t.HostTUNDeviceName)
 		_, _ = exec.Command("ip", "route", "replace", t.dp.GlobalIPv4Prefix.String(), "dev", t.HostTUNDeviceName).Output()
