@@ -21,7 +21,10 @@ func TestUsageSampler(t *testing.T) {
 	start := time.Now()
 	read := func(after time.Duration, readings ...model.Usage) string {
 		t.Helper()
-		s.add(readings, start.Add(after), 4)
+		for i := range readings {
+			readings[i].At = start.Add(after)
+		}
+		s.add(readings, 4)
 		data, err := json.Marshal(s.current())
 		if err != nil {
 			t.Fatal(err)
@@ -49,6 +52,25 @@ func TestUsageSampler(t *testing.T) {
 		if step.got != step.want {
 			t.Errorf("%s: %s; want %s", step.name, step.got, step.want)
 		}
+	}
+}
+
+// Instances of different runtimes are read at different moments; each share covers the
+// time between its own two readings.
+func TestUsageSamplerTimesEveryReading(t *testing.T) {
+	var s usageSampler
+	start := time.Now()
+	read := func(name string, after, cpu time.Duration) model.Usage {
+		return model.Usage{Sname: name, At: start.Add(after), CPUTime: &cpu}
+	}
+	s.add([]model.Usage{read("a", 0, 0), read("b", 0, 0)}, 1)
+	// b's runtime answered 15 s late
+	s.add([]model.Usage{read("a", 5*time.Second, 5*time.Second), read("b", 20*time.Second, 10*time.Second)}, 1)
+
+	got := s.current()
+	if len(got) != 2 || got[0].CpuPercent == nil || got[1].CpuPercent == nil || *got[0].CpuPercent != 100 || *got[1].CpuPercent != 50 {
+		data, _ := json.Marshal(got)
+		t.Errorf("figures = %s; want 100 for a and 50 for b", data)
 	}
 }
 
@@ -97,7 +119,7 @@ func TestApiClustersCarriesUsage(t *testing.T) {
 func TestCapacityWithoutInstancesHasNoUsage(t *testing.T) {
 	setTestNode(t)
 	c := &Controller{NodeUUID: "self"}
-	c.usage.add(nil, time.Now(), 4)
+	c.usage.add(nil, 4)
 
 	data, err := json.Marshal(c.localCapacity(nil))
 	if err != nil {

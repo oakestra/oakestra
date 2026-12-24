@@ -4,6 +4,7 @@ import (
 	"go_node_engine/model"
 	"go_node_engine/util/cgroupstat"
 	"go_node_engine/util/taskid"
+	virtrt "go_node_engine/virtualization/internal/runtime"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -19,6 +20,8 @@ type cgroupBases struct {
 }
 
 var defaultCgroupBases = cgroupBases{v1Memory: CGROUPV1_BASE_MEM, v1CPU: CGROUPV1_BASE_CPU, v2: CGROUPV2_BASE_MEM}
+
+var _ virtrt.UsageMonitoring = (*ContainerRuntime)(nil)
 
 // Usage reads what the containers this runtime deployed have used. Unlike
 // ResourceMonitoring it only reads: it asks containerd nothing and removes nothing.

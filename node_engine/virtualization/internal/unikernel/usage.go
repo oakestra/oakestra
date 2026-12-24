@@ -2,14 +2,20 @@ package unikernel
 
 import (
 	"go_node_engine/model"
+	virtrt "go_node_engine/virtualization/internal/runtime"
 	"time"
 
 	"github.com/shirou/gopsutil/process"
 )
 
+var _ virtrt.UsageMonitoring = (*UnikernelRuntime)(nil)
+
 // Usage reads what the unikernels have used, from their qemu processes.
 func (r *UnikernelRuntime) Usage() []model.Usage {
-	r.channelLock.RLock()
+	// removing a unikernel holds the lock for seconds; rather than wait, this reading is left out
+	if !r.channelLock.TryRLock() {
+		return nil
+	}
 	domains := make([]qemuDomain, 0, len(r.qemuDomains))
 	for _, domain := range r.qemuDomains {
 		domains = append(domains, *domain)

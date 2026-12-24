@@ -4,8 +4,11 @@ import (
 	"go_node_engine/model"
 	"go_node_engine/util/cgroupstat"
 	"go_node_engine/util/taskid"
+	virtrt "go_node_engine/virtualization/internal/runtime"
 	"path/filepath"
 )
+
+var _ virtrt.UsageMonitoring = (*Runtime)(nil)
 
 // Usage reads what the instances have used, from their cgroups.
 func (r *Runtime) Usage() []model.Usage {

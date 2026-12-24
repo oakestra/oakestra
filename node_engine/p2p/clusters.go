@@ -151,12 +151,12 @@ func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) 
 			}
 			node.Virtualization = append(node.Virtualization, capacity.Runtimes...)
 			node.CSIDrivers = append(node.CSIDrivers, capacity.CSIDrivers...)
+			node.addUsage(capacity.Usage)
 			node.CpuCores, node.CpuPercent = capacity.Vcpus, capacity.CpuPct
 			node.MemoryMB, node.MemoryPercent = capacity.MemoryMB, capacity.MemoryUsedPct
 			node.FreeMemoryMB = int(capacity.FreeMemMB)
 			node.GpuCores, node.GpuPercent = capacity.Vgpus, capacity.GpuPct
 			node.Hostname, node.Architecture, node.VramMB = capacity.Hostname, capacity.Arch, capacity.VramMB
-			node.addUsage(capacity.Usage)
 
 			cluster.ActiveNodes++
 			cluster.TotalCpuCores += node.CpuCores

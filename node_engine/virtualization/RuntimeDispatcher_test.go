@@ -33,5 +33,7 @@ func TestUsageReadsOnlyStartedRuntimes(t *testing.T) {
 	manager.GetRuntime("first")
 	if got := manager.Usage(); len(got) != 1 || started != 1 {
 		t.Errorf("usage = %v with %d runtimes started; want one reading of one runtime", got, started)
+	} else if got[0].At.IsZero() {
+		t.Error("the reading has no time")
 	}
 }

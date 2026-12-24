@@ -24,23 +24,22 @@ type InstanceUsage struct {
 // usageSampler turns the runtimes' running counts into the figures of the last cycle.
 type usageSampler struct {
 	mu      sync.Mutex
-	at      time.Time
 	last    map[instanceKey]model.Usage
 	figures []InstanceUsage
 }
 
-// add takes the readings made at now on a machine with that many CPUs. What is not read
+// add takes the readings of a cycle on a machine with that many CPUs. What is not read
 // any more is forgotten.
-func (s *usageSampler) add(readings []model.Usage, now time.Time, cpus int) {
+func (s *usageSampler) add(readings []model.Usage, cpus int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	elapsed := now.Sub(s.at)
 	last := make(map[instanceKey]model.Usage, len(readings))
 	s.figures = make([]InstanceUsage, 0, len(readings))
 	for _, reading := range readings {
 		key := instanceKey{reading.Sname, reading.Instance}
 		figure := InstanceUsage{ServiceID: reading.Sname, InstanceNumber: reading.Instance, MemoryBytes: reading.MemoryBytes}
 		before, seen := s.last[key]
+		elapsed := reading.At.Sub(before.At)
 		if seen && before.Incarnation == reading.Incarnation && before.CPUTime != nil && reading.CPUTime != nil &&
 			*reading.CPUTime >= *before.CPUTime && elapsed > 0 && cpus > 0 {
 			percent := 100 * float64(*reading.CPUTime-*before.CPUTime) / float64(elapsed) / float64(cpus)
@@ -49,7 +48,7 @@ func (s *usageSampler) add(readings []model.Usage, now time.Time, cpus int) {
 		last[key] = reading
 		s.figures = append(s.figures, figure)
 	}
-	s.at, s.last = now, last
+	s.last = last
 }
 
 // current returns the figures of the last reading.
@@ -63,7 +62,7 @@ func (s *usageSampler) current() []InstanceUsage {
 func (c *Controller) SampleUsage() {
 	cpus := model.GetNodeInfo().CpuCores
 	for {
-		c.usage.add(c.UsageFn(), time.Now(), cpus)
+		c.usage.add(c.UsageFn(), cpus)
 		time.Sleep(usageEvery)
 	}
 }

@@ -645,8 +645,10 @@ Node fields:
 
 The node reads what its instances use every 5 seconds and answers with the last reading. A figure
 that is not known is left out, so `0` is a measured zero: `cpu_percent` until an instance has been
-read twice, both for an instance whose figures cannot be read (no cgroup where the node looks), for
-an unreachable node and for a node running an older version.
+read twice, any of them for an instance whose figures cannot be read (no cgroup where the node
+looks) or whose runtime is busy starting or removing another instance (running crosvm VMs while one
+is deployed, unikernels while one is removed), for an unreachable node and for a node running an
+older version.
 
 Nodes are ordered by `node_id`. An unreachable node counts towards none of the cluster's totals.
 

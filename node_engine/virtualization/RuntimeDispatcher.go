@@ -3,6 +3,7 @@ package virtualization
 import (
 	"slices"
 	"sync"
+	"time"
 
 	"go_node_engine/model"
 	"go_node_engine/util/iotools"
@@ -71,7 +72,12 @@ func (m *RuntimeManager) Usage() []model.Usage {
 	var usages []model.Usage
 	for _, runtime := range started {
 		if monitoring, ok := runtime.(virtrt.UsageMonitoring); ok {
-			usages = append(usages, monitoring.Usage()...)
+			read := monitoring.Usage()
+			now := time.Now()
+			for i := range read {
+				read[i].At = now
+			}
+			usages = append(usages, read...)
 		}
 	}
 	return usages
