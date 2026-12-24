@@ -36,9 +36,9 @@ type apiCluster struct {
 	// CpuPercent is the mean CPU usage of the answering nodes, weighted by their cores.
 	CpuPercent    float64 `json:"cpu_percent"`
 	TotalCpuCores int     `json:"total_cpu_cores"`
-	// MemoryInMB is the memory still free across the network, as on a root.
+	// MemoryInMB is the memory still available across the network, as on a root.
 	MemoryInMB int `json:"memory_in_mb"`
-	// MemoryPercent is the share of the network's total memory in use.
+	// MemoryPercent is the share of the network's total memory that is not available.
 	MemoryPercent float64 `json:"memory_percent"`
 	TotalGpuCores int     `json:"total_gpu_cores"`
 	GpuPercent    float64 `json:"gpu_percent"`

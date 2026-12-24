@@ -620,8 +620,8 @@ Cluster fields:
 | `active_nodes` | Nodes that answered. |
 | `cpu_percent`, `gpu_percent` | Mean usage over the answering nodes, weighted by their cores. |
 | `total_cpu_cores`, `total_gpu_cores` | Sum over the answering nodes. |
-| `memory_in_mb` | Memory still free across the network. |
-| `memory_percent` | Share of the network's total memory in use. |
+| `memory_in_mb` | Memory still available across the network. |
+| `memory_percent` | Share of the network's total memory that is not available. |
 | `virtualization`, `csi_drivers` | What at least one node offers. |
 | `last_modified_timestamp` | When the answer was put together, in unix seconds. |
 
@@ -636,6 +636,7 @@ Node fields:
 | `status` | `active`; `maintenance` (going down on purpose, its services stay where they are); or `unreachable` (a member of the network that did not answer the gateway). |
 | `self` | `true` for the gateway that answered this request. |
 | `error` | Only for an unreachable node: why. |
+| `memory_mb`, `free_memory_mb`, `memory_percent` | The machine's total memory, the part of it that is available, and the share that is not. A node running an older version reports the memory available to it as `memory_mb`. |
 | `cpu_*`, `memory_*`, `gpu_*`, `virtualization`, `csi_drivers` | Reported by the node itself. Zero or empty for an unreachable node. |
 | `instances` | The service instances the node hosts. Listed for an unreachable node too. |
 | `address_block` | The address block the node takes instance addresses from. Absent until the node has announced it. |

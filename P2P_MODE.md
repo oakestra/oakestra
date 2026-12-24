@@ -607,10 +607,11 @@ from startup. It advertises one registry entry per node:
             \"vcpus\":4,\"memory_mb\":8192,\"vgpus\":0}" }
 ```
 
-Only **static** properties are gossiped: what the node could run if it were empty. Live load never
-enters the registry. Every minute the node compares its capabilities with what it last announced,
-for example after a CSI driver comes up, and re-advertises only if they changed. A departed node's
-`__caps__` entry is removed with the rest of its entries on `NotifyLeave`.
+Only **static** properties are gossiped: what the node could run if it were empty. `memory_mb` is
+the machine's total memory. Live load never enters the registry. Every minute the node compares its
+capabilities with what it last announced, for example after a CSI driver comes up, and re-advertises
+only if they changed. A departed node's `__caps__` entry is removed with the rest of its entries on
+`NotifyLeave`.
 
 `Capabilities.Match` is the static half of the bid check. `evaluateBid`
 ([§8.4](#84-bid-evaluation)) is the live half, run only on sampled members.
@@ -621,7 +622,8 @@ for example after a CSI driver comes up, and re-advertises only if they changed.
 
 - the runtime is in the node's supported technologies;
 - every CSI driver the job's volumes need has been probed successfully on this node;
-- free memory ≥ requested memory (free = total × (1 − used%));
+- free memory ≥ requested memory (free = the memory the system reports as available, less what
+  accepted instances that are still being created asked for);
 - CPU cores ≥ requested vCPUs, and GPU cores ≥ requested vGPUs;
 - the job is not pinned to another node.
 
