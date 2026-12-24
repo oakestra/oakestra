@@ -116,6 +116,12 @@ def update_job_instance(job_id, instance_number, job_data):
     current_time = datetime.now(timezone.utc).isoformat()
     cpu_update = {"value": job_data.get("cpu_percent"), "timestamp": current_time}
     memory_update = {"value": job_data.get("memory_percent"), "timestamp": current_time}
+    # Only the last value, no history. Left untouched if not reported.
+    traffic = {
+        f"instance_list.$.{field}": job_data[field]
+        for field in ("network_in_bytes", "network_out_bytes", "network_since")
+        if job_data.get(field) is not None
+    }
 
     return db.mongo_jobs.find_one_and_update(
         {
@@ -147,6 +153,7 @@ def update_job_instance(job_id, instance_number, job_data):
                 "instance_list.$.host_ip": job_data.get("host_ip"),
                 "instance_list.$.host_port": job_data.get("host_port"),
                 "instance_list.$.last_modified_timestamp": job_data.get("last_modified_timestamp"),
+                **traffic,
             },
         },
     )

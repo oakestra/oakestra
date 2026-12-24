@@ -1,6 +1,16 @@
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
+
+# Traffic of an instance: bytes received and sent, and the unix time in milliseconds
+# since which they are counted. Strings like the other usage values, None is unknown.
+TRAFFIC_FIELDS = ("network_in_bytes", "network_out_bytes", "network_since")
+
+
+def traffic_to_str(value: Any) -> str | None:
+    # Anything else counts as unknown: a refused value would cost the worker's whole report.
+    text = str(value) if isinstance(value, (int, str)) else ""
+    return text if text.isascii() and text.isdigit() else None
 
 
 class JobInstance(BaseModel):
@@ -18,6 +28,9 @@ class JobInstance(BaseModel):
     memory_percent: str | None = None
     disk: str | None = None
     logs: str | None = None
+    network_in_bytes: str | None = None
+    network_out_bytes: str | None = None
+    network_since: str | None = None
 
     host_ip: str | None = None
     host_port: int | None = None
@@ -41,6 +54,20 @@ class JobInstance(BaseModel):
             return None
         return value
 
+    @field_validator(*TRAFFIC_FIELDS, mode="before")
+    @classmethod
+    def normalize_traffic(cls, value: Any) -> Any:
+        return traffic_to_str(value)
+
+    # Unknown traffic is left out of documents and messages instead of being null.
+    @model_serializer(mode="wrap")
+    def omit_unknown_traffic(self, handler):
+        data = handler(self)
+        for field in TRAFFIC_FIELDS:
+            if data.get(field) is None:
+                data.pop(field, None)
+        return data
+
     def require_instance_number(self) -> int:
         if self.instance_number is None:
             raise RuntimeError("Expected instance to have instance_number")
@@ -63,6 +90,9 @@ class JobInstance(BaseModel):
             self.disk = other.disk
         if other.logs is not None:
             self.logs = other.logs
+        for field in TRAFFIC_FIELDS:
+            if getattr(other, field) is not None:
+                setattr(self, field, getattr(other, field))
         if other.host_ip is not None:
             self.host_ip = other.host_ip
         if other.host_port is not None:
@@ -126,6 +156,14 @@ class JobInstanceResources(BaseModel):
     cpu_percent: str | None = None
     memory_percent: str | None = None
     disk: str | None = None
+    network_in_bytes: str | None = None
+    network_out_bytes: str | None = None
+    network_since: str | None = None
+
+    @field_validator(*TRAFFIC_FIELDS, mode="before")
+    @classmethod
+    def normalize_traffic(cls, value: Any) -> Any:
+        return traffic_to_str(value)
 
     @field_validator(
         "job_name",

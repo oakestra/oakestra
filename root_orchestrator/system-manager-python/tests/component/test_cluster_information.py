@@ -69,6 +69,35 @@ def test_report_updates_job_status_and_instance_fields(client, resource_abstract
     assert instance["logs"] == "started ok"
 
 
+def test_report_keeps_the_last_traffic_and_returns_it(
+    client, admin_headers, resource_abstractor, make_cluster
+):
+    cluster = make_cluster()
+    job = resource_abstractor.add_service(
+        job_name="svc", instance_list=[{"instance_number": 0, "cluster_id": cluster.id}]
+    )
+    traffic = {
+        "network_in_bytes": "1200",
+        "network_out_bytes": "0",
+        "network_since": "1700000000000",
+    }
+
+    def report(**fields):
+        instance = {"instance_number": 0, "status": "RUNNING", **fields}
+        entry = {"_id": job["_id"], "status": "RUNNING", "instance_list": [instance]}
+        response = client.post(f"/api/information/{cluster.id}", json={"jobs": [entry]})
+        assert response.status_code == 200
+        service = client.get(f"/api/service/{job['_id']}", headers=admin_headers)
+        assert service.status_code == 200
+        return service.get_json()["instance_list"][0]
+
+    # An older cluster manager sends no traffic: nothing is added.
+    assert not set(traffic) & set(report())
+
+    instance = report(**traffic)
+    assert {name: instance[name] for name in traffic} == traffic
+
+
 def test_report_of_unknown_job_asks_cluster_to_delete_it(
     client, resource_abstractor, outbound, make_cluster
 ):
