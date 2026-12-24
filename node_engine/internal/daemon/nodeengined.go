@@ -219,6 +219,10 @@ func main() {
 			}
 		}()
 
+		// What the hosted services use, for /api/clusters.
+		ctrl.UsageFn = runtimeManager.Usage
+		go ctrl.SampleUsage()
+
 		// Keep node resource stats fresh for bid evaluation (no MQTT reporting).
 		jobs.NodeStatusUpdater(MONITORING_CYCLE, func(model.Node) {})
 

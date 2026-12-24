@@ -1,7 +1,9 @@
 package virtualization
 
 import (
+	"slices"
 	"sync"
+	"time"
 
 	"go_node_engine/model"
 	"go_node_engine/util/iotools"
@@ -17,6 +19,9 @@ import (
 type RuntimeManager struct {
 	info         virtrt.RuntimeInfo
 	initializers map[string]func() virtrt.Runtime
+	// started are the runtimes that have been initialized.
+	startedMu sync.Mutex
+	started   []virtrt.Runtime
 }
 
 func NewRuntimeManager() (*RuntimeManager, error) {
@@ -41,17 +46,41 @@ func NewRuntimeManager() (*RuntimeManager, error) {
 		CacheDirPath:   cacheDirPath,
 	}
 
+	manager := &RuntimeManager{info: info}
 	onceInitializers := make(map[string]func() virtrt.Runtime)
 	for name, initializer := range virtrt.GetInitializers() {
 		onceInitializers[name] = sync.OnceValue(func() virtrt.Runtime {
-			return initializer(info)
+			runtime := initializer(info)
+			manager.startedMu.Lock()
+			defer manager.startedMu.Unlock()
+			manager.started = append(manager.started, runtime)
+			return runtime
 		})
 	}
+	manager.initializers = onceInitializers
 
-	return &RuntimeManager{
-		info:         info,
-		initializers: onceInitializers,
-	}, nil
+	return manager, nil
+}
+
+// Usage reads what the instances of the runtimes in use have used. It starts no runtime:
+// starting one removes the containers it finds.
+func (m *RuntimeManager) Usage() []model.Usage {
+	m.startedMu.Lock()
+	started := slices.Clone(m.started)
+	m.startedMu.Unlock()
+
+	var usages []model.Usage
+	for _, runtime := range started {
+		if monitoring, ok := runtime.(virtrt.UsageMonitoring); ok {
+			read := monitoring.Usage()
+			now := time.Now()
+			for i := range read {
+				read[i].At = now
+			}
+			usages = append(usages, read...)
+		}
+	}
+	return usages
 }
 
 func (m *RuntimeManager) GetRuntime(runtime model.RuntimeType) virtrt.RuntimeInterface {
