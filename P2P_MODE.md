@@ -696,6 +696,17 @@ registry has converged and their next route refresh runs ([§9.4](#94-keeping-ro
   ([§10.6](#106-duplicate-placements-and-partitions)) then keeps one of the two, so that scale-up
   adds one instance, not two.
 
+**A removal needs the host's confirmation.** The node asked to remove an instance it does not host
+asks every member that advertises it, or that the custody records name as its host, to stop it
+(`DELETE /ctrl/services/{job}/{instance}` with `X-Oakestra-Forwarded`), and drops custody only when
+each has confirmed. A `404` confirms: that member has no copy. A host that does not answer, answers
+with an error, or has dropped out of the network (or, when nothing names a host, a member that
+does not say what it holds) leaves custody and the RR ServiceIP as they were;
+the request fails (`502` on the API) and can be repeated. A host that is revoked
+([§5.6](#56-revocation-and-key-rotation)) is not waited for: that is how to remove the services of a
+node that is gone for good. `NodeEngine revoke` works on a member whose roster holds that node, such
+as the one that admitted it.
+
 ---
 
 ## 9. Addressing and the data plane
@@ -1050,7 +1061,7 @@ root orchestrator; the only difference is that the first instance starts at crea
 | `NodeEngine members` | Authenticated members of the network |
 | `NodeEngine members capacity [node] [--runtime --memory --vcpus --vgpus --csi] [--json]` | Every member's schedulable capacity, and whether it would bid on the described job (with reasons) |
 | `NodeEngine deploy sla.json [--local]` | Schedule across the network, or pin to this node |
-| `NodeEngine undeploy <job> [instance]` | Stop and deregister one instance (default 0). Forwarded to the host if it is remote, and its custody is dropped everywhere. Removing the last instance deletes the service. |
+| `NodeEngine undeploy <job> [instance]` | Stop and deregister one instance (default 0). Forwarded to the host if it is remote; its custody is dropped everywhere once the host has confirmed, else the command fails and can be repeated. Removing the last instance deletes the service. |
 | `NodeEngine scale <job> <replicas>` | Set how many instances of a deployed service run. 0 deletes it. |
 | `NodeEngine services ls` | All services network-wide, read from the local registry replica, plus PENDING jobs |
 | `NodeEngine services logs <job> [instance] [--tail N]` | Logs, proxied to the hosting node if needed. Logs are never gossiped. |
@@ -1151,7 +1162,7 @@ records, which is the only record of the addon there is.
 | Endpoint | Caller | Purpose |
 |---|---|---|
 | `POST /ctrl/deploy` | CLI | Expand and schedule an SLA (coordinator role) |
-| `GET /ctrl/details` | Any member answering an API listing | What this node's custody records say about each service: SLA entry, creator, address, parked instances |
+| `GET /ctrl/details` | Any member answering an API listing | What this node's custody records say about each service: SLA entry, creator, address, parked instances, and on which node each instance was last placed |
 | `POST /ctrl/bid` | Coordinator's placement probe | Evaluate a `BidRequest` against live free resources |
 | `POST /ctrl/assign` | Peer coordinator | Host the job (TOCTOU, IP alloc, deploy, persist, advertise) |
 | `POST /ctrl/custody` | Peer | Store a custody record |
@@ -1165,7 +1176,7 @@ records, which is the only record of the addon there is.
 | `POST /ctrl/revoke` | CLI | Revoke a member and rotate keys |
 | `POST /ctrl/rotate` | Revoking peer | Apply a new PSK and roster |
 | `GET /ctrl/services` | CLI | Network-wide service view |
-| `DELETE /ctrl/services/{job}/{instance}` | CLI / peer | Undeploy (forwarded to host if remote) |
+| `DELETE /ctrl/services/{job}/{instance}` | CLI / peer | Undeploy (forwarded to host if remote; `502` when a host did not confirm). With `X-Oakestra-Forwarded`, from the member removing the instance: stop this node's copy only, keep custody, `404` when there is none ([§8.6](#86-scaling-a-service)) |
 | `GET /ctrl/logs?job=&instance=&tail=` | CLI / peer | Logs, proxied once to the host |
 | `GET /ctrl/capacity[?network=1&runtime=&memory=&vcpus=&vgpus=&csi=]` | CLI / peer | Local or network capacity sweep, optional hypothetical bid |
 | `/api/*` | oak CLI | Root-compatible subset ([§11](#11-using-the-oak-cli)) |
