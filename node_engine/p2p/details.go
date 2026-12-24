@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -32,6 +33,15 @@ type serviceDetail struct {
 	Pending       []int  `json:"pending,omitempty"`
 	PendingDetail string `json:"pending_detail,omitempty"`
 	PendingGen    int    `json:"pending_generation,omitempty"`
+	// Placements says where each instance was last placed, by instance number. A node
+	// running an earlier version does not send it.
+	Placements map[int]placement `json:"placements,omitempty"`
+}
+
+// placement is the host one custody record names for its instance.
+type placement struct {
+	Host       string `json:"host,omitempty"` // "" while pending
+	Generation int    `json:"generation,omitempty"`
 }
 
 const (
@@ -91,6 +101,20 @@ func (d serviceDetail) merge(o serviceDetail) serviceDetail {
 	if o.PendingDetail != "" && (d.PendingDetail == "" || newer) {
 		d.PendingDetail, d.PendingGen = o.PendingDetail, o.PendingGen
 	}
+	// custody records can lag behind: the placement with the higher generation counts
+	if len(o.Placements) > 0 {
+		placements := maps.Clone(d.Placements)
+		if placements == nil {
+			placements = map[int]placement{}
+		}
+		for instance, p := range o.Placements {
+			known, ok := placements[instance]
+			if !ok || p.Generation > known.Generation || (p.Generation == known.Generation && p.Host > known.Host) {
+				placements[instance] = p
+			}
+		}
+		d.Placements = placements
+	}
 	return d
 }
 
@@ -102,6 +126,7 @@ func localDetails() map[string]serviceDetail {
 			JobName: rec.Job.JobName, Spec: rec.Job.Spec, AppDesc: rec.Job.AppDesc,
 			CreatedAt: rec.Job.CreatedAt, CreatedBy: rec.Job.CreatedBy,
 			RRIP: rec.Job.RRIP, RREpoch: rec.Job.RREpoch, Addon: rec.Job.Addon,
+			Placements: map[int]placement{rec.Job.Service.Instance: {rec.HostUUID, rec.Generation}},
 		}
 		if rec.Pending {
 			d.Pending = []int{rec.Job.Service.Instance}

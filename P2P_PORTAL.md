@@ -383,7 +383,7 @@ Identifiers are names, not database ids:
 | `GET /api/applications` | Lists the applications that have at least one service. | Array of application |
 | `GET /api/application/{appID}` | One application. | Application, or `404` |
 | `POST /api/application` | Creates the services in an SLA document ([§6.5](#65-the-sla-document)). It answers as soon as a node accepted each service, before the instances run. A service that exists already is left as it is and still listed in the answer, so a request that was cut off can be sent again. | Array of the applications that were created or extended |
-| `DELETE /api/application/{appID}` | Removes every service of the application. | `{"message": …}`, or `404` |
+| `DELETE /api/application/{appID}` | Removes every service of the application. | `{"message": …}`, or `404`, or `502` when a host did not confirm |
 
 Application:
 
@@ -408,7 +408,7 @@ created.
 | `GET /api/services/{appID}` | Lists the services of one application. | Array of service |
 | `GET /api/service/{serviceID}` | One service. | Service, or `404` |
 | `POST /api/service` | Same as `POST /api/application`: the body is an SLA document. | Array of application |
-| `DELETE /api/service/{serviceID}` | Removes the service with all its instances. | `{"message": …}`, or `404` |
+| `DELETE /api/service/{serviceID}` | Removes the service with all its instances. | `{"message": …}`, or `404`, or `502` when a host did not confirm |
 
 Service:
 
@@ -495,7 +495,7 @@ The network keeps what a service was deployed with, so a portal does not have to
 | Method and path | Does | Answers |
 |---|---|---|
 | `POST /api/service/{serviceID}/instance` | Adds one instance. | The placement result, or `404` with the reason as text |
-| `DELETE /api/service/{serviceID}/instance/{n}` | Removes instance `n`. Removing the last one deletes the service. | Empty, status `200` |
+| `DELETE /api/service/{serviceID}/instance/{n}` | Removes instance `n`. Removing the last one deletes the service. | Empty, status `200`, or `502` when the host did not confirm |
 | `GET /api/service/{serviceID}/instance/{n}/logs` | The end of the instance's log. `tail=<lines>` in `query` sets how much (default 100). | Plain text, relayed as a JSON string |
 
 Placement result:
@@ -520,7 +520,7 @@ from the addon's side.
 | `GET /api/v1/addons` | Lists installed addons. | Array of addon |
 | `GET /api/v1/addons/{name}` | One addon. | Addon, or `404` |
 | `POST /api/v1/addons` | Installs the addon whose definition is the body. Needs `Admin`. | `201` with the addon; `400` with the reason as text; `409` if it is installed |
-| `DELETE /api/v1/addons/{name}` | Removes the addon's services. Needs `Admin`. | `{"message": …}`, or `404` |
+| `DELETE /api/v1/addons/{name}` | Removes the addon's services. Needs `Admin`. | `{"message": …}`, or `404`, or `502` when a host did not confirm |
 | `GET /api/v1/ui-addons` | The addons whose UI can be loaded now. | Array of `{"name", "version", "sdk"}` |
 | any method, `/addon-assets/{name}/{path}` | The addon's UI files, and its backend under `…/api/`. | See [§4.7](#47-addon-requests) |
 
