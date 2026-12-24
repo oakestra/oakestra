@@ -1,6 +1,10 @@
 package model
 
-import "errors"
+import (
+	"errors"
+	"go_node_engine/util/netusage"
+	"strconv"
+)
 
 // VolumeRequest describes a CSI volume that must be mounted for this service.
 type VolumeRequest struct {
@@ -79,6 +83,21 @@ type Resources struct {
 	Runtime  string `json:"virtualization"`
 	Instance int    `json:"instance"`
 	Status   string `json:"status"`
+	// Traffic over the overlay network since NetworkSince (unix milliseconds): bytes the
+	// instance received and sent. Left out if unknown.
+	NetworkInBytes  string `json:"network_in_bytes,omitempty"`
+	NetworkOutBytes string `json:"network_out_bytes,omitempty"`
+	NetworkSince    string `json:"network_since,omitempty"`
+}
+
+// SetTraffic fills in the traffic as netusage reports it. On an error it stays unknown.
+func (r *Resources) SetTraffic(traffic netusage.Traffic, err error) {
+	if err != nil {
+		return
+	}
+	r.NetworkInBytes = strconv.FormatUint(traffic.In, 10)
+	r.NetworkOutBytes = strconv.FormatUint(traffic.Out, 10)
+	r.NetworkSince = strconv.FormatInt(traffic.Since, 10)
 }
 
 // ServiceStatus is the struct that describes the service status

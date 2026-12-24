@@ -10,6 +10,7 @@ import (
 	"go_node_engine/model"
 	"go_node_engine/model/gpu"
 	"go_node_engine/requests"
+	"go_node_engine/util/netusage"
 	"go_node_engine/util/taskid"
 	"go_node_engine/virtualization/internal/logutils"
 	virtrt "go_node_engine/virtualization/internal/runtime"
@@ -658,7 +659,7 @@ func (r *ContainerRuntime) ResourceMonitoring(every time.Duration, notifyHandler
 				logger.ErrorLogger("Unable to fetch task disk usage: %v", err)
 			}
 
-			resourceList = append(resourceList, model.Resources{
+			resources := model.Resources{
 				Cpu:      fmt.Sprintf("%f", cpuUsage),
 				Memory:   fmt.Sprintf("%f", memUsage),
 				Disk:     fmt.Sprintf("%d", usage.Size),
@@ -667,7 +668,9 @@ func (r *ContainerRuntime) ResourceMonitoring(every time.Duration, notifyHandler
 				Logs:     logutils.GetLogs(taskId),
 				Instance: taskid.ExtractInstanceNumber(taskId),
 				Status:   r.taskStatus(task),
-			})
+			}
+			resources.SetTraffic(netusage.OfProcess(int(task.Pid())))
+			resourceList = append(resourceList, resources)
 		}
 		resourceList = append(resourceList, model.InstantiatingResources(model.CONTAINER_RUNTIME)...)
 		//NOTIFY WITH THE CURRENT CONTAINERS STATUS

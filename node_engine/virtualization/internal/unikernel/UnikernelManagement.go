@@ -8,6 +8,7 @@ import (
 	"go_node_engine/logger"
 	"go_node_engine/model"
 	"go_node_engine/requests"
+	"go_node_engine/util/netusage"
 	"go_node_engine/util/taskid"
 	"go_node_engine/virtualization/internal/logutils"
 	"go_node_engine/virtualization/internal/networkutils"
@@ -584,7 +585,7 @@ func (r *UnikernelRuntime) ResourceMonitoring(every time.Duration, notifyHandler
 				logger.ErrorLogger("Unable to fetch task info: %v", err)
 				continue
 			}
-			resourceList = append(resourceList, model.Resources{
+			resources := model.Resources{
 				Cpu:      fmt.Sprintf("%f", sysInfo.CPU),
 				Memory:   fmt.Sprintf("%f", sysInfo.Memory),
 				Disk:     fmt.Sprintf("%d", 0),
@@ -593,8 +594,9 @@ func (r *UnikernelRuntime) ResourceMonitoring(every time.Duration, notifyHandler
 				Runtime:  string(model.UNIKERNEL_RUNTIME),
 				Instance: domain.Instance,
 				Status:   model.SERVICE_RUNNING,
-			})
-
+			}
+			resources.SetTraffic(netusage.OfProcess(domain.qemuProcess.Pid))
+			resourceList = append(resourceList, resources)
 		}
 		resourceList = append(resourceList, model.InstantiatingResources(model.UNIKERNEL_RUNTIME)...)
 		notifyHandler(resourceList)
