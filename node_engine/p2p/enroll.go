@@ -243,6 +243,7 @@ func Genesis(nodeUUID string, globalRange string) (Creds, error) {
 	if err := SaveCreds(creds); err != nil {
 		return Creds{}, err
 	}
+	removeKnownMembers()
 	logger.InfoLogger("p2p genesis: new network created (node %s rostered)", nodeUUID)
 	return creds, nil
 }
@@ -477,6 +478,7 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 	if err := SaveCreds(creds); err != nil {
 		return Creds{}, err
 	}
+	removeKnownMembers() // those of a network this node was in before
 	logger.InfoLogger("p2p: enrolled via %s 🟢 (%d member(s) in roster)", pending.Join, len(creds.Roster))
 	return creds, nil
 }

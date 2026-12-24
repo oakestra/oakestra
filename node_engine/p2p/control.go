@@ -80,6 +80,9 @@ type Controller struct {
 	details detailsCache
 	// sockets are the API sockets of the addons this node hosts; see addons.go.
 	sockets addonSockets
+
+	// known are the members seen so far, also those that are not here now
+	known knownMembers
 }
 
 // instanceStatus is the status of a hosted instance and the runtime's explanation of it.
@@ -160,6 +163,8 @@ func (c *Controller) Serve() error {
 	router.HandleFunc("/ctrl/maintenance-mark", c.maintenanceMarkHandler).Methods("POST")
 	router.HandleFunc("/ctrl/revoke", c.revokeHandler).Methods("POST")
 	router.HandleFunc("/ctrl/rotate", c.rotateHandler).Methods("POST")
+	router.HandleFunc("/ctrl/forget", c.forgetHandler).Methods("POST")
+	router.HandleFunc("/ctrl/leave", c.leaveHandler).Methods("POST")
 	router.HandleFunc("/ctrl/services", c.servicesHandler).Methods("GET")
 	router.HandleFunc("/ctrl/services/{job}/{instance}", c.undeployHandler).Methods("DELETE")
 	router.HandleFunc("/ctrl/logs", c.logsHandler).Methods("GET")
@@ -799,6 +804,7 @@ func (c *Controller) custodyDeleteHandler(w http.ResponseWriter, r *http.Request
 	vars := mux.Vars(r)
 	instance, _ := strconv.Atoi(vars["instance"])
 	DeleteCustody(vars["job"], instance)
+	c.known.dropInstance(vars["job"], instance)
 	if rrIP := r.URL.Query().Get("free_rr"); rrIP != "" {
 		c.ipam.Free(appOf(vars["job"]), rrIP)
 	}
@@ -870,7 +876,9 @@ func (c *Controller) nodeLeaveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-	go c.handleNodeLeave(evt.NodeUUID)
+	go c.handleNodeLeave(evt.NodeUUID) // failover does not wait for the bookkeeping
+	// nor does the NetManager, which holds the membership lock until it is answered
+	go c.memberDeparted(evt.NodeUUID, evt.Lost)
 }
 
 func (c *Controller) handleNodeLeave(deadUUID string) {
@@ -1016,7 +1024,21 @@ func (c *Controller) revokeHandler(w http.ResponseWriter, r *http.Request) {
 // keys — rotating them is what actually locks it out.
 func (c *Controller) RevokeAndRotate(revokedUUID string) error {
 	if err := Revoke(revokedUUID); err != nil {
-		return err
+		// Only the member that admitted a node, and those that joined after it, have it
+		// in their roster. Any member that knows the node can revoke it.
+		member, known := c.known.get(revokedUUID)
+		if !known {
+			return err
+		}
+		if _, err := UpdateCreds(func(creds *Creds) error {
+			if creds.Revoked == nil {
+				creds.Revoked = map[string]string{}
+			}
+			creds.Revoked[revokedUUID] = c.ownFingerprint(member)
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 	creds, ok := LoadCreds()
 	if !ok {
@@ -1104,7 +1126,7 @@ var (
 )
 
 func (c *Controller) applyRotation(req rotateRequest) error {
-	_, err := UpdateCreds(func(creds *Creds) error {
+	updated, err := UpdateCreds(func(creds *Creds) error {
 		creds.GossipKey = req.GossipKey
 		if req.Roster != nil {
 			creds.Roster = req.Roster
@@ -1115,9 +1137,10 @@ func (c *Controller) applyRotation(req rotateRequest) error {
 			}
 			creds.Revoked[uuid] = fp
 		}
-		// a member enrolled again since it was revoked is a member
+		// a member enrolled again since it was revoked is a member; one revoked without
+		// a certificate is, once the rotation's roster holds it
 		for uuid, fp := range creds.Roster {
-			if creds.Revoked[uuid] == fp {
+			if was, revoked := creds.Revoked[uuid]; revoked && (was == fp || was == "" && req.Roster[uuid] != "") {
 				delete(creds.Revoked, uuid)
 			}
 		}
@@ -1129,6 +1152,7 @@ func (c *Controller) applyRotation(req rotateRequest) error {
 	if err != nil {
 		return err
 	}
+	c.known.dropRevoked(updated.Revoked)
 	// The stored seeds may hold the revoked node's address: keep only the members that
 	// are live and still trusted.
 	if len(req.Revoked) > 0 {
@@ -1166,6 +1190,7 @@ func (c *Controller) nodeJoinHandler(w http.ResponseWriter, r *http.Request) {
 		c.rememberMemberSeeds()
 		c.retryPending()
 		c.reReplicateCustody()
+		c.refreshKnownMembers()
 	}()
 }
 
@@ -1182,6 +1207,7 @@ func (c *Controller) seedRefreshLoop() {
 	defer t.Stop()
 	for {
 		c.rememberMemberSeeds()
+		c.refreshKnownMembers()
 		<-t.C
 	}
 }
@@ -1427,6 +1453,7 @@ func hostsInstance(e RegistryEntry, instance int) bool {
 // released: the address belongs to the service, not to an instance or a node.
 func (c *Controller) forget(job string, instance int, rrIP string) {
 	DeleteCustody(job, instance)
+	c.known.dropInstance(job, instance)
 	freeRR := ""
 	if rrIP != "" && len(c.instancesOf(job)) == 0 {
 		freeRR = rrIP

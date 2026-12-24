@@ -635,7 +635,7 @@ NodeEngine members 2>/dev/null
 
 # P2P credentials/state locations
 ls /etc/oakestra/p2p/ 2>/dev/null          # creds.json, node.crt/key, tokens.json
-ls /var/lib/oakestra/ 2>/dev/null          # deployments.json, custodian/, ipam.json
+ls /var/lib/oakestra/ 2>/dev/null          # deployments.json, custodian/, ipam.json, known-members.json
 ```
 
 Common p2p failures: wrong/expired join token (enrollment log line "rejected join"),

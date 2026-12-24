@@ -630,10 +630,11 @@ Node fields:
 | Field | Meaning |
 |---|---|
 | `node_id` | The node's UUID. It is the value a `direct` constraint's `node` takes to pin a service to this node. |
-| `hostname`, `architecture` | Reported by the node itself. `""` for an unreachable node or one running a version that does not report them. Host names need not be unique. |
+| `hostname`, `architecture` | Reported by the node itself. `""` for a node running a version that does not report them, and for an unreachable node unless it is not in the network and reported them to this gateway before. Host names need not be unique. |
 | `vram_mb` | The node's GPU memory in total. `0` without GPUs, and for GPUs that share the host's memory. |
 | `address` | The node's IP address inside the network. |
-| `status` | `active`; `maintenance` (going down on purpose, its services stay where they are); or `unreachable` (a member of the network that did not answer the gateway). |
+| `status` | `active`; `maintenance` (going down on purpose, its services stay where they are); or `unreachable` (a member that did not answer the gateway, or a node that was a member and is not in the network now, for example because it is switched off). |
+| `last_seen` | Optional. Only for a node that is not in the network now: when the gateway last saw it, in unix seconds, accurate to an hour. |
 | `self` | `true` for the gateway that answered this request. |
 | `error` | Only for an unreachable node: why. |
 | `cpu_*`, `memory_*`, `gpu_*`, `virtualization`, `csi_drivers` | Reported by the node itself. Zero or empty for an unreachable node. |
@@ -641,6 +642,20 @@ Node fields:
 | `address_block` | The address block the node takes instance addresses from. Absent until the node has announced it. |
 
 Nodes are ordered by `node_id`. An unreachable node counts towards none of the cluster's totals.
+
+Every node keeps a list of the members it has seen (at most 1,000, the longest absent are dropped
+first), and lists those that are gone as unreachable, with their figures at zero. Their `instances`
+are what they hosted when last seen, without those that run or wait elsewhere by now, each with the
+status it had then (a switched-off node's instances can read `RUNNING`). Their `hostname` and
+`architecture` are those the node last reported to this gateway; a node that never answered such a
+request is listed without them. A node stays listed until it is revoked, or leaves on purpose
+(`NodeEngine leave`, `NodeEngine mode cluster`, or joining another network).
+
+Known limits: the lists are not shared, so a gateway that joined while a node was away does not list
+it; a member that did not receive the word that a node was leaving lists it until the node is
+revoked; a node installed anew has a new id, and its old entry stays until it is revoked; a hostile
+member can fill a list with invented names (up to the bound); and a node revoked on a member whose
+roster is shorter leaves every member with that shorter roster.
 
 Answering this request makes the gateway ask every node for its current figures, over the local
 network. Do not request it more often than a user needs; every 30 seconds is plenty.

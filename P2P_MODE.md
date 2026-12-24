@@ -156,6 +156,7 @@ All of `50103–50106` must be reachable between peers. mDNS (UDP 5353 multicast
 | `/etc/oakestra/p2p/tokens.json` | Join tokens this node minted. Stores **hashes only**, with expiry and used flag. |
 | `/var/lib/oakestra/deployments.json` | What this node hosts: service, RR IP, instance IP, generation, desired state. Used for reboot recovery. |
 | `/var/lib/oakestra/ipam.json` | IPs allocated from this node's `/24`. |
+| `/var/lib/oakestra/known-members.json` | The members this node has seen, with what they hosted, to list those that are switched off. Not used for placement, custody or the gateway choice. |
 | `/var/lib/oakestra/custodian/<job>.json` | Custody records: SLA copies for jobs this node is a custodian of, including PENDING jobs. |
 
 (`/var/lib/oakestra` honours `XDG_STATE_HOME`.)
@@ -375,6 +376,13 @@ once the 60 s have passed, tunnel traffic. Its certificate stops being accepted 
 plane at once, including on a resumed TLS session, even though its `__roster__` announcement
 stays in the registry until memberlist declares it dead (see [§10.2](#102-host-failure--failover)).
 Enrolling the node again with a new token makes it a member again.
+
+A node that is switched off stays listed in `GET /api/clusters` as `unreachable`, from the list
+of known members each node keeps, until it is revoked. Any member that knows it can revoke it,
+also one whose roster does not hold it. A node that leaves on purpose (`NodeEngine leave`,
+`NodeEngine mode cluster`, or joining another network) tells the members to forget it
+(`/ctrl/forget`, accepted only over a connection with that node's own certificate). This is best
+effort.
 
 If the daemon is down, the CLI falls back to removing the node from the local roster only. A
 member the rotation never reached cannot decrypt gossip any more and has to re-enroll.
@@ -1056,6 +1064,7 @@ root orchestrator; the only difference is that the first instance starts at crea
 | `NodeEngine services logs <job> [instance] [--tail N]` | Logs, proxied to the hosting node if needed. Logs are never gossiped. |
 | `NodeEngine services inspect <job>` | Registry view of one service: host, IPs, status, generation |
 | `NodeEngine drain [--maintenance <dur>]` | Undeploy everything local, or announce a maintenance window |
+| `NodeEngine leave` | Tell the members that this node is leaving, so that they do not list it as unreachable; also before uninstalling. Stops nothing and says how many members were told: stop the node within 5 minutes, or it is kept track of again. Fails outside p2p mode, when the engine does not answer and when no member could be told |
 | `NodeEngine revoke <node-uuid>` | Evict a member and rotate network keys |
 | `NodeEngine addons install <definition.json>` / `addons ls` / `addons rm <name>` | Install, list and remove addons ([§12.5](#125-addons)). |
 | `NodeEngine portal link <url> --installation <id> --code <code> [--cert sha256:…]` | Link the network to a portal its users manage it through ([§12.4](#124-linking-a-portal)). At first start the same is done with `--portal`, `--installation`, `--portal-code` and `--portal-cert`. |
@@ -1162,6 +1171,8 @@ records, which is the only record of the addon there is.
 | `POST /ctrl/nodejoin` | Local NetManager | PENDING retry + custody re-replication |
 | `POST /ctrl/maintenance` | CLI | Announce own maintenance window to all peers |
 | `POST /ctrl/maintenance-mark` | Peer | Record a peer's maintenance window |
+| `POST /ctrl/leave` | CLI | Tell the members that this node is leaving; answers `{told, members}` |
+| `POST /ctrl/forget` | Leaving peer | Drop it from the list of known members |
 | `POST /ctrl/revoke` | CLI | Revoke a member and rotate keys |
 | `POST /ctrl/rotate` | Revoking peer | Apply a new PSK and roster |
 | `GET /ctrl/services` | CLI | Network-wide service view |
