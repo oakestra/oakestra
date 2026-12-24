@@ -11,7 +11,8 @@ import (
 	"time"
 )
 
-func usageReading(incarnation uint64, cpu time.Duration, memory uint64) model.Usage {
+func usageReading(incarnation uint64, cpu time.Duration) model.Usage {
+	memory := uint64(100)
 	return model.Usage{Sname: "app.ns.web.ns", Incarnation: incarnation, CPUTime: &cpu, MemoryBytes: &memory}
 }
 
@@ -41,13 +42,13 @@ func TestUsageSampler(t *testing.T) {
 		got  string
 		want string
 	}{
-		{"one reading says nothing about the CPU", read(0, usageReading(1, time.Second, 100)), memory},
-		{"2 CPU seconds in 5 s on 4 CPUs", read(5*time.Second, usageReading(1, 3*time.Second, 100)), withCPU("10")},
-		{"an idle instance uses 0", read(10*time.Second, usageReading(1, 3*time.Second, 100)), withCPU("0")},
-		{"another run counts from zero", read(15*time.Second, usageReading(2, 9*time.Second, 100)), memory},
-		{"a count that went back", read(20*time.Second, usageReading(2, time.Second, 100)), memory},
+		{"one reading says nothing about the CPU", read(0, usageReading(1, time.Second)), memory},
+		{"2 CPU seconds in 5 s on 4 CPUs", read(5*time.Second, usageReading(1, 3*time.Second)), withCPU("10")},
+		{"an idle instance uses 0", read(10*time.Second, usageReading(1, 3*time.Second)), withCPU("0")},
+		{"another run counts from zero", read(15*time.Second, usageReading(2, 9*time.Second)), memory},
+		{"a count that went back", read(20*time.Second, usageReading(2, time.Second)), memory},
 		{"no instance left", read(25 * time.Second), `[]`},
-		{"an instance that was gone is new", read(30*time.Second, usageReading(2, 2*time.Second, 100)), memory},
+		{"an instance that was gone is new", read(30*time.Second, usageReading(2, 2*time.Second)), memory},
 	} {
 		if step.got != step.want {
 			t.Errorf("%s: %s; want %s", step.name, step.got, step.want)
