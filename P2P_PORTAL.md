@@ -641,7 +641,7 @@ Node fields:
 | `cpu_*`, `memory_*`, `gpu_*`, `virtualization`, `csi_drivers` | Reported by the node itself. Zero or empty for an unreachable node. |
 | `instances` | The service instances the node hosts. Listed for an unreachable node too. |
 | `instances[].cpu_percent` | Share of the node's whole CPU time (all cores busy = 100) the instance used between the node's last two readings. |
-| `instances[].network_in_bytes`, `instances[].network_out_bytes` | What the instance received and sent over the overlay network, in bytes of Ethernet frames (headers and traffic between services of the same node included). Totals that only grow. |
+| `instances[].network_in_bytes`, `instances[].network_out_bytes` | What the instance received and sent over the overlay network, in bytes as Linux counts them on its interface (traffic between services of the same node included; when packets are handed over combined, their headers count once). Totals that only grow. |
 | `instances[].network_since` | Unix milliseconds. Another value than before means the totals started again from zero, for example because the instance was recreated. |
 | `instances[].memory_bytes` | Memory of the instance, in bytes: what the kernel accounts to its cgroup, page cache included; for a unikernel the resident memory of its process. |
 | `address_block` | The address block the node takes instance addresses from. Absent until the node has announced it. |

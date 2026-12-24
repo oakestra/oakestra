@@ -16,10 +16,12 @@ import (
 
 // Traffic is what a network namespace has received and sent since it was set up.
 type Traffic struct {
-	// In is what the instance received and Out what it sent, in bytes of Ethernet frames.
+	// In is what the instance received and Out what it sent, in bytes as Linux
+	// counts them on the interface.
 	In, Out uint64
 	// Since is when the process started, in unix milliseconds. Another value means that
-	// the totals started again from zero.
+	// the totals started again from zero. It does not change if the interface is made anew
+	// while the process runs, which NetManager does not do.
 	Since int64
 }
 
