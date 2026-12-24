@@ -763,24 +763,26 @@ func (r *ContainerRuntime) removeContainer(container ctd.Container) error {
 }
 
 func (r *ContainerRuntime) getContainerMemoryUsage(containerID string, pid int) (float64, error) {
+	return containerMemoryUsage(containerID, pid, CGROUPV1_BASE_MEM, CGROUPV2_BASE_MEM)
+}
+
+// containerMemoryUsage returns the memory a container uses, in bytes: from its cgroup
+// below baseV2 or baseV1, or else from its process.
+func containerMemoryUsage(containerID string, pid int, baseV1, baseV2 string) (float64, error) {
+	if usage, err := cgroupV2MemoryUsage(containerID, baseV2); err == nil {
+		return float64(usage), nil
+	}
 	//trying fetching memory using CGROUP_V1 path
-	mem, err := docker.CgroupMem(containerID, CGROUPV1_BASE_MEM)
+	mem, err := docker.CgroupMem(containerID, baseV1)
 	if err != nil {
-		//trying fetching memory using CGROUP_V2 path
-		mem, err = docker.CgroupMem(containerID, CGROUPV2_BASE_MEM)
+		//unable to get memory usage from CGROUPS, likely disabled. Defaulting to PID memory consumption
+		sysInfo, err := pidusage.GetStat(pid)
 		if err != nil {
-			//unable to get memory usage from CGROUPS, likely disabled. Defaulting to PID memory consumption
-			sysInfo, err := pidusage.GetStat(pid)
-			if err != nil {
-				return 0, err
-			}
-			return sysInfo.Memory, nil
+			return 0, err
 		}
+		return sysInfo.Memory, nil
 	}
-	if model.GetNodeInfo().MemoryMB == 0 {
-		return 100, nil
-	}
-	return float64(mem.MemUsageInBytes) / float64(model.GetNodeInfo().MemoryMB*1024*1024), nil
+	return float64(mem.MemUsageInBytes), nil
 }
 
 func withCustomResolvConf(src string) func(context.Context, oci.Client, *containers.Container, *oci.Spec) error {
