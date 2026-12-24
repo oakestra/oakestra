@@ -932,6 +932,9 @@ daemon start:
      The node removes the record and frees the IP.
    - **If none exists, reclaim.** It redeploys from the store with the **same** IPs and generation, then
      re-advertises.
+3. A one-shot job that had finished is not run again: its record says so (`completed`), and the node
+   only advertises it as `COMPLETED`, with what the runtime said, until it is removed. A job that
+   had not finished, or had failed, is started again like any other instance.
 
 Each node reconciles before reclaiming, so a returning host can never create a duplicate of a job
 that was already moved.

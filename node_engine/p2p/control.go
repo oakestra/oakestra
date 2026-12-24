@@ -769,6 +769,12 @@ func (c *Controller) ReportStatus(svc model.Service) {
 			if status == StatusRunning {
 				detail = ""
 			}
+			if status == StatusCompleted {
+				// kept, so that a restart of this node does not run the job again
+				if err := store.MarkCompleted(rec.Service.Sname, rec.Service.Instance, detail); err != nil {
+					logger.ErrorLogger("p2p: could not record that %s.%d finished: %v", rec.JobName, rec.Service.Instance, err)
+				}
+			}
 			c.setStatus(rec.JobName, rec.Service.Instance, status, detail)
 			c.advertiseJob(rec.JobName)
 			return
@@ -1288,6 +1294,12 @@ func (c *Controller) ReconcileP2P() {
 			logger.InfoLogger("p2p reconcile: %s was re-placed while we were down — yielding", rec.JobName)
 			_ = store.Remove(rec.Service.Sname, rec.Service.Instance)
 			c.ipam.Free(appOf(rec.JobName), rec.InstanceIP)
+			continue
+		}
+		if rec.Completed {
+			// a finished job is listed as before, not run again
+			c.setStatus(rec.JobName, rec.Service.Instance, StatusCompleted, rec.StatusDetail)
+			c.advertiseJob(rec.JobName)
 			continue
 		}
 		// Reclaim: restart from the store with the SAME IPs and generation, re-advertise.

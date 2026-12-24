@@ -33,6 +33,10 @@ type Record struct {
 	// its RR address was replaced; both decide who keeps a contested address.
 	CreatedAt int64 `json:"created_at,omitempty"`
 	RREpoch   int   `json:"rr_epoch,omitempty"`
+	// Completed marks a one-shot job that finished: it stays listed until it is
+	// removed, but is not started again. StatusDetail is what the runtime said.
+	Completed    bool   `json:"completed,omitempty"`
+	StatusDetail string `json:"status_detail,omitempty"`
 }
 
 var mu sync.Mutex
@@ -122,6 +126,23 @@ func Upsert(r Record) error {
 		records = append(records, r)
 	}
 	return saveLocked(records)
+}
+
+// MarkCompleted records that an instance finished. No-op if it has no record.
+func MarkCompleted(serviceName string, instance int, detail string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	records, err := loadLocked()
+	if err != nil {
+		return err
+	}
+	for i := range records {
+		if records[i].Service.Sname == serviceName && records[i].Service.Instance == instance {
+			records[i].Completed, records[i].StatusDetail = true, detail
+			return saveLocked(records)
+		}
+	}
+	return nil
 }
 
 // Remove deletes the record for (service name, instance number). No-op if absent.
