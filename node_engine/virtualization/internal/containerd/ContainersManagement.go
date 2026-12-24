@@ -78,9 +78,15 @@ const CLEANUP_TIMEOUT = 5 * time.Second
 
 const TASK_ID_LABEL = "io.oakestra.taskid"
 
+// containerdSocket is a variable so that tests can point it elsewhere.
+var containerdSocket = "/run/containerd/containerd.sock"
+
+// startupCleanup removes what an earlier run of the engine left behind.
+var startupCleanup sync.Once
+
 // GetContainerdRuntime returns the container runtime client
 func newContainerdRuntime(_ virtrt.RuntimeInfo) virtrt.Runtime {
-	client, err := ctd.New("/run/containerd/containerd.sock")
+	client, err := ctd.New(containerdSocket)
 	if err != nil {
 		logger.ErrorLogger("Unable to start the container engine: %v\n", err)
 		return &ContainerRuntime{}
@@ -93,7 +99,10 @@ func newContainerdRuntime(_ virtrt.RuntimeInfo) virtrt.Runtime {
 	runtime.killQueue = make(map[string]*chan bool)
 	runtime.mountedVolumes = make(map[string][]csi.MountedVolume)
 	runtime.ctx = namespaces.WithNamespace(context.Background(), NAMESPACE)
-	runtime.forceContainerCleanup()
+	// Every sub-runtime is a runtime of its own in the same namespace, created when first
+	// used. Only the first one cleans up, or it would remove what the others are running.
+	// Do also holds back anyone else until the cleanup is over.
+	startupCleanup.Do(runtime.forceContainerCleanup)
 	runtime.mountedVolumes = make(map[string][]csi.MountedVolume)
 
 	// Advertise sub-runtimes discovered from the containerd config (e.g. runc).
