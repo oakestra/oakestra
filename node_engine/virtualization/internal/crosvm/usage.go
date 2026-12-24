@@ -3,6 +3,7 @@ package crosvm
 import (
 	"go_node_engine/model"
 	"go_node_engine/util/cgroupstat"
+	"go_node_engine/util/netusage"
 	"go_node_engine/util/taskid"
 	virtrt "go_node_engine/virtualization/internal/runtime"
 	"path/filepath"
@@ -34,6 +35,9 @@ func (r *Runtime) Usage() []model.Usage {
 		}
 		if memory, err := cgroupstat.Value(filepath.Join(dir, "memory.current")); err == nil {
 			usage.MemoryBytes = &memory
+		}
+		if traffic, err := netusage.OfCgroup(dir); err == nil {
+			usage.Traffic = &traffic
 		}
 		usages = append(usages, usage)
 	}

@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -100,6 +101,33 @@ func TestDirectionIsThatOfTheInstance(t *testing.T) {
 	}
 }
 
+// Of the processes of a cgroup, the instance's first one says which namespace is its own.
+func TestCgroupGivesTheTrafficOfItsFirstProcess(t *testing.T) {
+	pid := instance(t)
+	later := exec.Command("sleep", "30")
+	if err := later.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = later.Process.Kill()
+		_ = later.Wait()
+	})
+	dir := t.TempDir()
+	procs := strconv.Itoa(later.Process.Pid) + "\n" + strconv.Itoa(pid) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(procs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := OfProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := OfCgroup(dir)
+	if err != nil || got.Since != want.Since {
+		t.Errorf("traffic = %+v, %v; want that of process %d, %+v", got, err, pid, want)
+	}
+}
+
 // Neither the host's counters nor those of a namespace without the overlay are anybody's.
 func TestNoTrafficWithoutAnOwnConnection(t *testing.T) {
 	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
@@ -117,6 +145,11 @@ func TestNoTrafficWithoutAnOwnConnection(t *testing.T) {
 		_ = process.Wait()
 	})
 	time.Sleep(300 * time.Millisecond)
+	// where no namespace may be created unshare ends, and a process that is gone says nothing
+	own, err := os.Readlink("/proc/self/ns/net")
+	if other, linkErr := os.Readlink("/proc/" + strconv.Itoa(process.Process.Pid) + "/ns/net"); err != nil || linkErr != nil || other == own {
+		t.Skip("cannot create a namespace")
+	}
 	if got, err := OfProcess(process.Process.Pid); err == nil {
 		t.Errorf("traffic without an overlay interface = %+v; want none", got)
 	}

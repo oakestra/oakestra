@@ -1,6 +1,9 @@
 package model
 
-import "time"
+import (
+	"go_node_engine/util/netusage"
+	"time"
+)
 
 // Usage is what a runtime has counted for one instance up to now. A figure that could
 // not be read is nil.
@@ -15,4 +18,6 @@ type Usage struct {
 	// CPUTime is the CPU time the instance has used, summed over all CPUs.
 	CPUTime     *time.Duration
 	MemoryBytes *uint64
+	// Traffic is what the instance received and sent over the overlay network.
+	Traffic *netusage.Traffic
 }

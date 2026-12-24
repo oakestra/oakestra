@@ -96,6 +96,10 @@ type apiNodeInstance struct {
 	// What the instance uses, as InstanceUsage has it; left out when it is not known.
 	CpuPercent  *float64 `json:"cpu_percent,omitempty"`
 	MemoryBytes *uint64  `json:"memory_bytes,omitempty"`
+
+	NetworkInBytes  *uint64 `json:"network_in_bytes,omitempty"`
+	NetworkOutBytes *uint64 `json:"network_out_bytes,omitempty"`
+	NetworkSince    *int64  `json:"network_since,omitempty"`
 }
 
 // apiClustersHandler serves GET /api/clusters: a list holding the one cluster a p2p

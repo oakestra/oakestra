@@ -607,7 +607,8 @@ the ones a root orchestrator reports for a cluster; `mode` and `nodes` are speci
     "vram_mb": 0,
     "instances": [
       {"service_id": "myapp.prod.web.prod", "instance_number": 0, "status": "RUNNING",
-       "cpu_percent": 4.2, "memory_bytes": 268435456}
+       "cpu_percent": 4.2, "memory_bytes": 268435456,
+       "network_in_bytes": 982114713, "network_out_bytes": 137937205, "network_since": 1798100000000}
     ],
     "address_block": "10.20.5.0/24"
   }]
@@ -640,15 +641,17 @@ Node fields:
 | `cpu_*`, `memory_*`, `gpu_*`, `virtualization`, `csi_drivers` | Reported by the node itself. Zero or empty for an unreachable node. |
 | `instances` | The service instances the node hosts. Listed for an unreachable node too. |
 | `instances[].cpu_percent` | Share of the node's whole CPU time (all cores busy = 100) the instance used between the node's last two readings. |
+| `instances[].network_in_bytes`, `instances[].network_out_bytes` | What the instance received and sent over the overlay network, in bytes as Linux counts them on its interface (traffic between services of the same node included; when packets are handed over combined, their headers count once). Totals that only grow. |
+| `instances[].network_since` | Unix milliseconds. Another value than before means the totals started again from zero, for example because the instance was recreated. |
 | `instances[].memory_bytes` | Memory of the instance, in bytes: what the kernel accounts to its cgroup, page cache included; for a unikernel the resident memory of its process. |
 | `address_block` | The address block the node takes instance addresses from. Absent until the node has announced it. |
 
 The node reads what its instances use every 5 seconds and answers with the last reading. A figure
 that is not known is left out, so `0` is a measured zero: `cpu_percent` until an instance has been
-read twice, any of them for an instance whose figures cannot be read (no cgroup where the node
-looks) or whose runtime is busy starting or removing another instance (running crosvm VMs while one
-is deployed, unikernels while one is removed), for an unreachable node and for a node running an
-older version.
+read twice, the network fields for an instance without a connection to the overlay network, any of
+them for an instance whose figures cannot be read (no cgroup where the node looks) or whose runtime
+is busy starting or removing another instance (running crosvm VMs while one is deployed, unikernels
+while one is removed), for an unreachable node and for a node running an older version.
 
 Nodes are ordered by `node_id`. An unreachable node counts towards none of the cluster's totals.
 

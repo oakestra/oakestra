@@ -2,6 +2,7 @@ package unikernel
 
 import (
 	"go_node_engine/model"
+	"go_node_engine/util/netusage"
 	virtrt "go_node_engine/virtualization/internal/runtime"
 	"time"
 
@@ -25,7 +26,10 @@ func (r *UnikernelRuntime) Usage() []model.Usage {
 	usages := make([]model.Usage, 0, len(domains))
 	for _, domain := range domains {
 		usage := model.Usage{Sname: domain.Sname, Instance: domain.Instance, Incarnation: uint64(domain.qemuProcess.Pid)}
-		if readProcess(int32(domain.qemuProcess.Pid), &usage) {
+		if traffic, err := netusage.OfProcess(domain.qemuProcess.Pid); err == nil {
+			usage.Traffic = &traffic
+		}
+		if readProcess(int32(domain.qemuProcess.Pid), &usage) || usage.Traffic != nil {
 			usages = append(usages, usage)
 		}
 	}

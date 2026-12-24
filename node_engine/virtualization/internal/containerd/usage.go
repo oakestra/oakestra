@@ -3,6 +3,7 @@ package containerd
 import (
 	"go_node_engine/model"
 	"go_node_engine/util/cgroupstat"
+	"go_node_engine/util/netusage"
 	"go_node_engine/util/taskid"
 	virtrt "go_node_engine/virtualization/internal/runtime"
 	"maps"
@@ -43,6 +44,7 @@ func containerUsage(taskIDs []string, bases cgroupBases) []model.Usage {
 	for _, taskID := range taskIDs {
 		id := convertTaskIdToContainerId(taskID)
 		usage := model.Usage{Sname: taskid.ExtractServiceName(taskID), Instance: taskid.ExtractInstanceNumber(taskID)}
+		processes := filepath.Join(bases.v2, id)
 		if incarnation, err := cgroupstat.Incarnation(filepath.Join(bases.v2, id)); err == nil {
 			usage.Incarnation = incarnation
 			if cpu, err := cgroupstat.CPUTimeV2(filepath.Join(bases.v2, id)); err == nil {
@@ -52,6 +54,7 @@ func containerUsage(taskIDs []string, bases cgroupBases) []model.Usage {
 				usage.MemoryBytes = &memory
 			}
 		} else {
+			processes = filepath.Join(bases.v1Memory, id)
 			if incarnation, err := cgroupstat.Incarnation(filepath.Join(bases.v1CPU, id)); err == nil {
 				usage.Incarnation = incarnation
 				if nanos, err := cgroupstat.Value(filepath.Join(bases.v1CPU, id, "cpuacct.usage")); err == nil {
@@ -63,7 +66,10 @@ func containerUsage(taskIDs []string, bases cgroupBases) []model.Usage {
 				usage.MemoryBytes = &memory
 			}
 		}
-		if usage.CPUTime != nil || usage.MemoryBytes != nil {
+		if traffic, err := netusage.OfCgroup(processes); err == nil {
+			usage.Traffic = &traffic
+		}
+		if usage.CPUTime != nil || usage.MemoryBytes != nil || usage.Traffic != nil {
 			usages = append(usages, usage)
 		}
 	}

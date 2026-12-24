@@ -19,6 +19,12 @@ type InstanceUsage struct {
 	// CpuPercent is the share of the whole machine's CPU time since the reading before.
 	CpuPercent  *float64 `json:"cpu_percent,omitempty"`
 	MemoryBytes *uint64  `json:"memory_bytes,omitempty"`
+	// NetworkInBytes is what the instance received and NetworkOutBytes what it sent over
+	// the overlay, both as totals that only grow. NetworkSince (unix milliseconds) changes
+	// when they start again from zero.
+	NetworkInBytes  *uint64 `json:"network_in_bytes,omitempty"`
+	NetworkOutBytes *uint64 `json:"network_out_bytes,omitempty"`
+	NetworkSince    *int64  `json:"network_since,omitempty"`
 }
 
 // usageSampler turns the runtimes' running counts into the figures of the last cycle.
@@ -38,6 +44,9 @@ func (s *usageSampler) add(readings []model.Usage, cpus int) {
 	for _, reading := range readings {
 		key := instanceKey{reading.Sname, reading.Instance}
 		figure := InstanceUsage{ServiceID: reading.Sname, InstanceNumber: reading.Instance, MemoryBytes: reading.MemoryBytes}
+		if traffic := reading.Traffic; traffic != nil {
+			figure.NetworkInBytes, figure.NetworkOutBytes, figure.NetworkSince = &traffic.In, &traffic.Out, &traffic.Since
+		}
 		before, seen := s.last[key]
 		elapsed := reading.At.Sub(before.At)
 		if seen && before.Incarnation == reading.Incarnation && before.CPUTime != nil && reading.CPUTime != nil &&
@@ -74,6 +83,7 @@ func (n *apiNode) addUsage(figures []InstanceUsage) {
 		for _, f := range figures {
 			if f.ServiceID == inst.ServiceID && f.InstanceNumber == inst.InstanceNumber {
 				inst.CpuPercent, inst.MemoryBytes = f.CpuPercent, f.MemoryBytes
+				inst.NetworkInBytes, inst.NetworkOutBytes, inst.NetworkSince = f.NetworkInBytes, f.NetworkOutBytes, f.NetworkSince
 			}
 		}
 	}
