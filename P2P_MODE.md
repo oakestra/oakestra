@@ -1175,7 +1175,9 @@ records, which is the only record of the addon there is.
 the qemu process for unikernels. It only reads; the service monitor of cluster mode, which also
 removes containers without a task, does not run. The last reading is in the node's
 `/ctrl/capacity` answer as `usage`, so `/api/clusters` needs no extra requests. CPU is the share
-of the whole machine; memory is in bytes and includes the page cache. What cannot be read is left
+of the whole machine; memory is in bytes and includes the page cache. Traffic is read from
+`/proc/<pid>/net/dev` of the instance's own network namespace, its end of the veth pair only
+([netusage](node_engine/util/netusage/netusage.go)). What cannot be read is left
 out. The fields are described in [P2P_PORTAL.md](P2P_PORTAL.md).
 
 ### 13.2 Placement wire types

@@ -5,6 +5,9 @@ package netusage
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -74,6 +77,39 @@ func OfProcess(pid int) (Traffic, error) {
 	}
 	traffic.Since, err = startedAt(proc)
 	return traffic, err
+}
+
+// OfCgroup returns the traffic of the instance whose processes are in the cgroup in dir:
+// that of the one which has run the longest, the instance's first. Others may have left
+// its namespace.
+func OfCgroup(dir string) (Traffic, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	if err != nil {
+		return Traffic{}, err
+	}
+	fs, err := procfs.NewDefaultFS()
+	if err != nil {
+		return Traffic{}, err
+	}
+	first, oldest := 0, uint64(0)
+	for _, field := range strings.Fields(string(data)) {
+		pid, err := strconv.Atoi(field)
+		if err != nil {
+			return Traffic{}, err
+		}
+		proc, err := fs.Proc(pid)
+		if err != nil {
+			continue
+		}
+		stat, err := proc.Stat()
+		if err == nil && (first == 0 || stat.Starttime < oldest) {
+			first, oldest = pid, stat.Starttime
+		}
+	}
+	if first == 0 {
+		return Traffic{}, errors.New("no process in " + dir)
+	}
+	return OfProcess(first)
 }
 
 func namespace(proc procfs.Proc) (uint32, error) {

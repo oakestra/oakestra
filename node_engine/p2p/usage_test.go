@@ -3,6 +3,7 @@ package p2p
 import (
 	"encoding/json"
 	"go_node_engine/model"
+	"go_node_engine/util/netusage"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -74,11 +75,31 @@ func TestUsageSamplerTimesEveryReading(t *testing.T) {
 	}
 }
 
+// Traffic is passed on as counted, a zero included, and left out when it was not read.
+func TestUsageSamplerPassesTrafficOn(t *testing.T) {
+	var s usageSampler
+	s.add([]model.Usage{
+		{Sname: "a", Traffic: &netusage.Traffic{In: 1234, Out: 0, Since: 1798100000000}},
+		{Sname: "b"},
+	}, 4)
+
+	data, err := json.Marshal(s.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"service_id":"a","instance_number":0,"network_in_bytes":1234,"network_out_bytes":0,"network_since":1798100000000},` +
+		`{"service_id":"b","instance_number":0}]`
+	if string(data) != want {
+		t.Errorf("figures = %s; want %s", data, want)
+	}
+}
+
 // Every node's figures appear on the instances listed for that node; what was not
 // measured has no field.
 func TestApiClustersCarriesUsage(t *testing.T) {
 	setTestNode(t)
 	idle, memory := 0.0, uint64(268435456)
+	sent, since := uint64(0), int64(1798100000000)
 	running := []InstanceEntry{{InstanceNumber: 0, Status: StatusRunning}, {InstanceNumber: 1, Status: StatusRunning}}
 	c := &Controller{NodeUUID: "self", scheme: "http", peers: http.DefaultClient}
 	// a member of an older version, which reports no usage
@@ -94,7 +115,8 @@ func TestApiClustersCarriesUsage(t *testing.T) {
 			{JobName: "app.ns.db.ns", NodeUUID: "old", Instances: running},
 		})
 	c.usage.figures = []InstanceUsage{
-		{ServiceID: "app.ns.web.ns", InstanceNumber: 0, CpuPercent: &idle, MemoryBytes: &memory},
+		{ServiceID: "app.ns.web.ns", InstanceNumber: 0, CpuPercent: &idle, MemoryBytes: &memory,
+			NetworkInBytes: &memory, NetworkOutBytes: &sent, NetworkSince: &since},
 		// reported by this node, but listed for the other one
 		{ServiceID: "app.ns.db.ns", InstanceNumber: 0, MemoryBytes: &memory},
 	}
@@ -103,7 +125,8 @@ func TestApiClustersCarriesUsage(t *testing.T) {
 	c.apiClustersHandler(rec, httptest.NewRequest(http.MethodGet, "/api/clusters/", nil))
 	body := rec.Body.String()
 
-	want := `{"service_id":"app.ns.web.ns","instance_number":0,"status":"RUNNING","cpu_percent":0,"memory_bytes":268435456}`
+	want := `{"service_id":"app.ns.web.ns","instance_number":0,"status":"RUNNING","cpu_percent":0,"memory_bytes":268435456,` +
+		`"network_in_bytes":268435456,"network_out_bytes":0,"network_since":1798100000000}`
 	for _, part := range []string{
 		want,
 		`{"service_id":"app.ns.web.ns","instance_number":1,"status":"RUNNING"}`,
