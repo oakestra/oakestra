@@ -25,7 +25,7 @@ type Capabilities struct {
 	Runtimes   []string `json:"runtimes"`
 	CSIDrivers []string `json:"csi_drivers"`
 	Vcpus      int      `json:"vcpus"`
-	MemoryMB   int      `json:"memory_mb"`
+	MemoryMB   int      `json:"memory_mb"` // total, not what is available
 	Vgpus      int      `json:"vgpus"`
 }
 
@@ -37,7 +37,7 @@ func localCapabilities() Capabilities {
 		Runtimes:   make([]string, 0, len(node.Technology)),
 		CSIDrivers: make([]string, 0, len(node.CSIDrivers)),
 		Vcpus:      node.CpuCores,
-		MemoryMB:   node.MemoryMB,
+		MemoryMB:   node.MemoryTotalMB,
 		Vgpus:      node.GpuCores,
 	}
 	for _, t := range node.Technology {

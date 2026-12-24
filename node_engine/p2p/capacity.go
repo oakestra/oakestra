@@ -25,7 +25,7 @@ type Capacity struct {
 	Runtimes      []string `json:"runtimes"`
 	Vcpus         int      `json:"vcpus"`
 	CpuPct        float64  `json:"cpu_pct"`
-	MemoryMB      int      `json:"memory_mb"`
+	MemoryMB      int      `json:"memory_mb"` // total; FreeMemMB is what is available of it
 	MemoryUsedPct float64  `json:"memory_used_pct"`
 	FreeMemMB     float64  `json:"free_mem_mb"`
 	Vgpus         int      `json:"vgpus"`
@@ -67,9 +67,9 @@ func (c *Controller) localCapacity(req *BidRequest) Capacity {
 		Runtimes:      make([]string, 0, len(node.Technology)),
 		Vcpus:         node.CpuCores,
 		CpuPct:        node.CpuUsage,
-		MemoryMB:      node.MemoryMB,
-		MemoryUsedPct: node.MemoryUsed,
-		FreeMemMB:     float64(node.MemoryMB) * (1 - node.MemoryUsed/100),
+		MemoryMB:      node.MemoryTotalMB,
+		MemoryUsedPct: unavailableMemoryPct(node),
+		FreeMemMB:     float64(node.MemoryMB),
 		Vgpus:         node.GpuCores,
 		GpuPct:        node.GpuUsage,
 		CSIDrivers:    make([]string, 0, len(node.CSIDrivers)),
@@ -88,6 +88,15 @@ func (c *Controller) localCapacity(req *BidRequest) Capacity {
 		capacity.Bid = &bid
 	}
 	return capacity
+}
+
+// unavailableMemoryPct is the share of the node's memory that is not available. A node
+// whose memory cannot be read counts as full.
+func unavailableMemoryPct(node *model.Node) float64 {
+	if node.MemoryTotalMB == 0 {
+		return 100
+	}
+	return 100 * (1 - float64(node.MemoryMB)/float64(node.MemoryTotalMB))
 }
 
 // capacityHandler serves GET /ctrl/capacity. By default it reports this node only;
