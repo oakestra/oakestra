@@ -318,6 +318,25 @@ var (
 		},
 	}
 
+	portalUsageCmd = &cobra.Command{
+		Use:       "usage on|off",
+		Short:     "Switch the usage figures a linked portal can ask for on (the default) or off, for the whole network",
+		Args:      cobra.MatchAll(cobra.ExactArgs(1), cobra.OnlyValidArgs),
+		ValidArgs: []string{"on", "off"},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireP2PMode(); err != nil {
+				return err
+			}
+			payload, _ := json.Marshal(map[string]bool{"on": args[0] == "on"})
+			var status p2pnode.PortalStatus
+			if err := ctrlPost("/ctrl/portal/usage", payload, &status); err != nil {
+				return err
+			}
+			printPortalStatus(status)
+			return nil
+		},
+	}
+
 	portalUnlinkCmd = &cobra.Command{
 		Use:   "unlink",
 		Short: "Remove the network's portal link; only the CLI on the nodes manages it afterwards",
@@ -565,6 +584,7 @@ func init() {
 	portalCmd.AddCommand(portalLinkCmd)
 	portalCmd.AddCommand(portalUnlinkCmd)
 	portalCmd.AddCommand(portalStatusCmd)
+	portalCmd.AddCommand(portalUsageCmd)
 	portalLinkCmd.Flags().StringVar(&portalLinkInstallation, "installation", "", "Installation id issued by the portal")
 	portalLinkCmd.Flags().StringVar(&portalLinkCode, "code", "", "One-time registration code issued by the portal")
 	portalLinkCmd.Flags().BoolVar(&portalLinkInsecure, "insecure", false, "accept a portal reached over plain http: the link secret and user tokens then cross the network unencrypted")
@@ -749,6 +769,11 @@ func printPortalStatus(status p2pnode.PortalStatus) {
 	}
 	fmt.Printf("Portal:        %s\n", status.URL)
 	fmt.Printf("Installation:  %s\n", status.InstallationID)
+	usage := "sent when the portal asks"
+	if status.UsageOff {
+		usage = "switched off"
+	}
+	fmt.Printf("Usage figures: %s\n", usage)
 	switch {
 	case status.Gateway == "":
 		fmt.Println("Gateway:       none — no node could reach the portal; they retry in turn")

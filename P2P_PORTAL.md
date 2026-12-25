@@ -39,9 +39,14 @@ address, so a portal cannot call them. The network calls the portal instead:
 - **Requests go down the connection.** When a user does something in the dashboard, the portal
   sends a request to the gateway, which answers for the whole network. The network sends nothing
   unless asked.
+- **Usage figures on request.** A portal that keeps a history can ask once per connection for the
+  network's usage figures, which the gateway then sends at a fixed interval
+  ([§4.8](#48-usage-figures)).
 - **The portal is a relay, not an authority.** Every request carries the token of the user who made
   it, signed by an identity provider. The node verifies that token itself and refuses the request
-  if it is not valid for this network. A portal cannot make a node do anything without one.
+  if it is not valid for this network. A portal cannot make a node do anything without one. The one
+  thing it can have without one is the usage figures: numbers, service names and node ids, nothing
+  that starts or changes anything, and the operator can switch them off.
 
 A network that was never linked accepts nothing from outside. It is managed with the CLI on its
 nodes, which keeps working whether or not a portal is linked or reachable.
@@ -168,7 +173,8 @@ Every message is one WebSocket text frame holding one JSON object with a `type`.
 ```
 
 `features` names what the node understands beyond the base protocol. A node without
-`addon-assets` in it does not answer the requests of [§4.7](#47-addon-requests).
+`addon-assets` in it does not answer the requests of [§4.7](#47-addon-requests). A node without
+`usage` in it sends no usage figures ([§4.8](#48-usage-figures)).
 
 **`request`**, portal to node:
 
@@ -322,6 +328,74 @@ method. What a user may do in an addon is the addon's decision: the node tells i
 
 **Limits.** Up to 16 addon requests are answered at a time, apart from the 8 of the network's
 own API, so open streams cannot hold up the API. A further one is answered `429`.
+
+### 4.8 Usage figures
+
+A gateway that names `usage` in the `features` of its `hello` can send the network's usage figures
+at a fixed interval, so a portal can keep their history without a user having the dashboard open.
+
+**`usage_subscribe`**, portal to node, once per connection:
+
+```json
+{"type": "usage_subscribe"}
+```
+
+No token goes with it. It ends with the connection, and sending it again changes nothing. The
+interval is the network's: the gateway's `aggregation_interval_sec`
+([P2P_MODE.md §13.3](P2P_MODE.md#133-configuration-p2p-block-of-etcoakestraconfjson)), by default
+15 seconds, as a cluster's `AGGREGATION_INTERVAL`. A portal cannot choose it; an `interval` it
+sends is ignored.
+
+**`usage`**, node to portal, at the end of every interval:
+
+```json
+{"type": "usage", "time": 1798113660, "seconds": 15, "nodes": [
+  {"node_id": "4c1e9a52-7d0b-4f6e-9a1c-2b8f3d5e6a70",
+   "cpu_percent": 23.5, "cpu_cores": 8, "memory_mb": 32768, "memory_percent": 37.5,
+   "gpu_percent": 61.5, "gpu_cores": 1,
+   "instances": [
+     {"service_id": "shop.prod.web.prod", "instance_number": 0,
+      "cpu_percent": 4.2, "memory_bytes": 268435456,
+      "network_in_bytes": 982114713, "network_out_bytes": 137937205,
+      "network_since": 1798100000000}]}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `time` | The end of the interval, in unix seconds. Intervals end on multiples of their length on the gateway's clock, so every gateway arrives at the same times. |
+| `seconds` | How much of the interval the figures stand for: its length, and less in the first message of a connection, which was joined while the interval was running. |
+| `node_id` | As `node_id` in [§6.4](#64-the-network-and-its-nodes). |
+| `memory_mb` | The node's total memory, in MiB. |
+| `instances[].service_id` | The service's full name, as `service_id` in §6.4. |
+| `cpu_percent`, `memory_percent`, `gpu_percent`, `memory_mb` | As in [§6.4](#64-the-network-and-its-nodes), as read at the end of the interval. |
+| `cpu_cores`, `gpu_cores` | As in §6.4; left out when not known, together with `cpu_percent` and `gpu_percent`. The network's CPU and GPU share is the mean of its nodes' shares weighted by them, as in §6.4. |
+| `instances[].cpu_percent`, `memory_bytes` | What the instance used, as its host measured it last. `cpu_percent` is a share of the whole machine. |
+| `instances[].network_in_bytes`, `network_out_bytes` | Totals that only grow: what the service received and sent over the overlay. As in §6.4, left out for an instance without its own connection to it. |
+| `instances[].network_since` | Unix milliseconds. Another value means that the totals started again. |
+
+- **A field that is left out is unknown; `0` was measured.** A node that did not answer is left
+  out, and so is `instances` for a node that does not report them.
+- **Traffic is the difference of two totals.** Subtract the previous total of the instance if
+  `network_since` is the same and the total is not smaller; otherwise there is a gap. A message
+  that is missed, or received twice, then changes nothing.
+- **Key what you store on `time` and `node_id`**, and of two entries keep the one with the larger
+  `seconds`: around a change of gateway, two nodes can report the same interval.
+- **One interval can arrive as several messages** with the same `time`, each with some of the
+  nodes, when it would not fit into one message ([§4.4](#44-limits-and-keepalive)).
+- **Nothing is stored or sent again.** An interval during which there was no connection is a gap.
+
+The gateway asks every node once per interval while a subscription is open, over the local network,
+and not at all without one.
+
+**Switching it off.** `NodeEngine portal usage off`, on any node, switches the figures off for the
+whole network, and `on` switches them on again; they are on by default. The connection is opened
+again, without `usage` in `features`. The setting stays when the network is unlinked and linked
+again, unless this is done on a node running a version without the setting. Such a node does not
+keep it, and cannot send the figures either. Once upgraded it takes the setting over again from a
+member that still has it. Run `NodeEngine portal usage off` again after every node has
+been upgraded: it can be repeated, and spreads the setting anew. A node that is cut off from the
+others while it is switched changes only its own copy, which then counts as the newest one: switch
+when the nodes can reach each other.
 
 ## 5. User tokens
 
@@ -712,7 +786,7 @@ A dashboard written for a root orchestrator needs to allow for these:
 | Clusters | Several, each with its own manager | One, `p2p`, with a `nodes` list |
 | Users, organizations | Managed by the root | Not in the network at all: they belong to the portal and its identity provider. |
 | Ownership | An application belongs to a user | None. Roles apply to the whole network. |
-| Metrics and logs | Fields of the service object | Node figures in `GET /api/clusters`; logs from the logs path. No per-instance metrics and no history. |
+| Metrics and logs | Fields of the service object | Node and instance figures in `GET /api/clusters`; logs from the logs path. The network keeps no history: a portal can, from the usage figures ([§4.8](#48-usage-figures)). |
 | Errors | JSON with a `message` | Often plain text, relayed as a JSON string. Accept both. |
 | Addons | Installed from the marketplace by the addons manager | Installed with their definition ([§6.6](#66-addons)); only addons whose `scope` contains `p2p`. No hooks. |
 
@@ -724,6 +798,9 @@ The protocol is built so that cost follows the number of installations and how m
 actually used, not the number of nodes.
 
 - **One connection per installation**, whatever the size of the network.
+- **Usage figures are the portal's choice.** Without `usage_subscribe` the network sends none. With
+  it, one message arrives per interval and installation: for 10 nodes with 30 instances about 8 KB,
+  for 100 nodes with 1,000 instances about 220 KB.
 - **Nothing happens on an idle connection** except a ping every 30 seconds. Use a runtime in which
   an idle connection costs little or nothing, and answer pings without waking application code
   where the platform allows it.
@@ -782,5 +859,8 @@ Before pointing real networks at a portal:
 - [ ] Tokens are issued per installation (`aud`), only to users allowed on it, and expire within minutes.
 - [ ] The JWKS document is reachable from the networks, and new keys are published before use.
 - [ ] The dashboard treats an installation without a connection as offline.
+- [ ] If usage figures are stored: `usage_subscribe` is sent on every new connection, entries are
+  keyed on `time` and `node_id`, missing time is shown as a gap, and what a network can store is
+  bounded.
 - [ ] Answers are cached briefly and polling stops when nobody is looking.
 - [ ] A `retire` message or `Retry-After` is used before planned downtime.

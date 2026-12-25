@@ -171,6 +171,7 @@ func (c *Controller) Serve() error {
 	router.HandleFunc("/ctrl/portal", c.portalUnlinkHandler).Methods("DELETE")
 	router.HandleFunc("/ctrl/portal", c.portalStatusHandler).Methods("GET")
 	router.HandleFunc("/ctrl/portal/config", c.portalConfigHandler).Methods("GET")
+	router.HandleFunc("/ctrl/portal/usage", c.portalUsageHandler).Methods("POST")
 	c.apiRoutes(router)
 
 	go c.pendingRetryLoop()

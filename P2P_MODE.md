@@ -1060,6 +1060,7 @@ root orchestrator; the only difference is that the first instance starts at crea
 | `NodeEngine addons install <definition.json>` / `addons ls` / `addons rm <name>` | Install, list and remove addons ([§12.5](#125-addons)). |
 | `NodeEngine portal link <url> --installation <id> --code <code> [--cert sha256:…]` | Link the network to a portal its users manage it through ([§12.4](#124-linking-a-portal)). At first start the same is done with `--portal`, `--installation`, `--portal-code` and `--portal-cert`. |
 | `NodeEngine portal status` / `unlink` | Show the link and which node holds the connection, or remove the link from the whole network |
+| `NodeEngine portal usage on` / `off` | Allow a linked portal to ask for usage figures (the default) or not, for the whole network ([§12.4](#124-linking-a-portal)) |
 | `NodeEngine config mode p2p\|cluster\|show` | Switch modes (see below) |
 | `NodeEngine config sched [--sample N] [--probe-timeout S]` | Show or tune placement parameters |
 
@@ -1121,6 +1122,12 @@ to implement, and the API it gets, is in [P2P_PORTAL.md](P2P_PORTAL.md); this is
   and that it is addressed to this installation) and checks the user's role: any role may read,
   `Admin` and `Application_Provider` may change what runs. The portal's own word counts for
   nothing. Every relayed request is logged with the user's name.
+- **Usage figures** are the one thing sent without a user's token. A portal can ask for them once
+  per connection (`usage_subscribe`); the gateway then collects the members' capacity answers once
+  per `aggregation_interval_sec` and sends them as one message, for as long as the connection lasts
+  ([history.go](node_engine/p2p/history.go), [P2P_PORTAL.md §4.8](P2P_PORTAL.md#48-usage-figures)).
+  `NodeEngine portal usage off` switches this off for the whole network; the setting is part of the
+  link.
 - **Without a link nothing connects outward**, and the control API keeps accepting members only.
   The CLI on the nodes works the same with or without a portal.
 
@@ -1202,6 +1209,7 @@ AssignResponse { ok, reason }
 | `sched_sample` | `3` | Random shortlisted members asked for room per placement |
 | `sched_probe_timeout_sec` | `5` | How long a probe waits for its members' answers |
 | `sched_retry_max_sec` | `300` | PENDING backstop retry interval |
+| `aggregation_interval_sec` | `15` | How often the gateway sends usage figures to a linked portal; the same as a cluster's `AGGREGATION_INTERVAL`. The gateway's own value counts, so set it alike on every node |
 | `replica_factor` | `3` | Custodians per job (k) |
 | `pending_enroll` | – | One-shot `{init, join, token, ca_hash}`, cleared after enrollment |
 | `pending_portal` | – | One-shot `{url, installation, code, cert_pin}` from the `--portal` flags, cleared once the network is linked. If linking fails the node starts anyway and tries again at its next start. |

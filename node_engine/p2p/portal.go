@@ -38,6 +38,9 @@ import (
 //   - The portal sends requests for the root-compatible API (/api/...) down that
 //     connection, each with the token of the user who made it. The gateway answers for
 //     the whole network. Nothing is sent unless asked for.
+//   - A portal can ask, once per connection, for usage figures at a fixed interval
+//     (history.go). No user token goes with that request, and nothing but figures comes of
+//     it. The operator can switch it off.
 //
 // The wire protocol is documented for portal authors in P2P_PORTAL.md.
 
@@ -117,6 +120,9 @@ type PortalLink struct {
 	// Insecure lets the portal be reached without TLS although it is not on this
 	// machine. The link secret and the user tokens then cross the network in the clear.
 	Insecure bool `json:"insecure,omitempty"`
+	// NoUsage switches off the sending of usage figures (history.go). It is kept when the
+	// network is unlinked or linked again.
+	NoUsage bool `json:"no_usage,omitempty"`
 }
 
 // checkTransport reports why an address must not be used for this link: plain HTTP
@@ -278,7 +284,13 @@ func LinkPortal(nodeUUID, portalURL, installationID, code, certPin string, insec
 		return PortalLink{}, err
 	}
 	link.LinkedAt = time.Now().Unix()
-	if _, err := UpdateCreds(func(creds *Creds) error { creds.Portal = &link; return nil }); err != nil {
+	if _, err := UpdateCreds(func(creds *Creds) error {
+		if old := creds.Portal; old != nil {
+			link.NoUsage, link.LinkedAt = old.NoUsage, linkDateAfter(old.LinkedAt)
+		}
+		creds.Portal = &link
+		return nil
+	}); err != nil {
 		return PortalLink{}, err
 	}
 	logger.InfoLogger("p2p portal: network linked to %s as installation %s", link.URL, link.InstallationID)
@@ -289,12 +301,43 @@ func LinkPortal(nodeUUID, portalURL, installationID, code, certPin string, insec
 // members the same way a link does.
 func UnlinkPortal() error {
 	_, err := UpdateCreds(func(creds *Creds) error {
-		creds.Portal = &PortalLink{Unlinked: true, LinkedAt: time.Now().Unix()}
+		removed := PortalLink{Unlinked: true, LinkedAt: time.Now().Unix()}
+		if old := creds.Portal; old != nil {
+			removed.NoUsage, removed.LinkedAt = old.NoUsage, linkDateAfter(old.LinkedAt)
+		}
+		creds.Portal = &removed
 		return nil
 	})
 	if errors.Is(err, errNotEnrolled) {
 		return errors.New("this node is not part of a p2p network yet")
 	}
+	return err
+}
+
+// linkDateAfter dates a change of the link: later than the state it replaces, unless that
+// one is dated so far ahead that the other members would not follow (syncPortalLink).
+func linkDateAfter(old int64) int64 {
+	now := time.Now()
+	if old >= now.Add(portalMaxClockSkew).Unix() {
+		return now.Unix()
+	}
+	return max(now.Unix(), old+1)
+}
+
+// SetPortalUsage switches the sending of usage figures on or off for the whole network.
+// The change spreads to the other members like the link does.
+func SetPortalUsage(on bool) error {
+	_, err := UpdateCreds(func(creds *Creds) error {
+		if creds.Portal == nil || !creds.Portal.active() {
+			return errors.New("this network is not linked to a portal")
+		}
+		// Also when nothing changes here: a new date makes the members copy the link again,
+		// also one that lost the setting and has nobody to take it from.
+		link := *creds.Portal
+		link.NoUsage, link.LinkedAt = !on, linkDateAfter(link.LinkedAt)
+		creds.Portal = &link
+		return nil
+	})
 	return err
 }
 
@@ -315,6 +358,8 @@ type portalNotice struct {
 	// UnreachableUntil is set by a member that could not reach the portal as gateway;
 	// until then (unix seconds) it is passed over.
 	UnreachableUntil int64 `json:"unreachable_until,omitempty"`
+	// NoUsage is the NoUsage of the link state the member holds.
+	NoUsage bool `json:"no_usage,omitempty"`
 }
 
 // portalRuntime is the gateway's connection state, for `portal status`.
@@ -333,6 +378,8 @@ type PortalStatus struct {
 	Linked         bool   `json:"linked"`
 	URL            string `json:"url,omitempty"`
 	InstallationID string `json:"installation_id,omitempty"`
+	// UsageOff says that the operator switched off the sending of usage figures.
+	UsageOff bool `json:"usage_off,omitempty"`
 	// Gateway is the member currently holding the connection to the portal, as this
 	// node sees it; empty when every member has stepped aside for now.
 	Gateway string `json:"gateway,omitempty"`
@@ -378,6 +425,26 @@ func (c *Controller) portalUnlinkHandler(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, c.PortalStatus())
 }
 
+type portalUsageRequest struct {
+	On bool `json:"on"`
+}
+
+func (c *Controller) portalUsageHandler(w http.ResponseWriter, r *http.Request) {
+	var req portalUsageRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	// The setting is a new date on this node's copy of the link: on an old copy it would
+	// undo a link or a removal made on another member.
+	c.syncPortalLink()
+	if err := SetPortalUsage(req.On); err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, c.PortalStatus())
+}
+
 func (c *Controller) portalStatusHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, c.PortalStatus())
 }
@@ -395,7 +462,7 @@ func (c *Controller) PortalStatus() PortalStatus {
 	if !status.Linked {
 		return status
 	}
-	status.URL, status.InstallationID = link.URL, link.InstallationID
+	status.URL, status.InstallationID, status.UsageOff = link.URL, link.InstallationID, link.NoUsage
 	status.Gateway = c.portalGateway()
 	status.IsGateway = status.Gateway == c.NodeUUID
 	c.portal.mu.Lock()
@@ -472,7 +539,8 @@ func (c *Controller) syncPortalLink() {
 	// The later state wins, so one dated in the future would win over every change
 	// made until then. A member whose clock runs that far ahead is not followed.
 	latest := time.Now().Add(portalMaxClockSkew).Unix()
-	for uuid, notice := range c.portalNotices() {
+	notices := c.portalNotices()
+	for uuid, notice := range notices {
 		if notice.LinkedAt > newest && notice.LinkedAt <= latest {
 			newest, from = notice.LinkedAt, uuid
 		}
@@ -483,15 +551,39 @@ func (c *Controller) syncPortalLink() {
 		} else if err := link.acceptable(); err != nil {
 			logger.ErrorLogger("p2p portal: the link held by %s is not taken over: %v", from, err)
 		} else if link.LinkedAt > mine.LinkedAt && link.LinkedAt <= latest {
-			if _, err := UpdateCreds(func(creds *Creds) error { creds.Portal = &link; return nil }); err == nil {
-				mine = link
-				logger.InfoLogger("p2p portal: link state taken over from %s", from)
+			if _, err := UpdateCreds(func(creds *Creds) error {
+				// a change made here while the link was fetched stands
+				if held := creds.Portal; held == nil || held.LinkedAt < link.LinkedAt {
+					creds.Portal = &link
+					logger.InfoLogger("p2p portal: link state taken over from %s", from)
+				}
+				return nil
+			}); err == nil {
+				mine = portalState()
 			}
+		}
+	}
+	// A version without the usage setting drops it when it copies the link, but keeps the
+	// date. Of two states of one date, the one that says off is therefore the complete one.
+	for uuid, notice := range notices {
+		if !notice.NoUsage || mine.NoUsage || notice.LinkedAt != mine.LinkedAt {
+			continue
+		}
+		if _, err := UpdateCreds(func(creds *Creds) error {
+			if held := creds.Portal; held != nil && held.LinkedAt == notice.LinkedAt {
+				link := *held
+				link.NoUsage = true
+				creds.Portal = &link
+				logger.InfoLogger("p2p portal: usage figures are switched off, as %s has it", uuid)
+			}
+			return nil
+		}); err == nil {
+			mine = portalState()
 		}
 	}
 
 	c.portal.mu.Lock()
-	notice := portalNotice{LinkedAt: mine.LinkedAt}
+	notice := portalNotice{LinkedAt: mine.LinkedAt, NoUsage: mine.NoUsage}
 	if c.portal.unreachableUntil > time.Now().Unix() {
 		notice.UnreachableUntil = c.portal.unreachableUntil
 	}
@@ -634,6 +726,12 @@ type portalMessage struct {
 	BodyB64 string            `json:"body_b64,omitempty"`
 	More    bool              `json:"more,omitempty"`
 
+	// usage (node to portal): the end of the interval in unix seconds, the seconds of it
+	// that were covered, and the figures of each node
+	Time    int64             `json:"time,omitempty"`
+	Seconds int               `json:"seconds,omitempty"`
+	Nodes   []json.RawMessage `json:"nodes,omitempty"`
+
 	// retire (portal to node): close and come back after this many seconds
 	RetryAfter int `json:"retry_after,omitempty"`
 }
@@ -674,8 +772,12 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		return conn.WriteJSON(msg)
 	}
+	features := []string{PortalFeatureAddonAssets}
+	if !link.NoUsage {
+		features = append(features, PortalFeatureUsage)
+	}
 	if err := send(portalMessage{Type: "hello", Protocol: PortalProtocol, InstallationID: link.InstallationID, NodeID: c.NodeUUID,
-		Features: []string{PortalFeatureAddonAssets}}); err != nil {
+		Features: features}); err != nil {
 		return 0, err
 	}
 
@@ -728,6 +830,7 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 	queued := make(chan struct{}, portalMaxConcurrent+portalMaxQueued)
 	streams := make(chan struct{}, portalMaxStreams)
 	var open sync.Map // request id -> cancel, for the addon requests being answered
+	sendingUsage := false
 	for {
 		var msg portalMessage
 		if err := conn.ReadJSON(&msg); err != nil {
@@ -783,6 +886,19 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 			if cancel, found := open.Load(msg.ID); found {
 				cancel.(context.CancelFunc)()
 			}
+		case "usage_subscribe":
+			// one sender per connection, however often the portal subscribes
+			if link.NoUsage || sendingUsage {
+				continue
+			}
+			sendingUsage = true
+			interval := c.aggregationIntervalSec()
+			logger.InfoLogger("p2p portal: sending usage figures every %d seconds", interval)
+			running.Add(1)
+			go func() {
+				defer running.Done()
+				c.sendUsage(ctx, time.Duration(interval)*usageSecond, send)
+			}()
 		case "retire":
 			return time.Duration(msg.RetryAfter) * time.Second, nil
 		}
