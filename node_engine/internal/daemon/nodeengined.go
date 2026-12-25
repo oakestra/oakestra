@@ -102,7 +102,7 @@ func main() {
 			}
 			// join params are single-use: clear them after success
 			configs.P2P.Pending = config.PendingEnroll{}
-			if err := config.Write(configs); err != nil {
+			if err := config.ClearPendingEnroll(); err != nil {
 				logger.ErrorLogger("WARN: could not clear enrollment params: %v", err)
 			}
 		}
@@ -121,7 +121,7 @@ func main() {
 				logger.ErrorLogger("P2P: linking to the portal failed: %v", err)
 			} else {
 				configs.P2P.PendingPortal = config.PendingPortal{}
-				if err := config.Write(configs); err != nil {
+				if err := config.ClearPendingPortal(); err != nil {
 					logger.ErrorLogger("WARN: could not clear portal registration params: %v", err)
 				}
 			}
