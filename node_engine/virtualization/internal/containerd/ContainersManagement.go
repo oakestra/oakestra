@@ -49,6 +49,9 @@ func init() {
 
 // ContainerRuntime is the struct that describes the container runtime
 type ContainerRuntime struct {
+	// containerClient is nil until connect succeeds and does not change after that.
+	// connectMu guards it where that may not have happened yet.
+	connectMu       sync.Mutex
 	containerClient *ctd.Client
 	killQueue       map[string]*chan bool
 	// Lock specific for the container runtime interactions.
@@ -78,23 +81,49 @@ const CLEANUP_TIMEOUT = 5 * time.Second
 
 const TASK_ID_LABEL = "io.oakestra.taskid"
 
+// containerdSocket is a variable so that tests can point it elsewhere.
+var containerdSocket = "/run/containerd/containerd.sock"
+
+// containerdDialTimeout is how long a connection attempt may take. A variable for tests.
+var containerdDialTimeout = 10 * time.Second
+
+// startupCleanup removes what an earlier run of the engine left behind.
+var startupCleanup sync.Once
+
 // GetContainerdRuntime returns the container runtime client
 func newContainerdRuntime(_ virtrt.RuntimeInfo) virtrt.Runtime {
-	client, err := ctd.New("/run/containerd/containerd.sock")
-	if err != nil {
+	// The runtime is kept for the life of the engine, so it has to be complete even
+	// if containerd cannot be reached yet.
+	runtime := &ContainerRuntime{
+		channelLock:    &sync.RWMutex{},
+		killQueue:      make(map[string]*chan bool),
+		mountedVolumes: make(map[string][]csi.MountedVolume),
+		ctx:            namespaces.WithNamespace(context.Background(), NAMESPACE),
+	}
+	if err := runtime.connect(); err != nil {
 		logger.ErrorLogger("Unable to start the container engine: %v\n", err)
-		return &ContainerRuntime{}
 	}
 
-	runtime := ContainerRuntime{
-		channelLock: &sync.RWMutex{},
+	return runtime
+}
+
+// connect connects to containerd, unless that was done already. containerd may start
+// after the engine, so after a failure the next deployment tries again.
+func (r *ContainerRuntime) connect() error {
+	r.connectMu.Lock()
+	defer r.connectMu.Unlock()
+	if r.containerClient != nil {
+		return nil
 	}
-	runtime.containerClient = client
-	runtime.killQueue = make(map[string]*chan bool)
-	runtime.mountedVolumes = make(map[string][]csi.MountedVolume)
-	runtime.ctx = namespaces.WithNamespace(context.Background(), NAMESPACE)
-	runtime.forceContainerCleanup()
-	runtime.mountedVolumes = make(map[string][]csi.MountedVolume)
+	client, err := ctd.New(containerdSocket, ctd.WithTimeout(containerdDialTimeout))
+	if err != nil {
+		return fmt.Errorf("containerd not reachable: %w", err)
+	}
+	r.containerClient = client
+	// Every sub-runtime is a runtime of its own in the same namespace, created when first
+	// used. Only the first one to connect cleans up, or it would remove what the others are
+	// running. Do also holds back anyone else until the cleanup is over.
+	startupCleanup.Do(r.forceContainerCleanup)
 
 	// Advertise sub-runtimes discovered from the containerd config (e.g. runc).
 	found := false
@@ -105,8 +134,14 @@ func newContainerdRuntime(_ virtrt.RuntimeInfo) virtrt.Runtime {
 	if !found {
 		logger.WarnLogger("No additional OCI runtimes found in containerd config %s. This worker will use the default runc runtime.", CONTAINERD_CONFIG_PATH)
 	}
+	return nil
+}
 
-	return &runtime
+// connected reports whether connect has succeeded.
+func (r *ContainerRuntime) connected() bool {
+	r.connectMu.Lock()
+	defer r.connectMu.Unlock()
+	return r.containerClient != nil
 }
 
 // findAdditionalRuntimePlugins discovers additional OCI runtimes from the
@@ -176,13 +211,26 @@ func (r *ContainerRuntime) Stop() {
 		logger.ErrorLogger("Timed out waiting for containers to stop, forcing cleanup")
 		r.forceContainerCleanup()
 	}
-	if err := r.containerClient.Close(); err != nil {
+	// A connection attempt under way, and those queued behind it, are not waited for: there
+	// is nothing to close before one succeeded, and the engine has to stop in time.
+	if !r.connectMu.TryLock() {
+		return
+	}
+	client := r.containerClient
+	r.connectMu.Unlock()
+	if client == nil {
+		return
+	}
+	if err := client.Close(); err != nil {
 		logger.ErrorLogger("Unable to close containerd client: %v", err)
 	}
 }
 
 // Deploy deploys a service
 func (r *ContainerRuntime) Deploy(service model.Service, statusChangeNotificationHandler func(service model.Service)) error {
+	if err := r.connect(); err != nil {
+		return err
+	}
 	image, err := r.resolveImage(service)
 	if err != nil {
 		return err
@@ -589,13 +637,13 @@ func getTotalCpuUsageByPid(pid int32) (float64, error) {
 
 func (r *ContainerRuntime) ResourceMonitoring(every time.Duration, notifyHandler func(res []model.Resources)) {
 	//start container monitoring service
-	if r.containerClient == nil {
-		return
-	}
-
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for range ticker.C {
+		// a deployment may still connect
+		if !r.connected() {
+			continue
+		}
 		deployedContainers, err := r.containerClient.Containers(r.ctx)
 		if err != nil {
 			logger.ErrorLogger("Unable to fetch running containers: %v", err)

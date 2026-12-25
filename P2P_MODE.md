@@ -229,8 +229,8 @@ Notes:
   this node has seen live (see [§6](#6-membership-and-discovery)). The `--join` address is the
   *enrollment* endpoint (`:50106`), not a gossip seed. The seed comes back from enrollment as
   `<member-ip>:50104`.
-- `nodeengine.service` is ordered `After/Wants=netmanager`, and both units are enabled so a reboot
-  brings the node back into the mesh unattended.
+- `nodeengine.service` is ordered `After/Wants=netmanager` and `containerd`, and both Oakestra units
+  are enabled so a reboot brings the node back into the mesh unattended.
 
 ### 4.3 NetManager registration
 

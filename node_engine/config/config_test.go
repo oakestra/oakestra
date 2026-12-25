@@ -288,3 +288,74 @@ func TestConfigHoldingASecretIsNotWorldReadable(t *testing.T) {
 		t.Errorf("mode once the secrets are cleared: %o; want 644", mode())
 	}
 }
+
+// The daemon writes the configuration while it runs, and other processes read it: they
+// must never see a part of it, which Read would take for damage and reset.
+func TestAReaderNeverSeesAHalfWrittenConfiguration(t *testing.T) {
+	useTempConfig(t)
+	conf := Default()
+	conf.NodeUUID = strings.Repeat("n", 1<<16)
+	if err := Write(conf); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		for range 200 {
+			if err := Write(conf); err != nil {
+				done <- err
+				return
+			}
+		}
+		done <- nil
+	}()
+	for {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
+		// as another process reads it: without this process's lock
+		data, err := os.ReadFile(confPath)
+		if err != nil || !json.Valid(data) {
+			t.Errorf("read %d bytes: %v", len(data), err)
+			<-done
+			return
+		}
+	}
+}
+
+// The daemon reads the configuration at its start and clears the one-shot parameters
+// once it has used them. What was set in between must stay.
+func TestClearingPendingParametersKeepsWhatWasSetSince(t *testing.T) {
+	useTempConfig(t)
+	conf := Default()
+	conf.P2P.Pending = PendingEnroll{Init: true}
+	conf.P2P.PendingPortal = PendingPortal{URL: "https://portal.example", Code: "code"}
+	if err := Write(conf); err != nil {
+		t.Fatal(err)
+	}
+	for name, clear := range map[string]func() error{"/logs/enroll": ClearPendingEnroll, "/logs/portal": ClearPendingPortal} {
+		set, err := Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		set.AppLogs = name // by a command, while the daemon holds its older copy
+		if err := Write(set); err != nil {
+			t.Fatal(err)
+		}
+		if err := clear(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := Read(); err != nil || got.AppLogs != name {
+			t.Errorf("%s: %q, %v", name, got.AppLogs, err)
+		}
+	}
+	got, _ := Read()
+	if got.P2P.HasPendingEnroll() || got.P2P.PendingPortal != (PendingPortal{}) {
+		t.Errorf("not cleared: %+v", got.P2P)
+	}
+}

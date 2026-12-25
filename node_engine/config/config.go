@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"go_node_engine/logger"
+	"go_node_engine/util/iotools"
 	"os"
 	"strings"
 	"sync"
@@ -317,6 +318,27 @@ func Write(conf ConfFile) error {
 	return writeLocked(conf)
 }
 
+// ClearPendingEnroll removes the join parameters once they were used.
+func ClearPendingEnroll() error {
+	return update(func(c *ConfFile) { c.P2P.Pending = PendingEnroll{} })
+}
+
+// ClearPendingPortal removes the portal registration once the network is linked.
+func ClearPendingPortal() error {
+	return update(func(c *ConfFile) { c.P2P.PendingPortal = PendingPortal{} })
+}
+
+// update changes the configuration as it is now. A copy read earlier would take back
+// what was set since.
+func update(change func(*ConfFile)) error {
+	conf, err := Read()
+	if err != nil {
+		return err
+	}
+	change(&conf)
+	return Write(conf)
+}
+
 // writeLocked assumes mu is already held by the caller.
 func writeLocked(conf ConfFile) error {
 	data, err := json.Marshal(conf)
@@ -334,10 +356,9 @@ func writeLocked(conf ConfFile) error {
 	if conf.P2P.Pending.Token != "" || conf.P2P.PendingPortal.Code != "" {
 		perm = 0600
 	}
-	if err := os.WriteFile(confPath, data, perm); err != nil {
-		return err
-	}
-	return os.Chmod(confPath, perm) // WriteFile keeps the mode of a file that exists
+	// Never in place: a reader in another process would see a part of the file, take it
+	// for damaged and reset it.
+	return iotools.WriteFileAtomic(confPath, data, perm)
 }
 
 // Default returns the built-in node configuration used when no config file
