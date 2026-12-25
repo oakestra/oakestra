@@ -90,6 +90,8 @@ type P2PConfig struct {
 	ReplicaFactor        int           `json:"replica_factor"`           // SLA custodians per job, default 3
 	Pending              PendingEnroll `json:"pending_enroll,omitempty"` // one-shot join params (cleared after enrollment)
 	PendingPortal        PendingPortal `json:"pending_portal,omitempty"` // one-shot portal registration (cleared once linked)
+
+	AggregationIntervalSec int `json:"aggregation_interval_sec"` // between two usage messages to a linked portal, default 15
 }
 
 // PendingPortal carries the parameters of a portal registration from the boot command
@@ -127,6 +129,8 @@ func GenDefaultP2PConfig() P2PConfig {
 		SchedProbeTimeoutSec: 5,
 		SchedRetryMaxSec:     300,
 		ReplicaFactor:        3,
+
+		AggregationIntervalSec: 15,
 	}
 }
 
