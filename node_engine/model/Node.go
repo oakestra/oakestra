@@ -52,7 +52,7 @@ type Node struct {
 	CpuCores        int                  `json:"vcpus"`
 	CpuArch         string               `json:"architecture"`
 	MemoryUsed      float64              `json:"memory_percent"`
-	MemoryMB        int                  `json:"memory"`
+	MemoryMB        int                  `json:"memory"` // available MiB, which is what a cluster schedules with
 	DiskInfo        map[string]string    `json:"disk_info"`
 	NetworkInfo     map[string]string    `json:"network_info"`
 	GpuDriver       string               `json:"gpu_driver"`
@@ -71,6 +71,7 @@ type Node struct {
 	LogDirectory   string
 	NetManagerPort int
 	ClusterAddress string
+	MemoryTotalMB  int `json:"-"` // MiB the machine has; for p2p mode, not sent to a cluster
 }
 
 var once sync.Once
@@ -138,6 +139,7 @@ func (n *Node) updateDynamicInfo() {
 	n.CpuUsage = getAvgCpuUsage()
 	n.Ip = getIp()
 	n.MemoryMB = getMemoryMB()
+	n.MemoryTotalMB = getMemoryTotalMB()
 	n.MemoryUsed = getMemoryUsage()
 	n.DiskInfo = getDiskinfo()
 	n.NetworkInfo = getNetworkInfo()
@@ -269,6 +271,15 @@ func getMemoryMB() int {
 		return 0
 	}
 	return int(mem.Available >> 20)
+}
+
+func getMemoryTotalMB() int {
+	mem, err := mem.VirtualMemory()
+	if err != nil {
+		logger.ErrorLogger("Error: %s", err.Error())
+		return 0
+	}
+	return int(mem.Total >> 20)
 }
 
 func getMemoryUsage() float64 {

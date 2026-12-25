@@ -635,12 +635,14 @@ NodeEngine members 2>/dev/null
 
 # P2P credentials/state locations
 ls /etc/oakestra/p2p/ 2>/dev/null          # creds.json, node.crt/key, tokens.json
-ls /var/lib/oakestra/ 2>/dev/null          # deployments.json, custodian/, ipam.json
+ls /var/lib/oakestra/ 2>/dev/null          # deployments.json, custodian/, ipam.json, known-members.json
 ```
 
 Common p2p failures: wrong/expired join token (enrollment log line "rejected join"),
 gossip PSK mismatch ("no installed keys could decrypt the message" in netmanager.log),
 control API not up (daemon not started with `--p2p`).
+Removing a service fails with "the host did not confirm the removal" (`502`): its node is switched
+off or unreachable. Repeat when it is back, or `NodeEngine revoke <uuid>` if it is gone for good.
 
 **Scheduling fails (UNSCHEDULABLE / PENDING):** ask every member whether it would bid
 for the service's requirements, and why not:

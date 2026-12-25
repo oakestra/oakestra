@@ -24,7 +24,8 @@ import (
 // P2P application lifecycle CLI: thin clients to the local node control API.
 // Only meaningful in p2p mode; in cluster mode they refuse and point at the root API.
 
-const controlPort = 50105
+// controlPort is a variable for the tests only.
+var controlPort = 50105
 
 var (
 	deployLocal bool
@@ -419,6 +420,24 @@ var (
 		},
 	}
 
+	leaveCmd = &cobra.Command{
+		Use:   "leave",
+		Short: "Tell the members that this node is leaving, before it is stopped for good (e.g. uninstalled)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := requireP2PMode(); err != nil {
+				return err
+			}
+			report, err := leaveP2PNetwork()
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Told %d of %d other members 🟢 — stop the node within %s, or it is kept track of again.\n",
+				report.Told, report.Members, p2pnode.ForgetGrace)
+			return nil
+		},
+	}
+
 	maintenanceDur time.Duration
 
 	drainCmd = &cobra.Command{
@@ -557,6 +576,7 @@ func init() {
 	rootCmd.AddCommand(addp2pCmd)
 	rootCmd.AddCommand(revokeCmd)
 	rootCmd.AddCommand(drainCmd)
+	rootCmd.AddCommand(leaveCmd)
 	rootCmd.AddCommand(portalCmd)
 	rootCmd.AddCommand(p2pAddonCmd)
 	p2pAddonCmd.AddCommand(p2pAddonInstallCmd)

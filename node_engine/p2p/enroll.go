@@ -243,6 +243,7 @@ func Genesis(nodeUUID string, globalRange string) (Creds, error) {
 	if err := SaveCreds(creds); err != nil {
 		return Creds{}, err
 	}
+	removeKnownMembers()
 	logger.InfoLogger("p2p genesis: new network created (node %s rostered)", nodeUUID)
 	return creds, nil
 }
@@ -331,6 +332,8 @@ type enrollResponse struct {
 	GlobalIPRange string `json:"global_ip_range,omitempty"`
 	// Portal is the network's link to a portal, so a joiner can act as its gateway.
 	Portal *PortalLink `json:"portal,omitempty"`
+	// Revoked are the members locked out so far, node UUID -> cert fingerprint.
+	Revoked map[string]string `json:"revoked,omitempty"`
 }
 
 // maxEnrollBody bounds the body of an enrollment request, which anyone can send.
@@ -410,7 +413,7 @@ func enrollHandler(gossipPort int) http.HandlerFunc {
 		}
 
 		seeds := []string{fmt.Sprintf("%s:%d", requestHostIP(r), gossipPort)}
-		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange, Portal: creds.Portal})
+		writeJSON(w, enrollResponse{GossipKey: creds.GossipKey, Roster: creds.Roster, Seeds: seeds, GlobalIPRange: creds.GlobalIPRange, Portal: creds.Portal, Revoked: creds.Revoked})
 		logger.InfoLogger("p2p enroll: admitted %s (%s)", req.NodeUUID, req.Fingerprint[:23])
 
 	}
@@ -469,7 +472,7 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&er); err != nil {
 		return Creds{}, err
 	}
-	creds := Creds{GossipKey: er.GossipKey, Roster: er.Roster, Seeds: er.Seeds, GlobalIPRange: er.GlobalIPRange, Portal: er.Portal}
+	creds := Creds{GossipKey: er.GossipKey, Roster: er.Roster, Seeds: er.Seeds, GlobalIPRange: er.GlobalIPRange, Portal: er.Portal, Revoked: er.Revoked}
 	if creds.Roster == nil {
 		creds.Roster = map[string]string{}
 	}
@@ -477,6 +480,7 @@ func Join(nodeUUID string, pending config.PendingEnroll) (Creds, error) {
 	if err := SaveCreds(creds); err != nil {
 		return Creds{}, err
 	}
+	removeKnownMembers() // those of a network this node was in before
 	logger.InfoLogger("p2p: enrolled via %s 🟢 (%d member(s) in roster)", pending.Join, len(creds.Roster))
 	return creds, nil
 }

@@ -51,6 +51,29 @@ func TestUpsertRemoveLoad(t *testing.T) {
 	}
 }
 
+// Marking an instance that was removed meanwhile must not bring it back.
+func TestMarkCompletedOnlyChangesAnExistingRecord(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	svc := model.Service{Sname: "app.ns.a.ns", Instance: 0}
+	if err := MarkCompleted(svc.Sname, 0, "exit 0"); err != nil {
+		t.Fatal(err)
+	}
+	if recs, _ := Load(); len(recs) != 0 {
+		t.Fatalf("a record appeared: %v", recs)
+	}
+
+	if err := Upsert(Record{JobName: svc.Sname, Service: svc, DesiredState: DesiredRunning}); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkCompleted(svc.Sname, 0, "exit 0"); err != nil {
+		t.Fatal(err)
+	}
+	if recs, _ := Load(); len(recs) != 1 || !recs[0].Completed || recs[0].StatusDetail != "exit 0" {
+		t.Fatalf("got %+v", recs)
+	}
+}
+
 // A store that cannot be parsed is kept, not overwritten by the next write.
 func TestCorruptStoreIsMovedAside(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())

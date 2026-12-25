@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 )
 
@@ -17,7 +16,9 @@ const P2PClusterID = "p2p"
 const (
 	NodeActive      = "active"
 	NodeMaintenance = "maintenance" // going down on purpose; its services are not rescheduled
-	NodeUnreachable = "unreachable" // a member by gossip, but it did not answer this node
+	// NodeUnreachable: it did not answer this node, or is not in the network at all
+	// right now but has been and was neither revoked nor left on purpose.
+	NodeUnreachable = "unreachable"
 )
 
 // apiCluster is the p2p network in the shape the root reports a cluster in, so clients
@@ -36,9 +37,9 @@ type apiCluster struct {
 	// CpuPercent is the mean CPU usage of the answering nodes, weighted by their cores.
 	CpuPercent    float64 `json:"cpu_percent"`
 	TotalCpuCores int     `json:"total_cpu_cores"`
-	// MemoryInMB is the memory still free across the network, as on a root.
+	// MemoryInMB is the memory still available across the network, as on a root.
 	MemoryInMB int `json:"memory_in_mb"`
-	// MemoryPercent is the share of the network's total memory in use.
+	// MemoryPercent is the share of the network's total memory that is not available.
 	MemoryPercent float64 `json:"memory_percent"`
 	TotalGpuCores int     `json:"total_gpu_cores"`
 	GpuPercent    float64 `json:"gpu_percent"`
@@ -66,6 +67,8 @@ type apiNode struct {
 	Self bool `json:"self"`
 	// Error says why an unreachable node's figures are missing.
 	Error string `json:"error,omitempty"`
+	// LastSeen (unix seconds) is set for a node that is not in the network right now.
+	LastSeen int64 `json:"last_seen,omitempty"`
 
 	// The figures below are reported by the node itself and are zero when it is unreachable.
 	Virtualization []string `json:"virtualization"`
@@ -99,7 +102,6 @@ type apiNodeInstance struct {
 // network is.
 func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) {
 	entries, _ := c.nm.Services()
-	hosted := map[string][]apiNodeInstance{}
 	blocks := map[string]string{}
 	for _, e := range entries {
 		if e.JobName == BlocksJobName {
@@ -107,17 +109,9 @@ func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) 
 			if json.Unmarshal([]byte(e.Meta), &claims) == nil {
 				blocks[e.NodeUUID] = claims.Global
 			}
-			continue
-		}
-		if strings.HasPrefix(e.JobName, "__") {
-			continue
-		}
-		for _, inst := range e.Instances {
-			hosted[e.NodeUUID] = append(hosted[e.NodeUUID], apiNodeInstance{
-				ServiceID: e.JobName, InstanceNumber: inst.InstanceNumber, Status: inst.Status,
-			})
 		}
 	}
+	hosted := hostedInstances(entries)
 
 	cluster := apiCluster{
 		ID: P2PClusterID, ClusterName: P2PClusterID, Mode: "p2p", Active: true,
@@ -135,10 +129,6 @@ func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) 
 		if node.Instances == nil {
 			node.Instances = []apiNodeInstance{}
 		}
-		sort.Slice(node.Instances, func(i, j int) bool {
-			a, b := node.Instances[i], node.Instances[j]
-			return a.ServiceID < b.ServiceID || (a.ServiceID == b.ServiceID && a.InstanceNumber < b.InstanceNumber)
-		})
 		switch capacity := row.Capacity; {
 		case capacity == nil:
 			node.Status = NodeUnreachable
@@ -153,6 +143,8 @@ func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) 
 			node.FreeMemoryMB = int(capacity.FreeMemMB)
 			node.GpuCores, node.GpuPercent = capacity.Vgpus, capacity.GpuPct
 			node.Hostname, node.Architecture, node.VramMB = capacity.Hostname, capacity.Arch, capacity.VramMB
+			// kept to list the node by while it is away
+			c.known.describe(row.NodeUUID, capacity.Hostname, capacity.Arch)
 
 			cluster.ActiveNodes++
 			cluster.TotalCpuCores += node.CpuCores
@@ -174,6 +166,11 @@ func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) 
 		}
 		cluster.Nodes = append(cluster.Nodes, node)
 	}
+	present := map[string]bool{}
+	for _, node := range cluster.Nodes {
+		present[node.NodeID] = true
+	}
+	cluster.Nodes = append(cluster.Nodes, c.absentNodes(present, hosted)...)
 	sort.Slice(cluster.Nodes, func(i, j int) bool { return cluster.Nodes[i].NodeID < cluster.Nodes[j].NodeID })
 	sort.Strings(cluster.Virtualization)
 	sort.Strings(cluster.CSIDrivers)

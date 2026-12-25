@@ -396,20 +396,19 @@ func (c *Controller) InstallAddon(def AddonDefinition, createdBy string) ([]Depl
 // RemoveAddon removes every service of an addon. What the addon itself deployed is not
 // touched: those are applications of their own.
 func (c *Controller) RemoveAddon(name string) error {
-	removed := 0
+	found := false
+	var failed []error
 	prefix := addonAppID(name) + "."
 	for job, d := range c.serviceDetails() {
 		if d.Addon != nil && d.Addon.Name == name && strings.HasPrefix(job, prefix) {
-			if err := c.removeService(job); err != nil {
-				return err
-			}
-			removed++
+			found = true
+			failed = append(failed, c.removeService(job))
 		}
 	}
-	if removed == 0 {
+	if !found {
 		return fmt.Errorf("%w: %s", ErrAddonUnknown, name)
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // ---------- what is installed ----------
@@ -547,7 +546,7 @@ func (c *Controller) apiAddonRemoveHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err := c.RemoveAddon(mux.Vars(r)["name"]); err != nil {
-		status := http.StatusInternalServerError
+		status := removalStatus(err)
 		if errors.Is(err, ErrAddonUnknown) {
 			status = http.StatusNotFound
 		}

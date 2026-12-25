@@ -383,7 +383,7 @@ Identifiers are names, not database ids:
 | `GET /api/applications` | Lists the applications that have at least one service. | Array of application |
 | `GET /api/application/{appID}` | One application. | Application, or `404` |
 | `POST /api/application` | Creates the services in an SLA document ([§6.5](#65-the-sla-document)). It answers as soon as a node accepted each service, before the instances run. A service that exists already is left as it is and still listed in the answer, so a request that was cut off can be sent again. | Array of the applications that were created or extended |
-| `DELETE /api/application/{appID}` | Removes every service of the application. | `{"message": …}`, or `404` |
+| `DELETE /api/application/{appID}` | Removes every service of the application. | `{"message": …}`, or `404`, or `502` when a host did not confirm |
 
 Application:
 
@@ -408,7 +408,7 @@ created.
 | `GET /api/services/{appID}` | Lists the services of one application. | Array of service |
 | `GET /api/service/{serviceID}` | One service. | Service, or `404` |
 | `POST /api/service` | Same as `POST /api/application`: the body is an SLA document. | Array of application |
-| `DELETE /api/service/{serviceID}` | Removes the service with all its instances. | `{"message": …}`, or `404` |
+| `DELETE /api/service/{serviceID}` | Removes the service with all its instances. | `{"message": …}`, or `404`, or `502` when a host did not confirm |
 
 Service:
 
@@ -495,7 +495,7 @@ The network keeps what a service was deployed with, so a portal does not have to
 | Method and path | Does | Answers |
 |---|---|---|
 | `POST /api/service/{serviceID}/instance` | Adds one instance. | The placement result, or `404` with the reason as text |
-| `DELETE /api/service/{serviceID}/instance/{n}` | Removes instance `n`. Removing the last one deletes the service. | Empty, status `200` |
+| `DELETE /api/service/{serviceID}/instance/{n}` | Removes instance `n`. Removing the last one deletes the service. | Empty, status `200`, or `502` when the host did not confirm |
 | `GET /api/service/{serviceID}/instance/{n}/logs` | The end of the instance's log. `tail=<lines>` in `query` sets how much (default 100). | Plain text, relayed as a JSON string |
 
 Placement result:
@@ -520,7 +520,7 @@ from the addon's side.
 | `GET /api/v1/addons` | Lists installed addons. | Array of addon |
 | `GET /api/v1/addons/{name}` | One addon. | Addon, or `404` |
 | `POST /api/v1/addons` | Installs the addon whose definition is the body. Needs `Admin`. | `201` with the addon; `400` with the reason as text; `409` if it is installed |
-| `DELETE /api/v1/addons/{name}` | Removes the addon's services. Needs `Admin`. | `{"message": …}`, or `404` |
+| `DELETE /api/v1/addons/{name}` | Removes the addon's services. Needs `Admin`. | `{"message": …}`, or `404`, or `502` when a host did not confirm |
 | `GET /api/v1/ui-addons` | The addons whose UI can be loaded now. | Array of `{"name", "version", "sdk"}` |
 | any method, `/addon-assets/{name}/{path}` | The addon's UI files, and its backend under `…/api/`. | See [§4.7](#47-addon-requests) |
 
@@ -620,8 +620,8 @@ Cluster fields:
 | `active_nodes` | Nodes that answered. |
 | `cpu_percent`, `gpu_percent` | Mean usage over the answering nodes, weighted by their cores. |
 | `total_cpu_cores`, `total_gpu_cores` | Sum over the answering nodes. |
-| `memory_in_mb` | Memory still free across the network. |
-| `memory_percent` | Share of the network's total memory in use. |
+| `memory_in_mb` | Memory still available across the network. |
+| `memory_percent` | Share of the network's total memory that is not available. |
 | `virtualization`, `csi_drivers` | What at least one node offers. |
 | `last_modified_timestamp` | When the answer was put together, in unix seconds. |
 
@@ -630,17 +630,33 @@ Node fields:
 | Field | Meaning |
 |---|---|
 | `node_id` | The node's UUID. It is the value a `direct` constraint's `node` takes to pin a service to this node. |
-| `hostname`, `architecture` | Reported by the node itself. `""` for an unreachable node or one running a version that does not report them. Host names need not be unique. |
+| `hostname`, `architecture` | Reported by the node itself. `""` for a node running a version that does not report them, and for an unreachable node unless it is not in the network and reported them to this gateway before. Host names need not be unique. |
 | `vram_mb` | The node's GPU memory in total. `0` without GPUs, and for GPUs that share the host's memory. |
 | `address` | The node's IP address inside the network. |
-| `status` | `active`; `maintenance` (going down on purpose, its services stay where they are); or `unreachable` (a member of the network that did not answer the gateway). |
+| `status` | `active`; `maintenance` (going down on purpose, its services stay where they are); or `unreachable` (a member that did not answer the gateway, or a node that was a member and is not in the network now, for example because it is switched off). |
+| `last_seen` | Optional. Only for a node that is not in the network now: when the gateway last saw it, in unix seconds, accurate to an hour. |
 | `self` | `true` for the gateway that answered this request. |
 | `error` | Only for an unreachable node: why. |
+| `memory_mb`, `free_memory_mb`, `memory_percent` | The machine's total memory, the part of it that is available, and the share that is not. A node running an older version reports the memory available to it as `memory_mb`. |
 | `cpu_*`, `memory_*`, `gpu_*`, `virtualization`, `csi_drivers` | Reported by the node itself. Zero or empty for an unreachable node. |
 | `instances` | The service instances the node hosts. Listed for an unreachable node too. |
 | `address_block` | The address block the node takes instance addresses from. Absent until the node has announced it. |
 
 Nodes are ordered by `node_id`. An unreachable node counts towards none of the cluster's totals.
+
+Every node keeps a list of the members it has seen (at most 1,000, the longest absent are dropped
+first), and lists those that are gone as unreachable, with their figures at zero. Their `instances`
+are what they hosted when last seen, without those that run or wait elsewhere by now, each with the
+status it had then (a switched-off node's instances can read `RUNNING`). Their `hostname` and
+`architecture` are those the node last reported to this gateway; a node that never answered such a
+request is listed without them. A node stays listed until it is revoked, or leaves on purpose
+(`NodeEngine leave`, `NodeEngine mode cluster`, or joining another network).
+
+Known limits: the lists are not shared, so a gateway that joined while a node was away does not list
+it; a member that did not receive the word that a node was leaving lists it until the node is
+revoked; a node installed anew has a new id, and its old entry stays until it is revoked; a hostile
+member can fill a list with invented names (up to the bound); and a node revoked on a member whose
+roster is shorter leaves every member with that shorter roster.
 
 Answering this request makes the gateway ask every node for its current figures, over the local
 network. Do not request it more often than a user needs; every 30 seconds is plenty.

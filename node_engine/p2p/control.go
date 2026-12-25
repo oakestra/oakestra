@@ -80,6 +80,9 @@ type Controller struct {
 	details detailsCache
 	// sockets are the API sockets of the addons this node hosts; see addons.go.
 	sockets addonSockets
+
+	// known are the members seen so far, also those that are not here now
+	known knownMembers
 }
 
 // instanceStatus is the status of a hosted instance and the runtime's explanation of it.
@@ -160,8 +163,10 @@ func (c *Controller) Serve() error {
 	router.HandleFunc("/ctrl/maintenance-mark", c.maintenanceMarkHandler).Methods("POST")
 	router.HandleFunc("/ctrl/revoke", c.revokeHandler).Methods("POST")
 	router.HandleFunc("/ctrl/rotate", c.rotateHandler).Methods("POST")
+	router.HandleFunc("/ctrl/forget", c.forgetHandler).Methods("POST")
+	router.HandleFunc("/ctrl/leave", c.leaveHandler).Methods("POST")
 	router.HandleFunc("/ctrl/services", c.servicesHandler).Methods("GET")
-	router.HandleFunc("/ctrl/services/{job}/{instance}", c.undeployHandler).Methods("DELETE")
+	router.HandleFunc("/ctrl/services/{job}/{instance}", c.hostUndeployHandler).Methods("DELETE")
 	router.HandleFunc("/ctrl/logs", c.logsHandler).Methods("GET")
 	router.HandleFunc("/ctrl/capacity", c.capacityHandler).Methods("GET")
 	router.HandleFunc("/ctrl/portal", c.portalLinkHandler).Methods("POST")
@@ -769,6 +774,12 @@ func (c *Controller) ReportStatus(svc model.Service) {
 			if status == StatusRunning {
 				detail = ""
 			}
+			if status == StatusCompleted {
+				// kept, so that a restart of this node does not run the job again
+				if err := store.MarkCompleted(rec.Service.Sname, rec.Service.Instance, detail); err != nil {
+					logger.ErrorLogger("p2p: could not record that %s.%d finished: %v", rec.JobName, rec.Service.Instance, err)
+				}
+			}
 			c.setStatus(rec.JobName, rec.Service.Instance, status, detail)
 			c.advertiseJob(rec.JobName)
 			return
@@ -799,6 +810,7 @@ func (c *Controller) custodyDeleteHandler(w http.ResponseWriter, r *http.Request
 	vars := mux.Vars(r)
 	instance, _ := strconv.Atoi(vars["instance"])
 	DeleteCustody(vars["job"], instance)
+	c.known.dropInstance(vars["job"], instance)
 	if rrIP := r.URL.Query().Get("free_rr"); rrIP != "" {
 		c.ipam.Free(appOf(vars["job"]), rrIP)
 	}
@@ -870,7 +882,9 @@ func (c *Controller) nodeLeaveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusOK)
-	go c.handleNodeLeave(evt.NodeUUID)
+	go c.handleNodeLeave(evt.NodeUUID) // failover does not wait for the bookkeeping
+	// nor does the NetManager, which holds the membership lock until it is answered
+	go c.memberDeparted(evt.NodeUUID, evt.Lost)
 }
 
 func (c *Controller) handleNodeLeave(deadUUID string) {
@@ -1016,7 +1030,21 @@ func (c *Controller) revokeHandler(w http.ResponseWriter, r *http.Request) {
 // keys — rotating them is what actually locks it out.
 func (c *Controller) RevokeAndRotate(revokedUUID string) error {
 	if err := Revoke(revokedUUID); err != nil {
-		return err
+		// Only the member that admitted a node, and those that joined after it, have it
+		// in their roster. Any member that knows the node can revoke it.
+		member, known := c.known.get(revokedUUID)
+		if !known {
+			return err
+		}
+		if _, err := UpdateCreds(func(creds *Creds) error {
+			if creds.Revoked == nil {
+				creds.Revoked = map[string]string{}
+			}
+			creds.Revoked[revokedUUID] = c.ownFingerprint(member)
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
 	creds, ok := LoadCreds()
 	if !ok {
@@ -1104,7 +1132,7 @@ var (
 )
 
 func (c *Controller) applyRotation(req rotateRequest) error {
-	_, err := UpdateCreds(func(creds *Creds) error {
+	updated, err := UpdateCreds(func(creds *Creds) error {
 		creds.GossipKey = req.GossipKey
 		if req.Roster != nil {
 			creds.Roster = req.Roster
@@ -1115,9 +1143,10 @@ func (c *Controller) applyRotation(req rotateRequest) error {
 			}
 			creds.Revoked[uuid] = fp
 		}
-		// a member enrolled again since it was revoked is a member
+		// a member enrolled again since it was revoked is a member; one revoked without
+		// a certificate is, once the rotation's roster holds it
 		for uuid, fp := range creds.Roster {
-			if creds.Revoked[uuid] == fp {
+			if was, revoked := creds.Revoked[uuid]; revoked && (was == fp || was == "" && req.Roster[uuid] != "") {
 				delete(creds.Revoked, uuid)
 			}
 		}
@@ -1129,6 +1158,7 @@ func (c *Controller) applyRotation(req rotateRequest) error {
 	if err != nil {
 		return err
 	}
+	c.known.dropRevoked(updated.Revoked)
 	// The stored seeds may hold the revoked node's address: keep only the members that
 	// are live and still trusted.
 	if len(req.Revoked) > 0 {
@@ -1166,6 +1196,7 @@ func (c *Controller) nodeJoinHandler(w http.ResponseWriter, r *http.Request) {
 		c.rememberMemberSeeds()
 		c.retryPending()
 		c.reReplicateCustody()
+		c.refreshKnownMembers()
 	}()
 }
 
@@ -1182,6 +1213,7 @@ func (c *Controller) seedRefreshLoop() {
 	defer t.Stop()
 	for {
 		c.rememberMemberSeeds()
+		c.refreshKnownMembers()
 		<-t.C
 	}
 }
@@ -1290,6 +1322,12 @@ func (c *Controller) ReconcileP2P() {
 			c.ipam.Free(appOf(rec.JobName), rec.InstanceIP)
 			continue
 		}
+		if rec.Completed {
+			// a finished job is listed as before, not run again
+			c.setStatus(rec.JobName, rec.Service.Instance, StatusCompleted, rec.StatusDetail)
+			c.advertiseJob(rec.JobName)
+			continue
+		}
 		// Reclaim: restart from the store with the SAME IPs and generation, re-advertise.
 		if rec.Service.Addon != "" {
 			if err := c.ensureAddonSocket(rec.Service.Addon); err != nil {
@@ -1351,18 +1389,62 @@ func (c *Controller) servicesHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, views)
 }
 
+// ErrHostUnconfirmed is the error of a removal that the instance's host did not
+// confirm. Nothing was forgotten, so the removal can be tried again.
+var ErrHostUnconfirmed = errors.New("the host did not confirm the removal")
+
+// removalStatus is the HTTP status a failed removal is answered with.
+func removalStatus(err error) int {
+	if errors.Is(err, ErrHostUnconfirmed) {
+		return http.StatusBadGateway
+	}
+	return http.StatusInternalServerError
+}
+
+// hostUndeployHandler serves DELETE /ctrl/services/{job}/{instance}, which both the CLI
+// on this node and another member removing an instance it does not host send. The member
+// only wants this node's copy stopped: it drops custody itself, once every host has
+// confirmed. It is told 404 when there is no copy here.
+func (c *Controller) hostUndeployHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(headerForwarded) == "" {
+		c.undeployHandler(w, r)
+		return
+	}
+	vars := mux.Vars(r)
+	job := vars["job"]
+	instance, _ := strconv.Atoi(vars["instance"])
+	defer c.details.invalidate()
+	records, err := store.Load()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	for _, rec := range records {
+		if rec.JobName == job && rec.Service.Instance == instance {
+			if err := c.stopLocal(rec); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+			}
+			return
+		}
+	}
+	// an advertisement left without a record would keep the instance listed
+	_ = c.nm.Withdraw(job, instance)
+	http.Error(w, "this node does not host the instance", http.StatusNotFound)
+}
+
 func (c *Controller) undeployHandler(w http.ResponseWriter, r *http.Request) {
 	vars := mux.Vars(r)
 	instance, _ := strconv.Atoi(vars["instance"])
 	if err := c.Undeploy(vars["job"], instance); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		http.Error(w, err.Error(), removalStatus(err))
 		return
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
 // Undeploy removes one instance of a service from the network: it is stopped on its
-// host, withdrawn from the registry, and its custody dropped everywhere.
+// host, withdrawn from the registry, and its custody dropped everywhere. A host that
+// does not confirm leaves custody as it was and returns ErrHostUnconfirmed.
 func (c *Controller) Undeploy(job string, instance int) error {
 	defer c.details.invalidate()
 	records, _ := store.Load()
@@ -1377,39 +1459,86 @@ func (c *Controller) Undeploy(job string, instance int) error {
 		}
 	}
 
-	// Not hosted here: forward to the host from the registry.
-	if entries, err := c.nm.Services(); err == nil {
-		members, _ := c.nm.Members()
-		for _, e := range entries {
-			if e.JobName != job || e.NodeUUID == c.NodeUUID || !hostsInstance(e, instance) {
-				continue
-			}
-			for _, m := range members {
-				if m.UUID == e.NodeUUID {
-					url := fmt.Sprintf("%s://%s:%d/ctrl/services/%s/%d", c.scheme, m.IP(), c.ControlPort, job, instance)
-					req, _ := http.NewRequest(http.MethodDelete, url, nil)
-					if resp, err := c.peers.Do(req); err == nil {
-						_ = resp.Body.Close()
-						if resp.StatusCode == http.StatusOK {
-							return nil
-						}
-					}
-				}
-			}
+	// Not hosted here. The registry names the members that advertise the instance. A
+	// host that has dropped out of the network is named by the custody records only.
+	entries, err := c.nm.Services()
+	if err != nil {
+		return fmt.Errorf("%w of %s.%d: %v", ErrHostUnconfirmed, job, instance, err)
+	}
+	members, err := c.nm.Members()
+	if err != nil {
+		return fmt.Errorf("%w of %s.%d: %v", ErrHostUnconfirmed, job, instance, err)
+	}
+	view, complete := c.serviceDetailsView(true)
+	details := view[job]
+
+	hosts := []string{}
+	for _, e := range entries {
+		if e.JobName == job && hostsInstance(e, instance) {
+			hosts = append(hosts, e.NodeUUID)
+		}
+	}
+	if p := details.Placements[instance]; p.Host != "" && !slices.Contains(hosts, p.Host) {
+		hosts = append(hosts, p.Host)
+	}
+	// With nothing naming a host, a custodian that did not answer may know one.
+	if len(hosts) == 0 && !complete && !slices.Contains(details.Pending, instance) {
+		return fmt.Errorf("%w of %s.%d: its host is not known, as not every member answered; try again", ErrHostUnconfirmed, job, instance)
+	}
+	// A revoked node that has dropped out has left for good: it is not waited for.
+	creds, _ := LoadCreds()
+	isMember := func(host string) bool {
+		return slices.ContainsFunc(members, func(m MemberInfo) bool { return m.UUID == host })
+	}
+	hosts = slices.DeleteFunc(hosts, func(host string) bool {
+		_, revoked := creds.Revoked[host]
+		return host == c.NodeUUID || (revoked && !isMember(host))
+	})
+	// Every host has to be there before any is asked: stopping some copies only would
+	// leave the service half removed.
+	for _, host := range hosts {
+		if !isMember(host) {
+			return fmt.Errorf("%w of %s.%d: its host %[4]s is not in the network; try again when it is back, "+
+				"or run `NodeEngine revoke %[4]s` on any member that knows it if it is gone for good",
+				ErrHostUnconfirmed, job, instance, host)
+		}
+	}
+	for _, host := range hosts {
+		if err := c.undeployOn(members, host, job, instance); err != nil {
+			return fmt.Errorf("%w of %s.%d: %v", ErrHostUnconfirmed, job, instance, err)
 		}
 	}
 
-	// Maybe it is only PENDING custody, here or on other nodes: drop it.
-	rrIP := ""
+	// Stopped, or only PENDING custody, here or on other nodes: drop it.
+	rrIP := details.RRIP
 	for _, rec := range LoadCustody() {
 		if rec.Job.JobName == job && rec.Job.Service.Instance == instance {
 			rrIP = rec.Job.RRIP
 		}
 	}
-	if rrIP == "" {
-		rrIP = c.serviceDetails()[job].RRIP
-	}
 	c.forget(job, instance, rrIP)
+	return nil
+}
+
+// undeployOn asks a member to stop its copy of an instance. A member that answers that
+// it has none is done too.
+func (c *Controller) undeployOn(members []MemberInfo, host, job string, instance int) error {
+	i := slices.IndexFunc(members, func(m MemberInfo) bool { return m.UUID == host })
+	target := fmt.Sprintf("%s://%s:%d/ctrl/services/%s/%d", c.scheme, members[i].IP(), c.ControlPort, job, instance)
+	req, err := http.NewRequest(http.MethodDelete, target, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set(headerForwarded, c.NodeUUID)
+	resp, err := c.peers.Do(req)
+	if err != nil {
+		return fmt.Errorf("its host %s did not answer: %v", host, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
+		reason, _ := io.ReadAll(io.LimitReader(resp.Body, maxStatusDetail))
+		return fmt.Errorf("its host %s answered %d: %s", host, resp.StatusCode, strings.TrimSpace(string(reason)))
+	}
 	return nil
 }
 
@@ -1427,8 +1556,17 @@ func hostsInstance(e RegistryEntry, instance int) bool {
 // released: the address belongs to the service, not to an instance or a node.
 func (c *Controller) forget(job string, instance int, rrIP string) {
 	DeleteCustody(job, instance)
+	c.known.dropInstance(job, instance)
 	freeRR := ""
-	if rrIP != "" && len(c.instancesOf(job)) == 0 {
+	// The registry may not have heard yet that a remote host stopped this instance.
+	others := slices.DeleteFunc(c.instancesOf(job), func(n int) bool { return n == instance })
+	// One whose host is away may be known to other custodians only.
+	for n := range c.serviceDetails()[job].Placements {
+		if n != instance {
+			others = append(others, n)
+		}
+	}
+	if rrIP != "" && len(others) == 0 {
 		freeRR = rrIP
 		c.ipam.Free(appOf(job), rrIP)
 	}
@@ -1824,27 +1962,42 @@ func (c *Controller) apiGetApplicationHandler(w http.ResponseWriter, r *http.Req
 // network keeps no record of a service that runs nowhere.
 func (c *Controller) removeService(jobName string) error {
 	instances := c.instancesOf(jobName)
-	// instances parked on other nodes, which this one holds no record of
-	for _, parked := range c.serviceDetails()[jobName].Pending {
-		if !slices.Contains(instances, parked) {
-			instances = append(instances, parked)
+	// Instances only other nodes hold a record of: parked ones, and those whose host
+	// has dropped out of the network.
+	view, complete := c.serviceDetailsView(false)
+	details := view[jobName]
+	others := slices.Clone(details.Pending)
+	for instance := range details.Placements {
+		others = append(others, instance)
+	}
+	for _, instance := range others {
+		if !slices.Contains(instances, instance) {
+			instances = append(instances, instance)
 		}
+	}
+	sort.Ints(instances)
+	if len(instances) == 0 && !complete {
+		return fmt.Errorf("%w of %s: not every member answered; try again", ErrHostUnconfirmed, jobName)
 	}
 	if len(instances) == 0 {
 		return fmt.Errorf("service %s not found", jobName)
 	}
+	// one that cannot be removed now does not keep the others
+	var failed []error
 	for _, instance := range instances {
-		if err := c.Undeploy(jobName, instance); err != nil {
-			return err
-		}
+		failed = append(failed, c.Undeploy(jobName, instance))
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // apiDeleteServiceHandler (DELETE /api/service/{id}) removes a service with all its instances.
 func (c *Controller) apiDeleteServiceHandler(w http.ResponseWriter, r *http.Request) {
 	if err := c.removeService(mux.Vars(r)["id"]); err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		status := http.StatusNotFound
+		if errors.Is(err, ErrHostUnconfirmed) {
+			status = http.StatusBadGateway
+		}
+		http.Error(w, err.Error(), status)
 		return
 	}
 	writeJSON(w, map[string]string{"message": "service deleted"})
@@ -1854,18 +2007,28 @@ func (c *Controller) apiDeleteServiceHandler(w http.ResponseWriter, r *http.Requ
 // of an application, and with them the application.
 func (c *Controller) apiDeleteApplicationHandler(w http.ResponseWriter, r *http.Request) {
 	id := mux.Vars(r)["appID"]
-	removed := 0
+	jobs := []string{}
 	for _, svc := range c.buildServices(false) {
-		if svc.ApplicationID != id {
-			continue
+		if svc.ApplicationID == id {
+			jobs = append(jobs, svc.MicroserviceID)
 		}
-		if err := c.removeService(svc.MicroserviceID); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		removed++
 	}
-	if removed == 0 {
+	// A service whose host has dropped out of the network is not listed, but it is
+	// still part of the application.
+	for job := range c.serviceDetails() {
+		if appID, _, _ := appIDOf(job); appID == id && !slices.Contains(jobs, job) {
+			jobs = append(jobs, job)
+		}
+	}
+	var failed []error
+	for _, job := range jobs {
+		failed = append(failed, c.removeService(job))
+	}
+	if err := errors.Join(failed...); err != nil {
+		http.Error(w, err.Error(), removalStatus(err))
+		return
+	}
+	if len(jobs) == 0 {
 		http.Error(w, fmt.Sprintf("application %s not found", id), http.StatusNotFound)
 		return
 	}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"go_node_engine/config"
+	p2pnode "go_node_engine/p2p"
 	"os"
 	"os/exec"
 
@@ -125,6 +126,13 @@ func applyP2PStartup(initNet bool, join, token, caHash string) error {
 		fmt.Println("Remember to undeploy this node's services at the root orchestrator as well.")
 	}
 
+	// Joining a network while in one leaves the latter.
+	if join != "" && conf.NodeModeOrDefault() == config.MODE_P2P {
+		if _, enrolled := p2pnode.LoadCreds(); enrolled {
+			tellMembersWeLeave()
+		}
+	}
+
 	conf.Mode = config.MODE_P2P
 	if conf.P2P.GossipPort == 0 {
 		conf.P2P = config.GenDefaultP2PConfig()
@@ -165,6 +173,7 @@ func applyClusterMode(address string, port int) error {
 	// mechanism change, so old instances would leave stale overlay state.
 	if conf.NodeModeOrDefault() == config.MODE_P2P {
 		drainBeforeModeSwitch()
+		tellMembersWeLeave()
 	}
 	conf.Mode = config.MODE_CLUSTER
 	conf.ClusterAddress = address
@@ -195,6 +204,23 @@ func drainBeforeModeSwitch() {
 				fmt.Printf("drained %s.%d\n", job, instance)
 			}
 		}
+	}
+}
+
+// leaveP2PNetwork tells the members that this node is leaving, so that they do not
+// keep listing it. A member that does not hear of it lists it as unreachable until it
+// is revoked.
+func leaveP2PNetwork() (p2pnode.LeaveReport, error) {
+	var report p2pnode.LeaveReport
+	err := ctrlPost("/ctrl/leave", nil, &report)
+	return report, err
+}
+
+// tellMembersWeLeave is leaveP2PNetwork for a command that goes on either way.
+func tellMembersWeLeave() {
+	report, err := leaveP2PNetwork()
+	if err != nil || report.Told < report.Members {
+		fmt.Println("Could not tell every other member that this node is leaving; if it does not come back, revoke it on one of them.")
 	}
 }
 
