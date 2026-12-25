@@ -66,6 +66,17 @@ func (f *fakeContainerd) has(id string) bool {
 	return f.containers[id]
 }
 
+// serveFakeContainerd serves f on socket until the test ends.
+func serveFakeContainerd(t *testing.T, f *fakeContainerd, socket string) {
+	listener, err := net.Listen("unix", socket)
+	assert.NilError(t, err)
+	server := grpc.NewServer()
+	containersapi.RegisterContainersServer(server, f)
+	tasksapi.RegisterTasksServer(server, &tasksapi.UnimplementedTasksServer{})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+}
+
 // useFakeContainerd serves f on a socket of its own, as for an engine that just started.
 func useFakeContainerd(t *testing.T, f *fakeContainerd) {
 	// not t.TempDir: with the test's name in it, the path can be too long for a socket
@@ -73,20 +84,12 @@ func useFakeContainerd(t *testing.T, f *fakeContainerd) {
 	assert.NilError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	socket := filepath.Join(dir, "c.sock")
-	listener, err := net.Listen("unix", socket)
-	assert.NilError(t, err)
-	server := grpc.NewServer()
-	containersapi.RegisterContainersServer(server, f)
-	tasksapi.RegisterTasksServer(server, &tasksapi.UnimplementedTasksServer{})
-	go func() { _ = server.Serve(listener) }()
+	serveFakeContainerd(t, f, socket)
 
 	previous := containerdSocket
 	containerdSocket = socket
 	startupCleanup = sync.Once{}
-	t.Cleanup(func() {
-		containerdSocket = previous
-		server.Stop()
-	})
+	t.Cleanup(func() { containerdSocket = previous })
 }
 
 func TestOnlyTheFirstRuntimeRemovesContainers(t *testing.T) {
