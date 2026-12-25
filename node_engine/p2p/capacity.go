@@ -36,6 +36,8 @@ type Capacity struct {
 	Services   int      `json:"services"`
 	// Bid is this node's answer to the hypothetical job in the query, if one was given.
 	Bid *BidResponse `json:"bid,omitempty"`
+	// Usage is what each instance on this node uses.
+	Usage []InstanceUsage `json:"usage,omitempty"`
 }
 
 // MemberCapacity is one row of a network capacity sweep. Error is set when the
@@ -83,6 +85,7 @@ func (c *Controller) localCapacity(req *BidRequest) Capacity {
 	if records, err := store.Load(); err == nil {
 		capacity.Services = len(records)
 	}
+	capacity.Usage = c.usage.current()
 	if req != nil {
 		bid := c.evaluateBid(*req)
 		capacity.Bid = &bid

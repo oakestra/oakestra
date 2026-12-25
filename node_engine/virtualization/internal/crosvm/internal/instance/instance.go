@@ -534,3 +534,8 @@ func buildEtcEnvironmentString(env []string) string {
 
 	return result.String()
 }
+
+// CgroupPath is the cgroup the instance's VM runs in.
+func (i *Instance) CgroupPath() string {
+	return cgroup.GetMachineCgroupPath(i.machineName)
+}

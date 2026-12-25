@@ -336,6 +336,9 @@ class FakeResourceAbstractor:
         for field in INSTANCE_UPDATE_FIELDS:
             instance[field] = data.get(field)
         instance["status_detail"] = data.get("status_detail", "No extra information")
+        for field in ("network_in_bytes", "network_out_bytes", "network_since"):
+            if data.get(field) is not None:
+                instance[field] = data[field]
         return 200, copy.deepcopy(job)
 
     def _delete_instance(self, request, id, n):

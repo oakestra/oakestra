@@ -93,6 +93,13 @@ type apiNodeInstance struct {
 	ServiceID      string `json:"service_id"`
 	InstanceNumber int    `json:"instance_number"`
 	Status         string `json:"status"`
+	// What the instance uses, as InstanceUsage has it; left out when it is not known.
+	CpuPercent  *float64 `json:"cpu_percent,omitempty"`
+	MemoryBytes *uint64  `json:"memory_bytes,omitempty"`
+
+	NetworkInBytes  *uint64 `json:"network_in_bytes,omitempty"`
+	NetworkOutBytes *uint64 `json:"network_out_bytes,omitempty"`
+	NetworkSince    *int64  `json:"network_since,omitempty"`
 }
 
 // apiClustersHandler serves GET /api/clusters: a list holding the one cluster a p2p
@@ -148,6 +155,7 @@ func (c *Controller) apiClustersHandler(w http.ResponseWriter, r *http.Request) 
 			}
 			node.Virtualization = append(node.Virtualization, capacity.Runtimes...)
 			node.CSIDrivers = append(node.CSIDrivers, capacity.CSIDrivers...)
+			node.addUsage(capacity.Usage)
 			node.CpuCores, node.CpuPercent = capacity.Vcpus, capacity.CpuPct
 			node.MemoryMB, node.MemoryPercent = capacity.MemoryMB, capacity.MemoryUsedPct
 			node.FreeMemoryMB = int(capacity.FreeMemMB)

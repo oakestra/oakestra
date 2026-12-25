@@ -6,6 +6,7 @@ import (
 	"go_node_engine/logger"
 	"go_node_engine/model"
 	"go_node_engine/util/iotools"
+	"go_node_engine/util/netusage"
 	"go_node_engine/util/taskid"
 	"go_node_engine/virtualization/internal/crosvm/internal/image"
 	"go_node_engine/virtualization/internal/crosvm/internal/instance"
@@ -248,7 +249,7 @@ func (r *Runtime) reportResources(notifyHandler func(res []model.Resources)) {
 
 		serviceName := taskid.ExtractServiceName(id)
 		instanceNumber := taskid.ExtractInstanceNumber(id)
-		resourcesList = append(resourcesList, model.Resources{
+		resources := model.Resources{
 			Cpu:      cpu,
 			Memory:   memory,
 			Disk:     "0",
@@ -257,7 +258,9 @@ func (r *Runtime) reportResources(notifyHandler func(res []model.Resources)) {
 			Runtime:  string(model.CROSVM_RUNTIME),
 			Instance: instanceNumber,
 			Status:   model.SERVICE_RUNNING,
-		})
+		}
+		resources.SetTraffic(netusage.OfCgroup(inst.CgroupPath()))
+		resourcesList = append(resourcesList, resources)
 	}
 
 	resourcesList = append(resourcesList, model.InstantiatingResources(model.CROSVM_RUNTIME)...)

@@ -22,6 +22,12 @@ type RuntimeInterface interface {
 	Stop()
 }
 
+// UsageMonitoring is a runtime that can read what its instances use without changing
+// anything, which p2p mode asks for on its own cycle.
+type UsageMonitoring interface {
+	Usage() []model.Usage
+}
+
 type RuntimeMonitoring interface {
 	ResourceMonitoring(every time.Duration, notifyHandler func(res []model.Resources))
 }

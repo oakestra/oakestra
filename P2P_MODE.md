@@ -1170,6 +1170,16 @@ records, which is the only record of the addon there is.
 | `GET /ctrl/capacity[?network=1&runtime=&memory=&vcpus=&vgpus=&csi=]` | CLI / peer | Local or network capacity sweep, optional hypothetical bid |
 | `/api/*` | oak CLI | Root-compatible subset ([§11](#11-using-the-oak-cli)) |
 
+**Usage per instance.** Every 5 seconds a node reads what the instances it hosts use
+([usage.go](node_engine/p2p/usage.go)): from their cgroups for containers and crosvm VMs, from
+the qemu process for unikernels. It only reads; the service monitor of cluster mode, which also
+removes containers without a task, does not run. The last reading is in the node's
+`/ctrl/capacity` answer as `usage`, so `/api/clusters` needs no extra requests. CPU is the share
+of the whole machine; memory is in bytes and includes the page cache. Traffic is read from
+`/proc/<pid>/net/dev` of the instance's own network namespace, its end of the veth pair only
+([netusage](node_engine/util/netusage/netusage.go)). What cannot be read is left
+out. The fields are described in [P2P_PORTAL.md](P2P_PORTAL.md).
+
 ### 13.2 Placement wire types
 
 ```go

@@ -216,6 +216,9 @@ def update_instance_resources(
             memory_percent=resources.memory_percent,
             disk=resources.disk,
             logs=resources.logs,
+            network_in_bytes=resources.network_in_bytes,
+            network_out_bytes=resources.network_out_bytes,
+            network_since=resources.network_since,
         ),
     )
 

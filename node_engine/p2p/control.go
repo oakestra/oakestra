@@ -39,6 +39,9 @@ type Controller struct {
 	// DeployFn/UndeployFn wrap the runtime manager (wired by the daemon).
 	DeployFn   func(model.Service) error
 	UndeployFn func(sname string, instance int) error
+	// UsageFn reads what the hosted instances have used; see SampleUsage.
+	UsageFn func() []model.Usage
+	usage   usageSampler
 
 	nm     *NMClient
 	ipam   *IPAM
