@@ -1,6 +1,8 @@
 package p2p
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -76,10 +78,16 @@ func TestTokenSingleUseAndExpiry(t *testing.T) {
 	if err := consumeToken("dead.beef"); err == nil {
 		t.Fatal("unknown token accepted")
 	}
-	// expired token
-	expired, _ := MintToken(-time.Minute)
-	if err := consumeToken(expired); err == nil {
-		t.Fatal("expired token accepted")
+	// expired token: stored directly, as saving would drop it
+	expired, _ := MintToken(time.Hour)
+	list := loadTokens()
+	list[len(list)-1].Expiry = time.Now().Add(-time.Minute).Unix()
+	data, _ := json.Marshal(list)
+	if err := os.WriteFile(tokensPath(), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := consumeToken(expired); err == nil || err.Error() != "token expired" {
+		t.Fatalf("expired token: %v", err)
 	}
 }
 

@@ -371,10 +371,7 @@ var (
 			if err != nil {
 				return err
 			}
-			enrollPort := conf.P2P.EnrollPort
-			if enrollPort == 0 {
-				enrollPort = 50106
-			}
+			enrollPort := p2pnode.EnrollPort(conf.P2P.EnrollPort)
 			myIP := model.GetNodeInfo().Ip
 
 			// Install lines reproduced verbatim from today's flow; the join logic lives

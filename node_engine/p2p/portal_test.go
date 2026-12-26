@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,6 +117,8 @@ func fastPortalTiming(t *testing.T) {
 type meshNetManager struct {
 	mu      sync.Mutex
 	members []string
+	addr    string                   // the gossip endpoint every member announces
+	addrs   map[string]string        // members that announce another one
 	entries map[string]RegistryEntry // by job name + node
 }
 
@@ -150,14 +153,18 @@ func newPortalNode(t *testing.T, portal *fakePortal, peerPort int, members ...st
 	if _, err := Genesis("self", ""); err != nil {
 		t.Fatal(err)
 	}
-	nm := &meshNetManager{members: members, entries: map[string]RegistryEntry{}}
+	nm := &meshNetManager{members: members, addr: "127.0.0.1:7946", entries: map[string]RegistryEntry{}}
 	router := mux.NewRouter()
 	router.HandleFunc("/p2p/members", func(w http.ResponseWriter, _ *http.Request) {
 		nm.mu.Lock()
 		defer nm.mu.Unlock()
 		out := make([]MemberInfo, 0, len(nm.members))
 		for _, uuid := range nm.members {
-			out = append(out, MemberInfo{UUID: uuid, Addr: "127.0.0.1:7946"})
+			addr := nm.addr
+			if own, ok := nm.addrs[uuid]; ok {
+				addr = own
+			}
+			out = append(out, MemberInfo{UUID: uuid, Addr: addr})
 		}
 		writeJSON(w, out)
 	})
@@ -307,7 +314,8 @@ func TestGatewayAnswersRequestsOverItsConnection(t *testing.T) {
 	conn, gateway := nextConnection(t, portal)
 	var hello portalMessage
 	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "hello" || hello.NodeID != "self" ||
-		hello.InstallationID != testInstallation || hello.Protocol != PortalProtocol || gateway != "self" {
+		hello.InstallationID != testInstallation || hello.Protocol != PortalProtocol || gateway != "self" ||
+		!slices.Equal(hello.Features, []string{PortalFeatureAddonAssets, PortalFeatureInvites}) {
 		t.Fatalf("hello: %+v (%v)", hello, err)
 	}
 	waitFor(t, "the node to report itself connected", func() bool { return c.PortalStatus().Connected })

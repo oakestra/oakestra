@@ -80,6 +80,8 @@ type issuedToken struct {
 	Hash   string `json:"hash"` // sha256 of the full token — the secret itself is never stored
 	Expiry int64  `json:"expiry"`
 	Used   bool   `json:"used"`
+	// API marks a token made for POST /api/v1/invites: only those are capped.
+	API bool `json:"api,omitempty"`
 }
 
 func credsDir() (string, error) {
@@ -135,6 +137,13 @@ func saveCreds(c Creds) error {
 	credsEpoch.Add(1)
 	return nil
 }
+
+// The reasons a join token is refused. They are told to whoever presented it.
+var (
+	errTokenUsed    = errors.New("token already used")
+	errTokenExpired = errors.New("token expired")
+	errTokenUnknown = errors.New("unknown token")
+)
 
 // errNotEnrolled is returned when the node has no stored credentials.
 var errNotEnrolled = errors.New("this node is not enrolled in a p2p network")
@@ -259,7 +268,13 @@ func loadTokens() []issuedToken {
 	return list
 }
 
+// expired says whether a token's time is up.
+func (t issuedToken) expired() bool { return time.Now().Unix() > t.Expiry }
+
+// saveTokens stores the list without the expired tokens. Used ones are kept until then,
+// so that a second attempt is told what is wrong.
 func saveTokens(list []issuedToken) error {
+	list = slices.DeleteFunc(list, issuedToken.expired)
 	dir, err := credsDir()
 	if err != nil {
 		return err
@@ -268,28 +283,93 @@ func saveTokens(list []issuedToken) error {
 	return iotools.WriteFileAtomic(filepath.Join(dir, "tokens.json"), data, 0o600)
 }
 
+// updateTokens changes the stored tokens: what change returns is stored, unless it
+// returns an error. The caller holds credsMu. The daemon and the CLI both write the
+// file, so it is locked against other processes too: a lost "used" mark would let a
+// token admit a second node.
+func updateTokens(change func([]issuedToken) ([]issuedToken, error)) error {
+	dir, err := credsDir()
+	if err != nil {
+		return err
+	}
+	unlock, err := lockFile(filepath.Join(dir, "tokens.lock"))
+	if err != nil {
+		return fmt.Errorf("cannot lock the join tokens: %w", err)
+	}
+	defer unlock()
+	list, err := change(loadTokens())
+	if err != nil {
+		return err
+	}
+	return saveTokens(list)
+}
+
+// dropAPITokens removes the unused tokens made for the API. The caller holds credsMu.
+func dropAPITokens() error {
+	return updateTokens(func(list []issuedToken) ([]issuedToken, error) {
+		return slices.DeleteFunc(list, func(t issuedToken) bool { return t.API && !t.Used }), nil
+	})
+}
+
 // MintToken creates a single-use join token "<id>.<secret>" valid for ttl. Only the
 // token's hash is stored.
 func MintToken(ttl time.Duration) (string, error) {
+	tokens, _, err := mintTokens(1, ttl, false)
+	if err != nil {
+		return "", err
+	}
+	return tokens[0], nil
+}
+
+// mintTokens creates count tokens like MintToken, all or none, and returns when they
+// expire. Tokens for the API are refused beyond maxOpenTokens; those of the CLI are
+// neither refused nor counted, so that its use cannot lock the API out.
+func mintTokens(count int, ttl time.Duration, api bool) ([]string, time.Time, error) {
+	expiry := time.Unix(time.Now().Add(ttl).Unix(), 0).UTC()
+	tokens := make([]string, count)
+	issued := make([]issuedToken, count)
+	for i := range tokens {
+		var err error
+		if tokens[i], issued[i], err = newToken(expiry); err != nil {
+			return nil, time.Time{}, err
+		}
+		issued[i].API = api
+	}
+	credsMu.Lock()
+	defer credsMu.Unlock()
+	err := updateTokens(func(list []issuedToken) ([]issuedToken, error) {
+		if api {
+			open := count
+			for _, t := range list {
+				if t.API && !t.Used && !t.expired() {
+					open++
+				}
+			}
+			if open > maxOpenTokens {
+				return nil, errTooManyTokens
+			}
+		}
+		return append(list, issued...), nil
+	})
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return tokens, expiry, nil
+}
+
+// newToken creates a token and the record that is kept of it.
+func newToken(expiry time.Time) (string, issuedToken, error) {
 	idB := make([]byte, 3)
 	secretB := make([]byte, 12)
 	if _, err := rand.Read(idB); err != nil {
-		return "", err
+		return "", issuedToken{}, err
 	}
 	if _, err := rand.Read(secretB); err != nil {
-		return "", err
+		return "", issuedToken{}, err
 	}
 	token := hex.EncodeToString(idB) + "." + hex.EncodeToString(secretB)
 	sum := sha256.Sum256([]byte(token))
-	credsMu.Lock()
-	defer credsMu.Unlock()
-	list := loadTokens()
-	list = append(list, issuedToken{
-		ID:     hex.EncodeToString(idB),
-		Hash:   hex.EncodeToString(sum[:]),
-		Expiry: time.Now().Add(ttl).Unix(),
-	})
-	return token, saveTokens(list)
+	return token, issuedToken{ID: hex.EncodeToString(idB), Hash: hex.EncodeToString(sum[:]), Expiry: expiry.Unix()}, nil
 }
 
 // consumeToken validates a presented token and marks it used (single-use). The caller
@@ -297,21 +377,22 @@ func MintToken(ttl time.Duration) (string, error) {
 func consumeToken(token string) error {
 	sum := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(sum[:])
-	list := loadTokens()
-	for i, t := range list {
-		if t.Hash != hash {
-			continue
+	return updateTokens(func(list []issuedToken) ([]issuedToken, error) {
+		for i, t := range list {
+			if t.Hash != hash {
+				continue
+			}
+			if t.Used {
+				return nil, errTokenUsed
+			}
+			if t.expired() {
+				return nil, errTokenExpired
+			}
+			list[i].Used = true
+			return list, nil
 		}
-		if t.Used {
-			return errors.New("token already used")
-		}
-		if time.Now().Unix() > t.Expiry {
-			return errors.New("token expired")
-		}
-		list[i].Used = true
-		return saveTokens(list)
-	}
-	return errors.New("unknown token")
+		return nil, errTokenUnknown
+	})
 }
 
 // ---------- enrollment endpoint + join flow ----------
@@ -344,6 +425,17 @@ var (
 
 	errUUIDTaken = errors.New("a member with this node UUID exists already: revoke it before enrolling the node anew")
 )
+
+// DefaultEnrollPort is where members serve enrollment unless configured otherwise.
+const DefaultEnrollPort = 50106
+
+// EnrollPort is the enrollment port a member uses, given the configured one.
+func EnrollPort(configured int) int {
+	if configured == 0 {
+		return DefaultEnrollPort
+	}
+	return configured
+}
 
 // ServeEnrollment runs the members-only onboarding endpoint on :<enrollPort> over TLS
 // with the node's self-signed cert. Every member runs it — "any node can onboard".
@@ -400,12 +492,17 @@ func enrollHandler(gossipPort int) http.HandlerFunc {
 			return nil
 		})
 		if err != nil {
-			status := http.StatusForbidden
-			if errors.Is(err, errNotEnrolled) {
-				status = http.StatusServiceUnavailable
-			}
 			logger.ErrorLogger("p2p enroll: rejected join from %s: %v", req.NodeUUID, err)
-			http.Error(w, err.Error(), status)
+			switch {
+			case errors.Is(err, errUUIDTaken), errors.Is(err, errTokenUsed),
+				errors.Is(err, errTokenExpired), errors.Is(err, errTokenUnknown):
+				http.Error(w, err.Error(), http.StatusForbidden)
+			case errors.Is(err, errNotEnrolled):
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			default:
+				// a fault of this node, whose text names its files: anyone can ask here
+				http.Error(w, "this node cannot admit anyone at the moment: see its log", http.StatusServiceUnavailable)
+			}
 			return
 		}
 

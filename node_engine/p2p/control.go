@@ -229,6 +229,7 @@ func (c *Controller) apiRoutes(router *mux.Router) {
 	router.HandleFunc("/api/v1/addons/{name}", c.apiAddonRemoveHandler).Methods("DELETE")
 	router.HandleFunc("/api/v1/ui-addons", c.apiUIAddonsHandler).Methods("GET")
 	router.HandleFunc("/addon-assets/{name}/{path:.*}", c.addonAssetsHandler)
+	router.HandleFunc("/api/v1/invites", c.apiInvitesHandler).Methods("POST")
 }
 
 // ---------- deploy (coordinator role) ----------
@@ -1119,6 +1120,14 @@ func (c *Controller) applyRotation(req rotateRequest) error {
 		for uuid, fp := range creds.Roster {
 			if creds.Revoked[uuid] == fp {
 				delete(creds.Revoked, uuid)
+			}
+		}
+		// The revoked node may hold a token the API handed out here, which would let it
+		// back in. Dropped before the new key is stored, so no enrollment comes between.
+		// The revocation goes ahead even if this fails.
+		if len(req.Revoked) > 0 {
+			if err := dropAPITokens(); err != nil {
+				logger.ErrorLogger("p2p: could not drop the open join tokens of the API: %v", err)
 			}
 		}
 		return nil

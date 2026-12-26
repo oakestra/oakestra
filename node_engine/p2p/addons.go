@@ -504,9 +504,11 @@ func (c *Controller) apiAddonHandler(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "addon not installed", http.StatusNotFound)
 }
 
-// mayManageAddons says whether the caller may install and remove addons: the CLI on a
-// node, or a portal user who administers the network. An addon may not.
-func mayManageAddons(r *http.Request) bool {
+// mayAdminister says whether the caller may do what only an administrator of the network
+// may, such as installing addons or inviting nodes: the CLI on a node, or a portal user
+// with the Admin role. An addon may not. Inviting nodes also needs this node's own
+// certificate from a caller without a portal, which the invites handler checks.
+func mayAdminister(r *http.Request) bool {
 	if _, isAddon := r.Context().Value(addonCallerKey{}).(string); isAddon {
 		return false
 	}
@@ -517,7 +519,7 @@ func mayManageAddons(r *http.Request) bool {
 // apiAddonInstallHandler (POST /api/v1/addons) installs the addon whose definition is
 // the body.
 func (c *Controller) apiAddonInstallHandler(w http.ResponseWriter, r *http.Request) {
-	if !mayManageAddons(r) {
+	if !mayAdminister(r) {
 		http.Error(w, "installing an addon needs the "+RoleAdmin+" role", http.StatusForbidden)
 		return
 	}
@@ -542,7 +544,7 @@ func (c *Controller) apiAddonInstallHandler(w http.ResponseWriter, r *http.Reque
 }
 
 func (c *Controller) apiAddonRemoveHandler(w http.ResponseWriter, r *http.Request) {
-	if !mayManageAddons(r) {
+	if !mayAdminister(r) {
 		http.Error(w, "removing an addon needs the "+RoleAdmin+" role", http.StatusForbidden)
 		return
 	}

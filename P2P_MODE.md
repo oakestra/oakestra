@@ -153,7 +153,7 @@ All of `50103–50106` must be reachable between peers. mDNS (UDP 5353 multicast
 | `/etc/oakestra/conf.json` | `mode`, `node_uuid`, and the `p2p` block ([§13.3](#133-configuration-p2p-block-of-etcoakestraconfjson)). Holds one-shot join parameters until enrollment succeeds. |
 | `/etc/oakestra/p2p/node.key`, `node.crt` | The node's ECDSA P-256 key and self-signed cert (`0600`). The key never leaves the node. |
 | `/etc/oakestra/p2p/creds.json` | Gossip PSK, roster (`node_uuid → sha256 fingerprint`), seed list — refreshed from the live membership so a restart has peers to dial (`0600`). |
-| `/etc/oakestra/p2p/tokens.json` | Join tokens this node minted. Stores **hashes only**, with expiry and used flag. |
+| `/etc/oakestra/p2p/tokens.json` | Join tokens this node minted. Stores **hashes only**, with expiry and used flag. `tokens.lock` beside it is held while it is changed. |
 | `/var/lib/oakestra/deployments.json` | What this node hosts: service, RR IP, instance IP, generation, desired state. Used for reboot recovery. |
 | `/var/lib/oakestra/ipam.json` | IPs allocated from this node's `/24`. |
 | `/var/lib/oakestra/custodian/<job>.json` | Custody records: SLA copies for jobs this node is a custodian of, including PENDING jobs. |
@@ -303,8 +303,16 @@ sequenceDiagram
 
 Properties:
 
-- **Any member can onboard, and only members can.** Every member runs `/enroll`, and only
-  members hold the PSK to hand out and can mint tokens.
+- **Any member can onboard, and only members can mint tokens.** Every member runs `/enroll`, and
+  only members hold the PSK to hand out. Besides `addp2p`, `POST /api/v1/invites` mints tokens, for
+  the CLI on that member (recognised by the node's own certificate) and for a linked portal's users
+  with the `Admin` role ([P2P_PORTAL.md](P2P_PORTAL.md), §6.7). Other members and addons are
+  refused.
+- **The API** gives as the address to join the one the member announces to the others in the
+  gossip, and hands out at most 100 unused, unexpired tokens per node. An unused one counts until
+  it expires or a revocation drops it. `addp2p` has no such limit and prints the node's own idea
+  of its address.
+- **The token file** is locked while it is changed, since the daemon and `addp2p` both write it.
 - **Tokens** are single-use, have a TTL (`--ttl`, default 1 h), and are stored as hashes only. Reuse,
   expiry and unknown tokens are rejected with `403`. Of two requests presenting the same token at
   the same moment only one is admitted. The token can be given in the `OAKESTRA_P2P_TOKEN`
@@ -365,19 +373,23 @@ the wire than an unencrypted one, and the host does not have to fragment it.
 3. Fan out `/ctrl/rotate {gossip_key, roster, revoked}` to every other live member over mTLS. The
    control plane is unaffected by the PSK change, so the fan-out keeps working mid-rotation. A
    member the rotation does not reach is offered it again every 30 s for 10 minutes.
-4. Each member (and finally the revoker itself) saves the new credentials and calls NetManager
-   `/p2p/rotate`. That installs the new key in the memberlist keyring, makes it primary, drops the
-   old one, and re-keys the data plane. No restart is needed. Tunnel packets sealed under the old
+4. Each member (and finally the revoker itself) drops its unused join tokens made by
+   `POST /api/v1/invites`, saves the new credentials and calls NetManager `/p2p/rotate`. That
+   installs the new key in the memberlist keyring, makes it primary, drops the old one, and
+   re-keys the data plane. No restart is needed. Tunnel packets sealed under the old
    data key are still opened for 60 s, since members do not rotate at the same instant.
 
 The revoked node still holds only the old PSK, so it can no longer read or inject gossip, nor,
 once the 60 s have passed, tunnel traffic. Its certificate stops being accepted on the control
 plane at once, including on a resumed TLS session, even though its `__roster__` announcement
 stays in the registry until memberlist declares it dead (see [§10.2](#102-host-failure--failover)).
+Unused tokens of `addp2p` are **not** dropped: whoever holds one, the revoked node included, can
+still join with it at the member that made it, until it expires.
 Enrolling the node again with a new token makes it a member again.
 
-If the daemon is down, the CLI falls back to removing the node from the local roster only. A
-member the rotation never reached cannot decrypt gossip any more and has to re-enroll.
+If the daemon is down, the CLI falls back to removing the node from the local roster only; no
+token is dropped. A member the rotation never reached cannot decrypt gossip any more and has to
+re-enroll.
 
 ---
 
@@ -1169,6 +1181,7 @@ records, which is the only record of the addon there is.
 | `GET /ctrl/logs?job=&instance=&tail=` | CLI / peer | Logs, proxied once to the host |
 | `GET /ctrl/capacity[?network=1&runtime=&memory=&vcpus=&vgpus=&csi=]` | CLI / peer | Local or network capacity sweep, optional hypothetical bid |
 | `/api/*` | oak CLI | Root-compatible subset ([§11](#11-using-the-oak-cli)) |
+| `POST /api/v1/invites` | CLI on this node / portal user with `Admin` | Mint join tokens ([§5.3](#53-admission-addp2p--enroll)) |
 
 ### 13.2 Placement wire types
 
@@ -1207,7 +1220,7 @@ in this file. They live under `/etc/oakestra/p2p/`.
 | p2p CLI | `oakestra/node_engine/cmd/p2pcli.go` |
 | Daemon wiring | `oakestra/node_engine/internal/daemon/nodeengined.go` |
 | Controller, placement, capabilities, custody, duplicates, SLA, IPAM | `oakestra/node_engine/p2p/` |
-| Enrollment, identity, mTLS | `oakestra/node_engine/p2p/enroll.go`, `tlsauth.go` |
+| Enrollment, invitations, identity, mTLS | `oakestra/node_engine/p2p/enroll.go`, `invites.go`, `tlsauth.go` |
 | Deployment store | `oakestra/node_engine/internal/store/` |
 | `bestRandomFit` | `oakestra/scheduler/calculate/schedulers/bestrandomfit/` |
 | Membership, registry, resolver, discovery | `oakestra/net_manager/p2p/` |
