@@ -675,7 +675,7 @@ func (c *Controller) servePortal(parent context.Context, link PortalLink) (retry
 		return conn.WriteJSON(msg)
 	}
 	if err := send(portalMessage{Type: "hello", Protocol: PortalProtocol, InstallationID: link.InstallationID, NodeID: c.NodeUUID,
-		Features: []string{PortalFeatureAddonAssets}}); err != nil {
+		Features: []string{PortalFeatureAddonAssets, PortalFeatureInvites}}); err != nil {
 		return 0, err
 	}
 
@@ -793,7 +793,9 @@ const (
 	// PortalFeatureAddonAssets is announced in the hello message by a node that
 	// answers requests under /addon-assets/.
 	PortalFeatureAddonAssets = "addon-assets"
-	addonAssetsPrefix        = "/addon-assets/"
+	// PortalFeatureInvites is announced by a node that answers POST /api/v1/invites.
+	PortalFeatureInvites = "invites"
+	addonAssetsPrefix    = "/addon-assets/"
 )
 
 // Headers that pass between a dashboard and an addon. Everything else stays behind:

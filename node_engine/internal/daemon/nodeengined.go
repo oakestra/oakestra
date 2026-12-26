@@ -128,10 +128,7 @@ func main() {
 		}
 		// Every member runs the enrollment endpoint — any member can onboard.
 		go func() {
-			enrollPort := configs.P2P.EnrollPort
-			if enrollPort == 0 {
-				enrollPort = 50106
-			}
+			enrollPort := p2pnode.EnrollPort(configs.P2P.EnrollPort)
 			if err := p2pnode.ServeEnrollment(configs.NodeUUID, enrollPort, configs.P2P.GossipPort); err != nil {
 				logger.ErrorLogger("P2P enrollment endpoint failed: %v", err)
 			}

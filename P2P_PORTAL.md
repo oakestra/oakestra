@@ -164,11 +164,12 @@ Every message is one WebSocket text frame holding one JSON object with a `type`.
 **`hello`**, node to portal, first message after connecting:
 
 ```json
-{"type": "hello", "protocol": 1, "installation_id": "inst-7f3a", "node_id": "4c1e…", "features": ["addon-assets"]}
+{"type": "hello", "protocol": 1, "installation_id": "inst-7f3a", "node_id": "4c1e…", "features": ["addon-assets", "invites"]}
 ```
 
 `features` names what the node understands beyond the base protocol. A node without
-`addon-assets` in it does not answer the requests of [§4.7](#47-addon-requests).
+`addon-assets` in it does not answer the requests of [§4.7](#47-addon-requests), and one without
+`invites` does not have `POST /api/v1/invites` ([§6.7](#67-inviting-nodes)).
 
 **`request`**, portal to node:
 
@@ -350,6 +351,8 @@ The token's `roles` claim is a list of strings. The role names are the root orch
 |---|---|
 | `GET` | `Admin`, `Organization_Admin`, `Application_Provider`, `Infrastructure_Provider` |
 | Anything else | `Admin`, `Application_Provider` |
+
+Some requests ask for more, such as installing an addon or inviting nodes: they need `Admin`.
 
 A token with none of these roles is refused with `403`. Within a network, roles are all there is:
 applications have no owner, so a user who may change applications may change all of them.
@@ -684,6 +687,59 @@ orchestrator accepts:
 - An SLA can add services to an application that already exists by naming that application.
 - `visibility` and the address rules are described in [P2P_MODE.md](P2P_MODE.md), §9.5 and §9.6.
 
+### 6.7 Inviting nodes
+
+A new node joins with a single-use token. A portal asks for one when a user adds a node, rather
+than keeping long-lived tokens in store. The node says in `hello` that it can, with the feature
+`invites`.
+
+| Method and path | Does | Answers |
+|---|---|---|
+| `POST /api/v1/invites` | Mints join tokens. Needs `Admin`. | `201` with the invitation |
+
+The body and both of its fields are optional:
+
+```json
+{"count": 1, "ttl_seconds": 3600}
+```
+
+`count` is 1 to 10 (default 1), `ttl_seconds` 300 (5 minutes) to 604800 (7 days), default 3600.
+
+```json
+{
+  "address": "192.168.1.11:50106",
+  "ca_hash": "sha256:ab12…",
+  "tokens": ["3fa9c1.8e2b…"],
+  "expires_at": "2026-12-26T14:00:00Z"
+}
+```
+
+Each new node uses one token:
+
+```bash
+NodeEngine -d --p2p --join <address> --token <token> --ca-hash <ca_hash>
+```
+
+- `address` is the answering node's enrollment port at the address it announces to the other nodes
+  (with a fixed `public_ip`, that one). A new node has to be able to reach it. IPv6 addresses are
+  in brackets.
+- The tokens work at that node only, so keep the four values together.
+- Every request mints new tokens: do not repeat one that may have succeeded more often than needed.
+  Unused invitations, those of a lost answer too, count until they expire.
+- A token stays valid until it expires even if the user loses the `Admin` role or the network is
+  unlinked. Revoking a member drops the unused tokens of this route on every node the key rotation
+  reaches.
+- **A token admits a machine to the network. Do not cache, log or store this answer.** The node
+  sends `Cache-Control: no-store`, but the relay carries only the status and the body.
+
+| Status | When |
+|---|---|
+| `400` | The body is not as above. |
+| `403` | The user does not have the `Admin` role. Addons are refused too, and so is any node but the answering one itself when it asks directly. |
+| `409` | Too many tokens from this route are still unused on the node (at most 100 at a time), or the node is not enrolled. |
+| `500` | The node could not store the tokens. Its log says why. |
+| `503` | The node does not know which address it announces. |
+
 ---
 
 ## 7. Differences from a root orchestrator
@@ -716,7 +772,7 @@ actually used, not the number of nodes.
   where the platform allows it.
 - **Check the link secret before upgrading the connection**, so a wrong or revoked one costs a
   single cheap request.
-- **Cache answers briefly.** Several people looking at one installation should cost one request to
+- **Cache answers briefly** (never invitations, [§6.7](#67-inviting-nodes)). Several people looking at one installation should cost one request to
   the network every few seconds, not one each.
 - **Poll only while someone is looking**, and no faster than they can use: a few seconds for a
   service that is changing state, 30 seconds for the node list.
