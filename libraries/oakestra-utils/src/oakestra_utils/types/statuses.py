@@ -62,10 +62,10 @@ class DeploymentStatus(Status):
     # The container is created and its task is running.
     RUNNING = "RUNNING"
 
-    # The container task terminated with return code != 0 (failure).
+    # The service could not be started, or its worker stopped reporting it.
     FAILED = "FAILED"  # 🟦
-    # The container task terminated with return code  0 (success)
-    # and is not a one-shot service - thus it should get restarted.
+    # The container task terminated. One-shot services only end up here on an error
+    # and are not restarted, all others are.
     DEAD = "DEAD"  # 🟦
     # The container task has terminated with return code 0 (success)
     # and the service was a one-shot - thus it should not be restarted.

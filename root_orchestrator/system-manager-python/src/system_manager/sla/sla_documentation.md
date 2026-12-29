@@ -25,7 +25,7 @@ Example under *sla.json*
     - **code** : File containing the code; given as URL
     - **state** : File containing the state; given as URL; default empty
     - **port** : Port for exposure of the microservice chosen by the developer
-    - **one_shot** : Bool that represents if a service should be restarted if it terminates or not.
+    - **one_shot** : If true, the service is not restarted after it exits, no matter the exit code. It ends as `COMPLETED` for exit code 0, otherwise as `DEAD` (unikernels always end as `DEAD`). It is still retried if it could not be started or its worker was lost (`FAILED`). Default false
     - **privileged** : Bool that represents if a service should use additional NodeEngine (containerd) privileges and rights.
     - **addresses** : Optional - ***[Taken from Giovanni's and Mehdi's design; more details in On addressess]***
       - **rr_ip** : Optional - IP chosen for round-robin addressation

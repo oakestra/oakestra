@@ -7,6 +7,7 @@ from oakestra_utils.types.statuses import (
     LegacyStatus,
     NegativeSchedulingStatus,
     PositiveSchedulingStatus,
+    Status,
     convert_to_status,
 )
 from resource_abstractor_client import candidate_operations, job_operations
@@ -15,6 +16,14 @@ from ..ext_requests.scheduler_requests import scheduler_request_deploy
 from ..models.job import Job, JobInstance, JobInstanceResources
 
 logger = get_logger(__name__)
+
+
+def is_exited_one_shot(job: Job, status: Status | None) -> bool:
+    """True for a one-shot that already ran and must not be started again.
+
+    FAILED doesn't count: the container never started or the worker was lost, so we retry.
+    """
+    return job.one_shot and status == DeploymentStatus.DEAD
 
 
 def mark_inactive_as_failed(running_timeout: int, node_scheduled_timeout: int) -> None:
@@ -81,6 +90,8 @@ def mark_inactive_as_failed(running_timeout: int, node_scheduled_timeout: int) -
                     instance_timestamp < running_cutoff
                     and instance_status not in PositiveSchedulingStatus
                     and instance_status != DeploymentStatus.COMPLETED
+                    # FAILED instances get re-deployed, so keep these as DEAD.
+                    and not is_exited_one_shot(job, instance_status)
                 )
             )
 

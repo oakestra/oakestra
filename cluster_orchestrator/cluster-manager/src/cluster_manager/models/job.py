@@ -80,6 +80,7 @@ class Job(BaseModel):
     status_detail: str | None = None
     instance_list: list[JobInstance] | None = None
     virtualization: str | None = None
+    one_shot: bool = False
 
     @field_validator("id", mode="before")
     @classmethod
