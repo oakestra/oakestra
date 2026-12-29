@@ -65,7 +65,10 @@ def re_deploy_dead_jobs_routine() -> None:
         for job in jobs:
             instances = job.instance_list if job.instance_list else []
             for instance in instances:
-                if convert_to_status(instance.status) in re_deploy_triggers:
+                status = convert_to_status(instance.status)
+                if job_management.is_exited_one_shot(job, status):
+                    continue
+                if status in re_deploy_triggers:
                     logger.info(
                         "Attempting to redeploy failed instance",
                         event_name="job.instance.redeploy_started",
